@@ -5,13 +5,15 @@ builder entrypoints/roots, not arbitrary opaque automation or future requests.
 The operator window, original process observer and shutdown/drain remain separate.
 No process is adopted, signalled or started by this provider.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import hashlib
 import os
 import posixpath
 from pathlib import PurePosixPath
 import re
+import select
+import time
 
 from dnlab_runtime.libvirt_account_process import AccountWorkerObserver
 from dnlab_runtime.libvirt_xml import absolute
@@ -23,6 +25,7 @@ from cleanup_healthcheck import CensusRefreshRequired
 from image_build_healthcheck import KIND as HEALTHCHECK_KIND, HASHES as HEALTHCHECK_HASHES
 
 DIRECTORY = os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+BOOTSTRAP_SHA256 = hashlib.sha256(b'runc\0init\0').hexdigest()
 
 
 class ActivityChanged(TemplateError):
@@ -123,6 +126,40 @@ class ImageBuildActivity:
         self.diagnostics.append(deepcopy(diagnostic))
         if self.record is not None:self.record(deepcopy(diagnostic))
 
+    @contextmanager
+    def _bootstrap(self, row):
+        """Wait for this exact process to exec a configured healthcheck.
+
+        runc init is never exempted. Its continuation must still pass the
+        complete healthcheck provenance provider, under the original pidfd.
+        An exit, another command, changed generation or timeout is a conflict.
+        """
+        with ExitStack() as stack:
+            fd=os.pidfd_open(row['pid'],0);stack.callback(os.close,fd)
+            poll=select.poll();poll.register(fd,select.POLLIN)
+            root=os.open(self.proc_root+'/'+str(row['pid']),DIRECTORY)
+            stack.callback(os.close,root)
+            identity=os.fstat(root);deadline=time.monotonic()+1
+            while True:
+                require(time.monotonic()<deadline,'bootstrap transition deadline exceeded')
+                require(not poll.poll(0),'bootstrap process exited or pidfd failed')
+                ticks=_stat(AccountWorkerObserver._read_file(root,'stat',16384),row['pid'])
+                command=AccountWorkerObserver._read_file(root,'cmdline',65536)
+                cgroup=AccountWorkerObserver._read_file(root,'cgroup',65536)
+                visible=os.stat(self.proc_root+'/'+str(row['pid']),follow_symlinks=False)
+                require(ticks==row['start_ticks'] and (visible.st_dev,visible.st_ino)==(identity.st_dev,identity.st_ino)
+                    and hashlib.sha256(cgroup).hexdigest()==row['cgroup_sha256'],
+                    'bootstrap process generation or cgroup changed')
+                sha=hashlib.sha256(command).hexdigest()
+                if sha in HEALTHCHECK_HASHES.values():break
+                require(sha==BOOTSTRAP_SHA256 and os.readlink('exe',dir_fd=root)=='/runc',
+                    'bootstrap did not exec the configured healthcheck')
+                time.sleep(.005)
+            require(not poll.poll(0),'bootstrap continuation exited or pidfd failed')
+            current=dict(row,command_sha256=sha)
+            self._record(dict(kind='healthcheck-bootstrap-continuation',original=row,current=current))
+            yield current
+
     def _healthchecks(self, value, inspected, rows):
         if not inspected['State']['Running'] or self.qualify_healthcheck is None:return rows
         members=[row for row in rows if row['container']]
@@ -137,12 +174,16 @@ class ImageBuildActivity:
             generation=dict(restart_count=inspected['RestartCount'],
                 **{key:inspected['State'][key] for key in ('Pid','Running','Status','StartedAt')}),
             main_process=main[0],processes=extra))
-        proof=self.qualify_healthcheck(deepcopy(value),deepcopy(inspected),deepcopy(members))
+        with ExitStack() as stack:
+            continued=[stack.enter_context(self._bootstrap(row)) if row['command_sha256']==BOOTSTRAP_SHA256
+                       else row for row in members]
+            expected_extra=[row for row in continued if row not in main]
+            proof=self.qualify_healthcheck(deepcopy(value),deepcopy(inspected),deepcopy(continued))
         require(type(proof) is dict and set(proof)=={'kind','container_id','image_id','config_sha256',
                 'generation_sha256','main_process','processes','evidence_sha256'}
                 and proof['kind']==HEALTHCHECK_KIND and proof['container_id']==inspected['Id']
                 and proof['image_id']==inspected['Image'] and proof['config_sha256']==config_digest(inspected)
-                and proof['main_process']==main[0] and proof['processes']==extra
+                and proof['main_process']==main[0] and proof['processes']==expected_extra
                 and all(type(proof[key]) is str and re.fullmatch('[0-9a-f]{64}',proof[key])
                     for key in ('generation_sha256','evidence_sha256')), 'original qualified healthcheck evidence differs')
         self._record(proof)

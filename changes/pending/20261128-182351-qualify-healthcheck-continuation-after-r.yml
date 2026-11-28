@@ -1,0 +1,15 @@
+id: 20261128-182351-qualify-healthcheck-continuation-after-r
+type: bugfix
+title: Qualify healthcheck continuation after runc bootstrap
+description: Wait briefly under the original pidfd for an observed runc init process
+  to execute the exact configured healthcheck. Require unchanged starttime and cgroup
+  and complete existing executable, namespace, credential and source qualification
+  before filtering the child. Reject exits, timeouts and other commands.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

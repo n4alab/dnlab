@@ -351,3 +351,68 @@ def test_each_refresh_attempt_has_room_for_two_complete_observations(activity, m
         assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
         assert len(calls) == exit_on + 2
         assert len(driver.diagnostics) == 1
+
+
+@pytest.mark.parametrize('fault', [None, 'command', 'generation', 'cgroup', 'exit', 'timeout', 'provenance'])
+def test_runc_bootstrap_requires_same_process_continuation_and_full_healthcheck(activity, monkeypatch, fault):
+    import types
+    import image_build_activity as module
+    from image_build_healthcheck import ARGV, HASHES
+    driver, value, state, add, proc = activity
+    add(45, ['runc', 'init'], container=True)
+    (proc/'45/exe').symlink_to('/runc')
+    descriptors = []
+    ticks = [0]
+
+    def pin(pid, flags):
+        assert pid == 45 and flags == 0
+        fd = os.open('/dev/null', os.O_RDONLY)
+        descriptors.append(fd)
+        return fd
+
+    class Poll:
+        def register(self, fd, event):
+            self.fd = fd
+        def poll(self, timeout):
+            return [(self.fd, module.select.POLLIN)] if fault == 'exit' else []
+
+    def advance(delay):
+        assert delay == .005
+        if fault == 'timeout':
+            ticks[0] += 2
+            return
+        add(45, ['foreign'] if fault == 'command' else list(ARGV['shell']),
+            container=fault != 'cgroup', ticks=56 if fault == 'generation' else 55)
+        (proc/'45/exe').unlink()
+        (proc/'45/exe').symlink_to('/usr/bin/dash')
+
+    monkeypatch.setattr(module.os, 'pidfd_open', pin)
+    monkeypatch.setattr(module.select, 'poll', Poll)
+    monkeypatch.setattr(module, 'time', types.SimpleNamespace(monotonic=lambda: ticks[0], sleep=advance))
+    proofs = []
+
+    def qualify(owner, inspected, members):
+        child = next(row for row in members if row['pid'] == 45)
+        assert child['command_sha256'] == HASHES['shell']
+        if not proofs:
+            os.fstat(descriptors[0])  # Original bootstrap pidfd remains held.
+        if fault == 'provenance':
+            raise TemplateError('synthetic full provenance refused')
+        proofs.append(child)
+        return dict(kind=HEALTHCHECK_KIND, container_id=inspected['Id'], image_id=inspected['Image'],
+            config_sha256=config_digest(inspected), generation_sha256='9'*64,
+            main_process=next(row for row in members if row['pid'] == 44),
+            processes=[child], evidence_sha256='8'*64)
+
+    driver.qualify_healthcheck = qualify
+    if fault:
+        with pytest.raises(TemplateError):
+            driver(value)
+        assert proofs == []
+    else:
+        assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
+        assert len(proofs) == 2
+        assert any(row['kind'] == 'healthcheck-bootstrap-continuation' for row in driver.diagnostics)
+    for fd in descriptors:
+        with pytest.raises(OSError):
+            os.fstat(fd)
