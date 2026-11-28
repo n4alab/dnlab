@@ -19,7 +19,8 @@ from dnlab_runtime.manifest import fingerprint
 from dnlab_runtime.procfs_context import check as check_procfs
 from dnlab_runtime.vm_template import TemplateError, require
 from cleanup_container_observer import config_digest
-from image_build_healthcheck import KIND as HEALTHCHECK_KIND
+from cleanup_healthcheck import CensusRefreshRequired
+from image_build_healthcheck import KIND as HEALTHCHECK_KIND, HASHES as HEALTHCHECK_HASHES
 
 DIRECTORY = os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
 
@@ -203,8 +204,23 @@ class ImageBuildActivity:
         before=self.api.inspect(cid)
         require(type(before) is dict and before.get('Id')==cid and before.get('Image')==actor['image_id'],
                 'original image-build activity container missing/replaced')
-        first=self._healthchecks(value,before,self._scan(cid))
-        second=self._healthchecks(value,before,self._scan(cid))
+        snapshots=[]
+        for _ in range(3):
+            if len(snapshots)==2:break
+            members=self._scan(cid)
+            try:current=self._healthchecks(value,before,members)
+            except CensusRefreshRequired as error:
+                row=error.process
+                require(row in members and row['pid']!=before['State']['Pid']
+                    and row['container'] is True and row['reason'] is None
+                    and row['command_sha256'] in HEALTHCHECK_HASHES.values(),
+                    'only the observed configured healthcheck may invalidate this scan')
+                self._record(dict(kind='discarded-healthcheck-observation',process=row))
+                snapshots=[]
+                continue
+            snapshots.append(current)
+        require(len(snapshots)==2,'image-build activity did not stabilize after status exit')
+        first,second=snapshots
         require(first==second, 'image-build processes changed between activity observations')
         container_pids=[row['pid'] for row in first if row['container']]
         if before['State']['Running']:

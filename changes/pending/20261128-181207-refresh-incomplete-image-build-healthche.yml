@@ -1,0 +1,14 @@
+id: 20261128-181207-refresh-incomplete-image-build-healthche
+type: bugfix
+title: Refresh incomplete image-build healthcheck observations
+description: Discard a census interrupted by the exit of an original configured healthcheck,
+  then require two complete matching observations within a bounded scan count. Preserve
+  rejection of foreign processes and invalid process events.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -2,9 +2,12 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
+from pathlib import Path
+import sys
 
 import pytest
 
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from cleanup_container_observer import config_digest
 from dnlab_runtime.manifest import fingerprint
 from dnlab_runtime.vm_template import TemplateError
@@ -114,3 +117,31 @@ def test_secondary_start_requires_saved_same_command_first_generation(healthchec
     assert driver(value,deepcopy(state['inspect']),rows())['main_process']['pid']==144
     state['startup']['reference']=dict(token='8'*32)
     with pytest.raises(TemplateError):driver(value,deepcopy(state['inspect']),rows())
+
+
+@pytest.mark.parametrize('fault', ['entry_exit', 'post_exit', 'still_present', 'primary_exit'])
+def test_exited_health_candidate_invalidates_without_qualifying_it(healthcheck, monkeypatch, fault):
+    from cleanup_healthcheck import CensusRefreshRequired, StatusHealthcheck
+    from cleanup_container_observer import ProcessObservationExited
+    driver, value, state, rows, _ = healthcheck
+    original = driver.process
+
+    class Process:
+        @contextmanager
+        def capture(self, pid, cid, copies):
+            if pid == (44 if fault == 'primary_exit' else 46) and fault != 'post_exit':
+                raise ProcessLookupError(3, 'synthetic original exit')
+            with original.capture(pid, cid, copies) as part:
+                yield part
+            if pid == 46 and fault == 'post_exit':
+                raise ProcessObservationExited('synthetic original exit', pid=pid)
+
+    driver.process = Process()
+    monkeypatch.setattr(StatusHealthcheck, '_absent', lambda row: fault != 'still_present')
+    if fault in ('entry_exit', 'post_exit'):
+        with pytest.raises(CensusRefreshRequired) as caught:
+            driver(value, deepcopy(state['inspect']), rows())
+        assert caught.value.process['pid'] == 46
+    else:
+        with pytest.raises(ProcessLookupError):
+            driver(value, deepcopy(state['inspect']), rows())

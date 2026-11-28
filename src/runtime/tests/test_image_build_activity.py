@@ -299,3 +299,30 @@ def test_esrch_during_proc_read_requires_confirmed_disappearance(activity, monke
     else:
         assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
     assert triggered == [True]
+
+
+@pytest.mark.parametrize('fault', [None, 'foreign', 'repeated_exit'])
+def test_status_exit_discards_scan_and_rechecks_all_activity(activity, fault):
+    from cleanup_healthcheck import CensusRefreshRequired
+    from image_build_healthcheck import ARGV
+    driver, value, _, add, proc = activity
+    add(45, ['foreign'] if fault == 'foreign' else list(ARGV['python']), container=True)
+    calls = []
+
+    def qualify(owner, inspected, members):
+        row = next(r for r in members if r['pid'] == 45)
+        calls.append(row)
+        if fault != 'repeated_exit':
+            for p in (proc/'45').iterdir():
+                p.unlink()
+            (proc/'45').rmdir()
+        raise CensusRefreshRequired(row)
+
+    driver.qualify_healthcheck = qualify
+    if fault:
+        with pytest.raises(TemplateError):
+            driver(value)
+    else:
+        assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
+        assert any(row['kind'] == 'discarded-healthcheck-observation' for row in driver.diagnostics)
+    assert len(calls) <= 3

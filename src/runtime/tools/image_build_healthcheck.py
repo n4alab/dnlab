@@ -5,13 +5,13 @@ commands, pinned shell/interpreter, import environment, credentials, sources,
 namespace/cgroup and original API generation must all match. A disappeared or
 incomplete process is a conflict, never an exemption for arbitrary shell/Python.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import hashlib
 from pathlib import Path
 
-from cleanup_container_observer import config_digest
-from cleanup_healthcheck import HealthcheckProcess
+from cleanup_container_observer import ProcessObservationExited, config_digest
+from cleanup_healthcheck import CensusRefreshRequired, HealthcheckProcess, StatusHealthcheck
 from dnlab_runtime.image_build_commands import ImageBuildCommands
 from dnlab_runtime.image_build_hold import NO_RESTART
 from dnlab_runtime.manifest import fingerprint
@@ -94,6 +94,23 @@ class ImageBuildHealthcheck:
                 and all(captured['sources'][path]['sha256']==sha for path,sha in profile['copies'].items()),
                 'healthcheck interpreter/shell, environment or namespace/artifact differs')
 
+    @contextmanager
+    def _candidate(self, row):
+        try:
+            with self.process.capture(row['pid'],self.profile['actor']['container_id'],self.profile['copies']) as captured:
+                yield captured
+        except (FileNotFoundError, ProcessLookupError, ProcessObservationExited) as error:
+            filename = getattr(error, 'filename', None)
+            path = '/proc/'+str(row['pid'])
+            eligible = (isinstance(error, ProcessLookupError)
+                or isinstance(error, ProcessObservationExited) and error.pid == row['pid']
+                or type(filename) is str and (filename == path or filename.startswith(path+'/')))
+            if eligible and StatusHealthcheck._absent(row):
+                # Never qualify from partial provenance. The activity caller
+                # must discard this scan and reobserve all candidates twice.
+                raise CensusRefreshRequired(row) from error
+            raise
+
     def __call__(self, value, inspected, rows):
         expected,generation,before=self._original(value)
         require(stable_inspect(before)==stable_inspect(inspected) and type(rows) is list and 2<=len(rows)<=3
@@ -122,7 +139,7 @@ class ImageBuildHealthcheck:
                     'original API invocation or census identity differs')
             self._assets(main,main,'python')
             for kind,row in kinds.items():
-                capture=stack.enter_context(self.process.capture(row['pid'],self.profile['actor']['container_id'],self.profile['copies']))
+                capture=stack.enter_context(self._candidate(row))
                 self._assets(capture,main,kind);view=capture['process']
                 require(view['pid']==row['pid'] and view['start_ticks']==row['start_ticks']
                         and view['cmdline_sha256']==row['command_sha256']==HASHES[kind]
