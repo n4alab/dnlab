@@ -8,8 +8,9 @@ from copy import deepcopy
 import hashlib
 import os
 from pathlib import Path
+import select
 
-from cleanup_container_observer import LinuxProcess, config_digest, observe_container
+from cleanup_container_observer import LinuxProcess, ProcessObservationExited, config_digest, observe_container
 from cleanup_execution import canonical_digest, require, sha
 
 
@@ -17,6 +18,13 @@ ARGV = ('/usr/local/bin/python3.13', '/usr/local/bin/dnlab-lab-cleanup', 'status
 COMMAND_SHA256 = hashlib.sha256(b'\0'.join(word.encode() for word in ARGV) + b'\0').hexdigest()
 TEST = ['CMD-SHELL', 'dnlab-lab-cleanup status --json >/dev/null']
 KIND = 'qualified-daemon-healthcheck-status-v1'
+
+
+class CensusRefreshRequired(ValueError):
+    """Discard this observation; it is not a qualified healthcheck proof."""
+    def __init__(self, process):
+        self.process = deepcopy(process)
+        super().__init__('eligible status process disappeared before qualification; refresh full census')
 
 
 class HealthcheckProcess(LinuxProcess):
@@ -48,8 +56,8 @@ class StatusHealthcheck:
     """Pin child and original main together; reobserve config and provenance.
 
     expected_main is a freshly qualified observe_container result. Historical
-    process generations cannot be reused after a reboot. A disappearing child
-    or failed observation is a conflict, never an implicit retry/exemption.
+    process generations cannot be reused after a reboot. A fully absent child
+    invalidates the census: it never becomes an implicit qualification/exemption.
     """
 
     def __init__(self, *, api, profile, descriptor, expected_main, context,
@@ -90,7 +98,64 @@ class StatusHealthcheck:
                 and view['user_namespace'] == self._context['namespaces']['user'],
                 'healthcheck credentials or user namespace differ')
 
+    @staticmethod
+    def _proc_absent(pid):
+        try:
+            os.stat('/proc/'+str(pid), follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        return False
+
+    @staticmethod
+    def _absent(row):
+        pid = row['pid']
+        if StatusHealthcheck._proc_absent(pid):
+            return True
+        # A reaped executable can disappear while its zombie still has a proc
+        # directory. Bind the observed starttime and require a valid exit event.
+        try:
+            fd = os.pidfd_open(pid, 0)
+        except ProcessLookupError:
+            return StatusHealthcheck._proc_absent(pid)
+        try:
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            def exited():
+                return poll.poll(0) in ([(fd, select.POLLIN)], [(fd, select.POLLIN | select.POLLHUP)])
+            def zombie():
+                with open('/proc/'+str(pid)+'/stat', 'rb') as stream:
+                    raw = stream.read(16385)
+                require(len(raw) <= 16384, 'bounded exited status identity required')
+                head, tail = raw.rsplit(b')', 1)
+                fields = tail.split()
+                return (int(head.split(b'(', 1)[0]) == pid and fields[0] == b'Z'
+                        and fields[19].decode() == row['start_ticks'])
+            try:
+                return exited() and zombie() and exited() and zombie()
+            except (FileNotFoundError, ProcessLookupError):
+                return StatusHealthcheck._proc_absent(pid)
+        finally:
+            os.close(fd)
+
     def __call__(self, row):
+        try:
+            return self._qualify(row)
+        except (FileNotFoundError, ProcessLookupError, ProcessObservationExited) as error:
+            filename = getattr(error, 'filename', None)
+            child_path = '/proc/'+str(row['pid'])
+            eligible_failure = (isinstance(error, (ProcessLookupError, ProcessObservationExited)) or
+                type(filename) is str and (filename == child_path or filename.startswith(child_path+'/')))
+            if not eligible_failure or not self._absent(row):
+                raise
+            # No mutation is authorized from the incomplete child observation.
+            # The original main must still qualify, then a new full census must
+            # produce two complete matching observations before the caller acts.
+            self._original()
+            if not self._absent(row):
+                raise
+            raise CensusRefreshRequired(row) from error
+
+    def _qualify(self, row):
         require(type(row) is dict and set(row) == {'pid', 'start_ticks', 'cmdline_sha256'}
                 and row['cmdline_sha256'] == COMMAND_SHA256,
                 'only the exact original status command is eligible')

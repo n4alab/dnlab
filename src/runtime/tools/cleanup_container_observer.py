@@ -14,6 +14,10 @@ import stat
 from cleanup_execution import absolute, canonical_digest, require, sha, source_map
 
 
+class ProcessObservationExited(ValueError):
+    """A valid pidfd exit event; never used as a liveness proof."""
+
+
 def config_digest(value):
     return canonical_digest({key: value[key] for key in ('Config', 'HostConfig', 'Mounts', 'Path', 'Args')})
 
@@ -109,7 +113,10 @@ class LinuxProcess:
             poll.register(pidfd, select.POLLIN)
             def alive():
                 # POLLERR/POLLNVAL/ambiguous events are never proof of liveness.
-                require(not poll.poll(0), 'process exited or pidfd observation failed')
+                events = poll.poll(0)
+                if events in ([(pidfd, select.POLLIN)], [(pidfd, select.POLLIN | select.POLLHUP)]):
+                    raise ProcessObservationExited('process exited or pidfd observation failed')
+                require(not events, 'process exited or pidfd observation failed')
             alive()
             first = self._view(pid)
             require(re.search(r'(?<![0-9a-f])' + re.escape(container_id) + r'(?![0-9a-f])', first['cgroup']),

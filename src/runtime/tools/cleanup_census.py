@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 import re
 
 from cleanup_execution import canonical_digest, require, sha
-from cleanup_healthcheck import qualify_processes
+from cleanup_healthcheck import CensusRefreshRequired, qualify_processes
 
 
 def classify(argv):
@@ -132,15 +132,24 @@ class CleanupCensus:
                             'expected_processes': deepcopy(self._expected), 'observations': []}
         require(current_context == self._context, 'coordinator census context differs')
         snapshots = []
-        for _ in range(2):
+        for _ in range(3):
+            if len(snapshots) == 2:
+                break
             groups = process_groups(self._processes())
             # Preserve the exact rejected set before any validation. Groups
             # contain PID/starttime/argv hashes only, never raw command lines.
             self.diagnostics['observations'].append({'groups': deepcopy(groups)})
             require(not groups['unqualified_script'], 'unqualified script entrypoint observed')
             require(not groups['image_build'], 'image-build is running; qualified hold required')
-            observed, healthchecks = qualify_processes(
-                groups['cleanup'], self._expected, self._qualify_healthcheck)
+            try:
+                observed, healthchecks = qualify_processes(
+                    groups['cleanup'], self._expected, self._qualify_healthcheck)
+            except CensusRefreshRequired as error:
+                require(error.process in groups['cleanup'] and error.process not in self._expected,
+                        'refresh requires the observed transient status candidate')
+                self.diagnostics['observations'][-1]['discarded_status_process'] = deepcopy(error.process)
+                snapshots = []
+                continue
             self.diagnostics['observations'][-1]['healthchecks'] = healthchecks
             sources = deepcopy(self._sources())
             require(type(sources) is dict and set(sources) == {'complete', 'candidates'}
@@ -151,7 +160,8 @@ class CleanupCensus:
                     'scheduled source descriptor differs from qualification')
             snapshots.append({'processes': observed, 'scheduled_sha256': canonical_digest(qualified),
                               'observed_scheduled_sha256': canonical_digest(sources)})
-        require(snapshots[0] == snapshots[1] and self._read_context() == self._context,
+        require(len(snapshots) == 2 and snapshots[0] == snapshots[1]
+                and self._read_context() == self._context,
                 'coordinator census changed during observation')
         self.diagnostics['status'] = 'complete'
         return {'context': deepcopy(self._context), **snapshots[1], 'unexpected_actors': [],

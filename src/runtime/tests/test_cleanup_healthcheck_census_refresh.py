@@ -1,0 +1,103 @@
+"""A vanished status candidate invalidates, rather than qualifies, a scan."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import io
+from types import SimpleNamespace as N
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
+from cleanup_census import CleanupCensus, process_groups
+from cleanup_execution import canonical_digest
+from cleanup_healthcheck import ARGV, COMMAND_SHA256, CensusRefreshRequired, StatusHealthcheck
+import cleanup_healthcheck as healthcheck_module
+
+
+@pytest.mark.parametrize('fault', [None, 'still_present', 'other_path', 'main_changed'])
+def test_only_fully_absent_child_requests_a_fresh_census(fault):
+    checker = object.__new__(StatusHealthcheck)
+    row = dict(pid=3, start_ticks='42', cmdline_sha256=COMMAND_SHA256)
+    original = FileNotFoundError(2, 'synthetic gone process',
+        '/proc/99/exe' if fault == 'other_path' else '/proc/3/exe')
+
+    def qualify(value):
+        assert value == row
+        raise original
+
+    def observe_main():
+        if fault == 'main_changed':
+            raise ValueError('main generation changed')
+
+    checker._qualify = qualify
+    checker._original = observe_main
+    checker._absent = lambda pid: fault != 'still_present'
+    if fault is None:
+        with pytest.raises(CensusRefreshRequired) as caught:
+            checker(row)
+        assert caught.value.process == row
+    elif fault == 'main_changed':
+        with pytest.raises(ValueError, match='main generation'):
+            checker(row)
+    else:
+        with pytest.raises(FileNotFoundError) as caught:
+            checker(row)
+        assert caught.value is original
+
+
+@pytest.mark.parametrize('fault', [None, 'foreign', 'repeated_exit', 'primary_missing'])
+def test_refresh_is_bounded_and_requires_two_complete_fresh_observations(fault):
+    primary = [dict(pid=1, start_ticks='10', argv=['dnlab-lab-cleanup', 'daemon']),
+               dict(pid=2, start_ticks='20', argv=['dnlab-multinode-api'])]
+    child = dict(pid=3, start_ticks='42', argv=list(ARGV))
+    if fault == 'foreign':
+        child['argv'][-1] = '--foreign'
+    calls, qualified = [], []
+
+    def inventory():
+        calls.append(True)
+        rows = deepcopy(primary)
+        if len(calls) == 1 or fault == 'repeated_exit':
+            rows.append(deepcopy(child))
+        if fault == 'primary_missing' and len(calls) > 1:
+            rows.pop(0)
+        return rows
+
+    def qualifier(row):
+        qualified.append(row)
+        raise CensusRefreshRequired(row)
+
+    sources = dict(complete=True, candidates=[])
+    census = CleanupCensus(context={'boot_id': 'original'},
+        expected_processes=process_groups(primary)['cleanup'],
+        scheduled_sha256=canonical_digest(sources), read_context=lambda: {'boot_id': 'original'},
+        process_inventory=inventory, sources=lambda: deepcopy(sources), qualify_healthcheck=qualifier)
+    if fault:
+        with pytest.raises(ValueError):
+            census()
+    else:
+        result = census()
+        assert result['processes'] == process_groups(primary)['cleanup']
+        assert len(census.diagnostics['observations']) == 3
+        assert census.diagnostics['observations'][0]['discarded_status_process'] == qualified[0]
+        assert all(obs['healthchecks'] == [] for obs in census.diagnostics['observations'][1:])
+    assert len(calls) <= 3
+    if fault == 'foreign':
+        assert qualified == [] and len(calls) == 1
+
+
+@pytest.mark.parametrize('flags,ticks,expected', [(1, '42', True), (17, '42', True),
+    (8, '42', False), (32, '42', False), (0, '42', False), (1, '99', False)])
+def test_zombie_requires_original_starttime_and_valid_pidfd_exit(monkeypatch, flags, ticks, expected):
+    row = dict(pid=3, start_ticks='42', cmdline_sha256=COMMAND_SHA256)
+    raw = b'3 (status) '+b'Z '+b'0 '*18+ticks.encode()+b' 0\n'
+    closed = []
+    with monkeypatch.context() as patch:
+        patch.setattr(StatusHealthcheck, '_proc_absent', lambda pid: False)
+        patch.setattr(healthcheck_module.os, 'pidfd_open', lambda pid, flags: 55)
+        patch.setattr(healthcheck_module.os, 'close', closed.append)
+        patch.setattr(healthcheck_module.select, 'poll', lambda: N(register=lambda *args: None,
+            poll=lambda timeout: [(55, flags)] if flags else []))
+        patch.setattr(healthcheck_module, 'open', lambda *args: io.BytesIO(raw), raising=False)
+        assert StatusHealthcheck._absent(row) is expected
+    assert closed == [55]

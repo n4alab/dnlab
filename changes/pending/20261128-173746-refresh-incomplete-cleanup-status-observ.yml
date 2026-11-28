@@ -1,0 +1,15 @@
+id: 20261128-173746-refresh-incomplete-cleanup-status-observ
+type: none
+title: Refresh incomplete cleanup status observations after verified process exit
+description: Discard an incomplete status scan and require two complete fresh actor
+  observations, without qualifying the vanished process or ignoring other actors.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
+reason: Fix the observed transient healthcheck race in the experimental VM gate; no
+  deployed cleanup policy changes.
