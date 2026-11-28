@@ -1,0 +1,14 @@
+id: 20261128-181207-record-native-dispatch-after-its-final-g
+type: bugfix
+title: Record native dispatch after its final general preflight
+description: Keep readonly failures before native dispatch distinguishable from uncertain
+  execution. Preserve the mandatory actor and window recheck after saving the dispatch
+  checkpoint and before every native mutation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

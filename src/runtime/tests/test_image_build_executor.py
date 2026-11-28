@@ -111,6 +111,27 @@ def test_real_dispatch_and_observation_complete_hold_restore_and_startup_publica
     assert hold.restore(op)['phase']=='restored'
 
 
+def test_last_readonly_preflight_failure_does_not_mark_a_native_dispatch(executor, monkeypatch):
+    hold, op, state, _, commands, adapter = executor
+    original = adapter._current
+    calls = []
+
+    def current(command, reference, *, before=False):
+        calls.append(before)
+        if len(calls) == 1:
+            raise TemplateError('synthetic last readonly preflight failure')
+        return original(command, reference, before=before)
+
+    monkeypatch.setattr(adapter, '_current', current)
+    with pytest.raises(TemplateError, match='last readonly preflight'):
+        hold.acquire(op)
+    item = hold.read(op)['actions']['disable_restart']
+    snapshot = commands.qualified_snapshot(item['reference'])
+    assert snapshot['phase'] == 'release_requested'
+    assert 'native_dispatch_started' not in snapshot
+    assert snapshot['outcome'] is None and state['actions'] == []
+
+
 @pytest.mark.parametrize('fault',['logs','ledger','activity','window','exit_code'])
 def test_stop_postcondition_failure_stays_pending_without_second_term(executor,fault):
     hold,op,state,native,commands,adapter=executor

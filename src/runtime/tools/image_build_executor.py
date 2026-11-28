@@ -118,16 +118,23 @@ class ImageBuildExecutor:
             original=self.commands._read(reference)
             require(original['command']==command, 'original native command differs')
             require('native_dispatch_started' not in original, 'original native dispatch already attempted; no resend')
-            self._current(command,reference,before=True)
-            original['native_dispatch_started']=True
-            self.commands._save(original)
             return self._execute(command,reference)
+
+    def _mark_dispatch(self, command, reference):
+        original=self.commands._read(reference)
+        require('native_dispatch_started' not in original,'original native dispatch already attempted; no resend')
+        original['native_dispatch_started']=True
+        self.commands._save(original)
+        # The save itself can race expiry or a changed actor. Preserve the
+        # mandatory recheck after this checkpoint, before any native mutation.
+        self._current(command,reference,before=True)
 
     def _execute(self, command, reference):
         # This also prevents use as an unjournalled stand-alone service tool.
         value=self._current(command,reference,before=True);action=command['action']
         require(self.engine.container_id==command['actor']['container_id'], 'original command container differs')
         if action in ('disable_restart','restore_restart'):
+            self._mark_dispatch(command,reference)
             self.engine.update_policy(command['restart_policy'])
             self.commands.checkpoint_policy_ack(reference)
             return self._finish_policy(command,reference,check=lambda:self._current(command,reference))
@@ -135,7 +142,7 @@ class ImageBuildExecutor:
             profile=self.observation.profile
             with self.term.pin(profile['capture'],command['actor']['container_id'],profile['copies']) as pinned:
                 def preflight():
-                    self._current(command,reference,before=True)
+                    self._mark_dispatch(command,reference)
                     return True
                 exited=pinned.term(preflight=preflight)
             require(exited.get('pidfd_exit_verified') is True and exited.get('term_count')==1
@@ -143,6 +150,7 @@ class ImageBuildExecutor:
             self.commands.checkpoint_exit(reference,exited)
             return self._finish_stop(command,reference,exited,check=lambda:self._current(command,reference))
         require(action=='start', 'original image-build action required')
+        self._mark_dispatch(command,reference)
         self.engine.start()  # Only a known HTTP 204 permits capture; no adoption after a lost ACK.
         self.commands.checkpoint_start_ack(reference)
         value=self._current(command,reference)
