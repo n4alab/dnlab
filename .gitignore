@@ -8,6 +8,7 @@ temp/
 
 # Internal documentation belongs in the private dnlab-dev-docs repository
 /docs/internal/
+CUSTOM_RUNTIME_DIRECTIVE.md
 
 # Sensitive/runtime artifacts
 *.sql

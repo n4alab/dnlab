@@ -1,0 +1,16 @@
+id: 20261128-170431-clarify-the-experimental-runtime-vm-only
+type: none
+title: Clarify the experimental runtime VM-only release boundary
+description: Document direct KVM virtual devices and a clean-install release while
+  retaining Docker application and infrastructure services; exclude private directive
+  files from the public repository.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
+reason: Experimental documentation and repository hygiene only; no deployed runtime
+  behavior changes.

@@ -4,12 +4,24 @@ This package implements the first local primitives of the custom runtime. It
 does not replace the distribution's Containerlab backend. Multinode, its API,
 GUI, scheduler, network plugin and existing labs are not switched to this runtime.
 
-Current direction: retain Docker for native container workloads and infrastructure
-services; use host-managed libvirt/KVM for devices previously wrapped by vrnetlab.
-VM templates will be immutable filesystem bundles, with per-device writable
-overlays. The complete libvirt execution adapter, template distribution and
-direct-VM qualification are not implemented yet. Expansion of vrnetlab-as-container qualification is
-suspended; existing results apply only to their original backend and version.
+Current target: direct libvirt/QEMU/KVM execution for every supported virtual
+device. Docker is retained only for application and infrastructure services.
+Container-native NOS, mixed Docker/KVM device labs, migration of existing labs
+and permanent legacy execution fallbacks are outside this release. The new
+distribution will require a clean installation and will not require Containerlab
+or vrnetlab. Existing installations and their resources remain untouched.
+
+Immutable filesystem template bundles, independent writable overlays and native
+TAP links reuse the existing runtime implementation. Development proceeds through
+real OpenWrt lifecycle, two-VM connectivity and three-VM forwarding before broader
+device qualification and application/distributed integration. No complete VM
+lifecycle has been operationally qualified yet. A running domain alone does not
+prove guest readiness, shutdown, restart or disk persistence.
+
+The component notes below preserve earlier implementation and qualification
+history. References to container virtual devices describe experimental code,
+not an additional supported execution provider or a future-release commitment.
+Historical operational evidence applies only to its original scope and version.
 The first packaging target remains a runtime image accessing a supervised host
 libvirt service. The chosen host target is a supervised session under a dedicated
 non-root dNLab account, with private socket/state and the runtime as its only
