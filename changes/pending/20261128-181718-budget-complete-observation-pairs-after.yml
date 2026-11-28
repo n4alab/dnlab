@@ -1,0 +1,14 @@
+id: 20261128-181718-budget-complete-observation-pairs-after
+type: bugfix
+title: Budget complete observation pairs after healthcheck exit
+description: Give each bounded image-build activity retry room for two complete observations.
+  An eligible exit during the second observation discards that pair and permits a
+  fresh pair; repeated exits and foreign actors still fail closed.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

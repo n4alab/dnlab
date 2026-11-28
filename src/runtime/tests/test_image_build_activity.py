@@ -326,3 +326,28 @@ def test_status_exit_discards_scan_and_rechecks_all_activity(activity, fault):
         assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
         assert any(row['kind'] == 'discarded-healthcheck-observation' for row in driver.diagnostics)
     assert len(calls) <= 3
+
+
+@pytest.mark.parametrize('exit_on', [1, 2, None])
+def test_each_refresh_attempt_has_room_for_two_complete_observations(activity, monkeypatch, exit_on):
+    from cleanup_healthcheck import CensusRefreshRequired
+    from image_build_healthcheck import ARGV
+    driver, value, _, add, _ = activity
+    add(45, list(ARGV['python']), container=True)
+    calls = []
+
+    def qualify(owner, inspected, members):
+        calls.append(members)
+        if exit_on is None or len(calls) == exit_on:
+            raise CensusRefreshRequired(next(row for row in members if row['pid'] == 45))
+        return [row for row in members if row['pid'] != 45]
+
+    monkeypatch.setattr(driver, '_healthchecks', qualify)
+    if exit_on is None:
+        with pytest.raises(TemplateError, match='did not stabilize'):
+            driver(value)
+        assert len(calls) == 3
+    else:
+        assert driver(value) == dict(container_pids=[44], host_build_processes=[], complete=True)
+        assert len(calls) == exit_on + 2
+        assert len(driver.diagnostics) == 1

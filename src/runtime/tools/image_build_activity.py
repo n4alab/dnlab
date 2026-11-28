@@ -204,21 +204,25 @@ class ImageBuildActivity:
         before=self.api.inspect(cid)
         require(type(before) is dict and before.get('Id')==cid and before.get('Image')==actor['image_id'],
                 'original image-build activity container missing/replaced')
-        snapshots=[]
+        # Each attempt must have room for two complete observations. A child
+        # exiting in the second observation discards the pair, not the budget
+        # needed to collect a fresh pair.
         for _ in range(3):
+            snapshots=[]
+            for observation in range(2):
+                members=self._scan(cid)
+                try:current=self._healthchecks(value,before,members)
+                except CensusRefreshRequired as error:
+                    row=error.process
+                    require(row in members and row['pid']!=before['State']['Pid']
+                        and row['container'] is True and row['reason'] is None
+                        and row['command_sha256'] in HEALTHCHECK_HASHES.values(),
+                        'only the observed configured healthcheck may invalidate this scan')
+                    self._record(dict(kind='discarded-healthcheck-observation',process=row))
+                    snapshots=[]
+                    break
+                snapshots.append(current)
             if len(snapshots)==2:break
-            members=self._scan(cid)
-            try:current=self._healthchecks(value,before,members)
-            except CensusRefreshRequired as error:
-                row=error.process
-                require(row in members and row['pid']!=before['State']['Pid']
-                    and row['container'] is True and row['reason'] is None
-                    and row['command_sha256'] in HEALTHCHECK_HASHES.values(),
-                    'only the observed configured healthcheck may invalidate this scan')
-                self._record(dict(kind='discarded-healthcheck-observation',process=row))
-                snapshots=[]
-                continue
-            snapshots.append(current)
         require(len(snapshots)==2,'image-build activity did not stabilize after status exit')
         first,second=snapshots
         require(first==second, 'image-build processes changed between activity observations')
