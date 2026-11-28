@@ -5,6 +5,8 @@ authenticate births/journals and freshly qualify Docker identities and scope
 definitions. Gate requests or a matching scope filename are not such proofs.
 """
 from copy import deepcopy
+import re
+import stat
 
 from cleanup_execution import absolute, canonical_digest, require, sha
 
@@ -43,6 +45,47 @@ def indexed(value):
                 and row['source_id'] not in result, 'unique canonical source paths required')
         result[row['source_id']] = deepcopy(row)
     return result
+
+
+def session_scope(path):
+    return re.fullmatch(re.escape(ROOT) + r'/session-c[0-9]+\.scope', path) is not None
+
+
+def administrative_sources(value):
+    """Separate session instances from administrative configuration.
+
+    Session definitions remain diagnostics in the reader. Drop-ins, other
+    units, directory identity and permissions remain authoritative. This is
+    not a process exemption or a grant to modify any matching resource.
+    """
+    rows = indexed(value)
+    require(ROOT in rows, 'transient parent descriptor required')
+    parent = rows[ROOT]
+    require(set(parent) == {'source_id', 'kind', 'metadata', 'names'}
+            and parent['kind'] == 'directory' and type(parent['metadata']) is list
+            and len(parent['metadata']) == 8
+            and all(type(v) is int and v >= 0 for v in parent['metadata'])
+            and type(parent['names']) is list
+            and all(type(n) is str and n and '/' not in n for n in parent['names'])
+            and len(set(parent['names'])) == len(parent['names']),
+            'complete transient parent identity required')
+    require(stat.S_ISDIR(parent['metadata'][2]) and parent['metadata'][3:5] == [0, 0]
+            and not parent['metadata'][2] & 0o022, 'unsafe transient parent descriptor')
+    for path, row in list(rows.items()):
+        if session_scope(path):
+            require(row.get('kind') in ('file', 'absent'), 'session scope must be a regular file')
+            if row['kind'] == 'file':
+                meta = row.get('metadata')
+                require(type(meta) is list and len(meta) == 8
+                        and all(type(v) is int and v >= 0 for v in meta) and stat.S_ISREG(meta[2])
+                        and meta[3:5] == [0, 0] and not meta[2] & 0o022
+                        and sha(row.get('sha256')), 'unsafe session scope descriptor')
+            rows.pop(path)
+    parent['names'] = [name for name in parent['names'] if not session_scope(ROOT + '/' + name)]
+    # Entry-dependent values cannot identify administrative changes when
+    # session scopes appear and disappear. All remaining entries are pinned.
+    parent['metadata'][5:] = [0, 0, 0]
+    return {'complete': True, 'candidates': sorted(rows.values(), key=lambda row: row['source_id'])}
 
 
 def belongs(path, scope):

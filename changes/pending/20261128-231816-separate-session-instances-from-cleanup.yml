@@ -1,0 +1,15 @@
+id: 20261128-231816-separate-session-instances-from-cleanup
+type: bugfix
+title: Separate session instances from cleanup configuration evidence
+description: Allow explicitly selected gate readers to retain regular root-owned session
+  scope instances as diagnostics while pinning administrative units, all drop-ins,
+  parent identity and process entrypoints. Existing strict readers remain unchanged
+  by default.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

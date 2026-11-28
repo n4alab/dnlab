@@ -7,6 +7,7 @@ import stat
 from cleanup_census import candidate
 from cleanup_container_observer import metadata
 from cleanup_execution import require, absolute
+import cleanup_scope_sources as source_policy
 
 
 class CensusArgumentError(ValueError):
@@ -81,11 +82,12 @@ def process_inventory(proc='/proc'):
     return rows
 
 
-def scheduled_sources(paths):
+def scheduled_sources(paths, *, session_scopes=None):
     """Read explicit roots; symlink targets are data and never followed."""
     require(type(paths) is list and paths and all(absolute(path) for path in paths)
             and len(set(paths)) == len(paths), 'explicit distinct scheduled roots required')
-    rows, seen = [], set()
+    require(session_scopes is None or callable(session_scopes), 'trusted session diagnostic writer required')
+    rows, seen, sessions = [], set(), []
     def visit(path, depth=0):
         name = str(path)
         if name in seen:
@@ -95,10 +97,27 @@ def scheduled_sources(paths):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            rows.append({'source_id': name, 'kind': 'absent'})
+            target = sessions if session_scopes is not None and source_policy.session_scope(name) else rows
+            target.append({'source_id': name, 'kind': 'absent'})
             return
         before = metadata(info)
         row = {'source_id': name, 'metadata': before}
+        if session_scopes is not None and source_policy.session_scope(name):
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
+                    and not info.st_mode & 0o022, 'unsafe session scope source')
+            row['kind'] = 'file'
+            try:
+                raw, observed = read_regular(path, 65536)
+            except (OSError, ValueError) as error:
+                # A lost diagnostic is not a configuration exemption. Every
+                # non-session source below still uses the strict reader.
+                row['observation_error'] = type(error).__name__
+            else:
+                require(observed[3:5] == [0, 0] and not observed[2] & 0o022,
+                        'unsafe observed session scope source')
+                row.update(metadata=observed, sha256=hashlib.sha256(raw).hexdigest())
+            sessions.append(row)
+            return
         if stat.S_ISREG(info.st_mode):
             raw, observed = read_regular(path)
             require(observed == before, 'scheduled source identity changed')
@@ -112,7 +131,23 @@ def scheduled_sources(paths):
             rows.append(row)
             for child in children:
                 visit(child, depth + 1)
-            require(metadata(path.lstat()) == before, 'scheduled directory changed during census')
+            if session_scopes is not None and name == source_policy.ROOT:
+                after = sorted(path.iterdir(), key=lambda item: item.name)
+                require(len(after) <= 8192, 'scheduled directory exceeds bound')
+                configuration = lambda entries: [p.name for p in entries if not source_policy.session_scope(str(p))]
+                require(metadata(path.lstat())[:5] == before[:5]
+                        and configuration(after) == configuration(children),
+                        'administrative transient directory changed during census')
+                for child in after:
+                    if source_policy.session_scope(str(child)):
+                        visit(child, depth + 1)
+                require(metadata(path.lstat())[:5] == before[:5]
+                        and configuration(sorted(path.iterdir(), key=lambda p: p.name)) == configuration(children),
+                        'administrative transient directory changed after session observation')
+                row['names'] = configuration(children)
+                row['metadata'][5:] = [0, 0, 0]
+            else:
+                require(metadata(path.lstat()) == before, 'scheduled directory changed during census')
             return
         else:
             raise ValueError('unsupported scheduled source type')
@@ -120,4 +155,6 @@ def scheduled_sources(paths):
         rows.append(row)
     for path in paths:
         visit(Path(path))
+    if session_scopes is not None:
+        session_scopes({'kind': 'session-scope-diagnostics-v1', 'candidates': sessions})
     return {'complete': True, 'candidates': sorted(rows, key=lambda row: row['source_id'])}
