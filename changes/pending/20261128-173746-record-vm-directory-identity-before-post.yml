@@ -1,0 +1,15 @@
+id: 20261128-173746-record-vm-directory-identity-before-post
+type: none
+title: Record VM directory identity before post-creation observations
+description: Initialize the original directory FD and preserve its birth before fallible
+  external rechecks, retaining explicit durability recovery.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
+reason: Fix a demonstrated experimental first-VM creation failure; installed services
+  are unchanged.

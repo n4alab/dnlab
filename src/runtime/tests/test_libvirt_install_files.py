@@ -57,6 +57,31 @@ def test_directory_request_is_durable_before_mkdir_and_is_not_a_birth(files):
     assert not (root/'config/child').exists()
 
 
+def test_post_mkdir_window_failure_preserves_identified_recoverable_birth(files):
+    from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
+    adapter, _, root = files
+    item = dict(spec=dict(key='directory:/config/child', kind='directory', path='/config/child',
+        uid=os.getuid(), gid=os.getgid(), mode=0o700), nonce='c'*32)
+    agreement = dict(operation_id='directory-case', context={'synthetic': True},
+        targets=[item['spec']['key']], nonce='e'*32)
+
+    def check():
+        if (root/'config/child').exists():
+            raise OSError('synthetic census changed after mkdir')
+        return agreement
+
+    with pytest.raises(OSError, match='census changed'):
+        adapter.create(item, 'directory-case', window=ProvisioningWindow(agreement, check))
+    birth = adapter._birth(item, 'directory-case')
+    info = (root/'config/child').stat()
+    assert birth['file'] == dict(device=info.st_dev, inode=info.st_ino)
+    assert birth['phase'] == 'durability_pending'
+    assert os.getxattr(root/'config/child', MARKER) == adapter._marker(item, 'directory-case')
+    result = adapter.recover(item, 'directory-case',
+        window=ProvisioningWindow(agreement, lambda: agreement))
+    assert result['identity']['inode'] == info.st_ino
+
+
 def test_readonly_observer_uses_existing_births_without_initializing_or_writing(files,monkeypatch):
     import sqlite3
     import threading

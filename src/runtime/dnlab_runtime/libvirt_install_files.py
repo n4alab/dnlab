@@ -249,7 +249,9 @@ class InstallationFiles:
                         (operation_id,item['nonce'],canonical(birth),fingerprint(birth)))
                 window.verify(item,operation_id,birth['window_sha256'])
                 os.mkdir(name,0o700,dir_fd=parent)
-                window.verify(item,operation_id,birth['window_sha256'])
+                # Capture this acknowledged birth before another fallible
+                # external observation. Initialization stays on the original
+                # FD; the full window is rechecked before confirmation below.
                 fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
             else:
                 fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -263,10 +265,8 @@ class InstallationFiles:
                         self.journal.db.execute('INSERT INTO libvirt_install_file_births VALUES(?,?,?,?)',
                             (operation_id, item['nonce'], canonical(birth), fingerprint(birth)))
                 else:
-                    window.verify(item,operation_id,birth['window_sha256'])
                     birth.update(file=self._kernel_id(fd),phase='durability_pending')
                     self._save_birth(item,operation_id,birth)
-                    window.verify(item,operation_id,birth['window_sha256'])
                 os.setxattr(fd, MARKER, self._marker(item, operation_id), flags=os.XATTR_CREATE)
                 if spec['kind'] == 'file':
                     content = memoryview(spec['content'].encode())
