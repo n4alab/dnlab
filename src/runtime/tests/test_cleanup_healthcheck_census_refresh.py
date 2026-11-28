@@ -101,3 +101,30 @@ def test_zombie_requires_original_starttime_and_valid_pidfd_exit(monkeypatch, fl
         patch.setattr(healthcheck_module, 'open', lambda *args: io.BytesIO(raw), raising=False)
         assert StatusHealthcheck._absent(row) is expected
     assert closed == [55]
+
+
+@pytest.mark.parametrize('exit_on', [1, 2])
+def test_status_exit_in_either_observation_leaves_room_for_a_fresh_pair(exit_on):
+    primary = [dict(pid=1, start_ticks='10', argv=['dnlab-lab-cleanup', 'daemon']),
+               dict(pid=2, start_ticks='20', argv=['dnlab-multinode-api'])]
+    child = dict(pid=3, start_ticks='42', argv=list(ARGV))
+    calls = []
+
+    def inventory():
+        calls.append(True)
+        return deepcopy(primary + ([child] if len(calls) == exit_on else []))
+
+    def qualifier(row):
+        raise CensusRefreshRequired(row)
+
+    sources = dict(complete=True, candidates=[])
+    census = CleanupCensus(context={'boot_id': 'original'},
+        expected_processes=process_groups(primary)['cleanup'],
+        scheduled_sha256=canonical_digest(sources), read_context=lambda: {'boot_id': 'original'},
+        process_inventory=inventory, sources=lambda: deepcopy(sources), qualify_healthcheck=qualifier)
+    result = census()
+    assert result['processes'] == process_groups(primary)['cleanup']
+    assert len(calls) == exit_on + 2
+    observations = census.diagnostics['observations']
+    assert 'discarded_status_process' in observations[exit_on - 1]
+    assert all(row['healthchecks'] == [] for row in observations[-2:])

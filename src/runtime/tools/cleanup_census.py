@@ -131,35 +131,38 @@ class CleanupCensus:
         self.diagnostics = {'status': 'partial', 'context': deepcopy(current_context),
                             'expected_processes': deepcopy(self._expected), 'observations': []}
         require(current_context == self._context, 'coordinator census context differs')
-        snapshots = []
         for _ in range(3):
+            # Budget complete pairs: an exit in the second observation must
+            # leave room for two new complete reads in the next attempt.
+            snapshots = []
+            for observation in range(2):
+                groups = process_groups(self._processes())
+                # Preserve the exact rejected set before any validation. Groups
+                # contain PID/starttime/argv hashes only, never raw command lines.
+                self.diagnostics['observations'].append({'groups': deepcopy(groups)})
+                require(not groups['unqualified_script'], 'unqualified script entrypoint observed')
+                require(not groups['image_build'], 'image-build is running; qualified hold required')
+                try:
+                    observed, healthchecks = qualify_processes(
+                        groups['cleanup'], self._expected, self._qualify_healthcheck)
+                except CensusRefreshRequired as error:
+                    require(error.process in groups['cleanup'] and error.process not in self._expected,
+                            'refresh requires the observed transient status candidate')
+                    self.diagnostics['observations'][-1]['discarded_status_process'] = deepcopy(error.process)
+                    snapshots = []
+                    break
+                self.diagnostics['observations'][-1]['healthchecks'] = healthchecks
+                sources = deepcopy(self._sources())
+                require(type(sources) is dict and set(sources) == {'complete', 'candidates'}
+                        and sources['complete'] is True and type(sources['candidates']) is list,
+                        'complete scheduled source inventory required')
+                qualified = sources if self._qualify_sources is None else self._qualify_sources(deepcopy(sources))
+                require(canonical_digest(qualified) == self._scheduled,
+                        'scheduled source descriptor differs from qualification')
+                snapshots.append({'processes': observed, 'scheduled_sha256': canonical_digest(qualified),
+                                  'observed_scheduled_sha256': canonical_digest(sources)})
             if len(snapshots) == 2:
                 break
-            groups = process_groups(self._processes())
-            # Preserve the exact rejected set before any validation. Groups
-            # contain PID/starttime/argv hashes only, never raw command lines.
-            self.diagnostics['observations'].append({'groups': deepcopy(groups)})
-            require(not groups['unqualified_script'], 'unqualified script entrypoint observed')
-            require(not groups['image_build'], 'image-build is running; qualified hold required')
-            try:
-                observed, healthchecks = qualify_processes(
-                    groups['cleanup'], self._expected, self._qualify_healthcheck)
-            except CensusRefreshRequired as error:
-                require(error.process in groups['cleanup'] and error.process not in self._expected,
-                        'refresh requires the observed transient status candidate')
-                self.diagnostics['observations'][-1]['discarded_status_process'] = deepcopy(error.process)
-                snapshots = []
-                continue
-            self.diagnostics['observations'][-1]['healthchecks'] = healthchecks
-            sources = deepcopy(self._sources())
-            require(type(sources) is dict and set(sources) == {'complete', 'candidates'}
-                    and sources['complete'] is True and type(sources['candidates']) is list,
-                    'complete scheduled source inventory required')
-            qualified = sources if self._qualify_sources is None else self._qualify_sources(deepcopy(sources))
-            require(canonical_digest(qualified) == self._scheduled,
-                    'scheduled source descriptor differs from qualification')
-            snapshots.append({'processes': observed, 'scheduled_sha256': canonical_digest(qualified),
-                              'observed_scheduled_sha256': canonical_digest(sources)})
         require(len(snapshots) == 2 and snapshots[0] == snapshots[1]
                 and self._read_context() == self._context,
                 'coordinator census changed during observation')

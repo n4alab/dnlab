@@ -1,0 +1,15 @@
+id: 20261128-220359-budget-complete-cleanup-census-pairs-aft
+type: bugfix
+title: Budget complete cleanup census pairs after status exit
+description: Discard an incomplete pair when an original transient status process
+  exits, then allow a fresh complete pair within three bounded attempts. Preserve
+  rejection of foreign entrypoints, changed primary generations and scheduled source
+  conflicts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
