@@ -63,10 +63,10 @@ class VMHostPreflight:
                 and value['birth']['host_id'] == self.context['host_id']
                 and value['birth']['template_sha256'] == template_digest(self.template),
                 'original VM prerequisite owner or template differs')
-        self.definitions._session(definition)
+        session_proof = self.definitions._session(definition)
         session = self.definitions.session.profile
         require(session['host_id'] == self.context['host_id']
-                and self.definitions.session.proof()['daemon']['boot_id'] == self.context['boot_id'],
+                and session_proof['daemon']['boot_id'] == self.context['boot_id'],
                 'original dedicated session host/boot differs')
         processes = self.services()
         fields(processes, UNITS, 'original dedicated service census')

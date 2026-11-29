@@ -1,0 +1,14 @@
+id: 20261129-195453-reuse-verified-vm-session-proof-within-h
+type: change
+title: Reuse verified VM session proof within host preflight
+description: Host preflight reuses the session proof just verified against the original
+  generation and URI, avoiding a duplicate complete observation. Each subsequent preflight
+  still verifies the session anew and checks the dedicated services.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

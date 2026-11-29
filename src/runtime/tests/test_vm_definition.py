@@ -16,6 +16,33 @@ from dnlab_runtime.vm_template import template_digest
 from test_vm_template import template, instance
 
 
+def test_session_check_returns_its_fresh_verified_proof_and_still_checks_uri():
+    proof = {'daemon': {'boot_id': 'synthetic-boot', 'pid': 123}}
+    calls = []
+    class Session:
+        profile = {'uri': 'qemu:///session'}
+        def verify(self, expected):
+            calls.append(expected)
+            if fingerprint(proof) != expected:
+                raise Conflict('original libvirt session generation changed')
+            return deepcopy(proof)
+    class Connection:
+        uri = 'qemu:///session'
+        def getURI(self):return self.uri
+    driver = object.__new__(VMDefinitionDriver)
+    driver.session, driver.connection = Session(), Connection()
+    value = {'session_sha256': fingerprint(proof)}
+    assert driver._session(value) == proof
+    driver.connection.uri = 'qemu:///system'
+    with pytest.raises(Conflict, match='URI differs'):
+        driver._session(value)
+    driver.connection.uri = 'qemu:///session'
+    proof['daemon']['pid'] += 1
+    with pytest.raises(Conflict, match='generation changed'):
+        driver._session(value)
+    assert calls == [value['session_sha256']] * 3
+
+
 @pytest.fixture
 def definition(template,instance,tmp_path):
     profile={'host_id':'worker','uid':1001,'gid':1001,'uri':'qemu:///session',

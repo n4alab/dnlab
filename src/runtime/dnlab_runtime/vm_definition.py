@@ -113,8 +113,9 @@ class VMDefinitionDriver:
             'request_id': value['request_id'], 'action': 'vm-define', 'lab_generation': value['lab_generation']})
 
     def _session(self, value):
-        self.session.verify(value['session_sha256'])
+        proof = self.session.verify(value['session_sha256'])
         if self.connection.getURI() != self.session.profile['uri']:raise Conflict('dedicated session URI differs')
+        return proof
 
     def _absent(self, lookup, key):
         try:
