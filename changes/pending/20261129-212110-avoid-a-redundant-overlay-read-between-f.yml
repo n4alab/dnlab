@@ -1,0 +1,14 @@
+id: 20261129-212110-avoid-a-redundant-overlay-read-between-f
+type: change
+title: Avoid a redundant overlay read between full storage checks
+description: Keep both complete VM storage boundary checks and observe uncertain creates
+  separately, avoiding a third identical read of prepared and ready overlays. Pending
+  formatter recovery and replacement refusal remain mandatory.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

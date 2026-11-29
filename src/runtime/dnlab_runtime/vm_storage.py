@@ -178,11 +178,12 @@ class VMStorage:
         with self.journal.execution_lock:
             value = self.read(operation)
             self._check(value, mutate=False)
+            # Both full boundary checks observe prepared/ready files. Only
+            # uncertain creates are excluded there and need this separate read.
             for item in value['items']:
-                observed = self.files.observe(deepcopy(item), operation)
-                if item['phase'] == 'ready':
-                    if observed != item['proof']:raise Conflict('original VM overlay missing or replaced; explicit wipe required')
-                elif observed is not None:raise Conflict('VM overlay creation requires original recovery')
+                if item['phase'] != 'create_requested':continue
+                if self.files.observe(deepcopy(item), operation) is not None:
+                    raise Conflict('VM overlay creation requires original recovery')
             self._check(value, mutate=False)
             return value
 

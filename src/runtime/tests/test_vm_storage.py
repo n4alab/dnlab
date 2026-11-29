@@ -79,6 +79,48 @@ def test_create_once_and_reopen_preserves_overlay_identity(storage):
     assert 'vm_storage_intents' in cleanup_inventory(driver.journal, 'lab')['blocked']
 
 
+@pytest.mark.parametrize('ready', [False, True])
+def test_observe_checks_known_overlay_states_once_at_each_boundary(storage, monkeypatch, ready):
+    driver, value, _, _, _ = storage
+    if ready:driver.apply(value['id'])
+    original, calls = driver.files.observe, []
+    def observe(item, operation):
+        calls.append((item['phase'], operation))
+        return original(item, operation)
+    monkeypatch.setattr(driver.files, 'observe', observe)
+    before = driver.journal.db.total_changes
+    driver.observe(value['id'])
+    assert len(calls) == 2
+    assert driver.journal.db.total_changes == before
+
+
+def test_observe_preserves_pending_format_recovery_requirement(storage):
+    driver, value, state, _, _ = storage
+    state['lost'] = True
+    with pytest.raises(OSError, match='lost original format'):driver.apply(value['id'])
+    before = driver.journal.db.total_changes
+    with pytest.raises(Conflict, match='creation requires original recovery'):
+        driver.observe(value['id'])
+    assert driver.journal.db.total_changes == before
+    assert driver.read(value['id'])['items'][0]['phase'] == 'create_requested'
+
+
+def test_observe_refuses_overlay_changed_at_final_boundary(storage, monkeypatch):
+    driver, value, state, _, _ = storage
+    ready = driver.apply(value['id'])
+    original, calls = driver.files.observe, []
+    def observe(item, operation):
+        calls.append(True)
+        if len(calls) == 2:state['files'][item['spec']['path']]['identity']['inode'] += 1
+        return original(item, operation)
+    monkeypatch.setattr(driver.files, 'observe', observe)
+    before = driver.journal.db.total_changes
+    with pytest.raises(Conflict, match='missing or replaced'):
+        driver.observe(value['id'])
+    assert driver.journal.db.total_changes == before
+    assert driver.read(value['id']) == ready
+
+
 def test_lost_format_response_recovers_original_birth_without_new_create(storage):
     driver, value, state, make, _ = storage
     state['lost'] = True
