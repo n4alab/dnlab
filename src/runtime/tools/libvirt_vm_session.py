@@ -88,9 +88,11 @@ class NativeVMSession:
         require(fingerprint(self.witnesses) == self.witnesses_sha256
                 and set(self.witnesses) == {'virtlogd', 'virtlockd', 'libvirtd'},
                 'all original dedicated daemon witnesses required')
+        observed = self.observer.batch({request['spec']['unit']: (deepcopy(request), deepcopy(invocation))
+            for request, invocation, _ in self.witnesses.values()})
         processes = {}
         for request, invocation, original in self.witnesses.values():
-            current = self.observer(deepcopy(request), deepcopy(invocation))
+            current = observed[request['spec']['unit']]
             require(current == original, 'original dedicated daemon generation changed')
             processes[request['spec']['unit']] = deepcopy(current['process'])
         require(len({value['pid'] for value in processes.values()}) == 3,

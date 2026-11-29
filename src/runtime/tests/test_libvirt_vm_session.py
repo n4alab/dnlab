@@ -114,6 +114,33 @@ def test_original_services_and_proof_are_available_without_opening_sdk(vm_sessio
     assert session.services()['dnlab-libvirtd.service']['pid'] != 1
 
 
+def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session, monkeypatch):
+    session = vm_session.construct()
+    original, calls = session.observer.unit_reader, []
+    def units():
+        calls.append(True)
+        return original()
+    monkeypatch.setattr(session.observer, 'unit_reader', units)
+    session.check()
+    assert len(calls) == 2
+    session.check()
+    assert len(calls) == 4
+
+
+def test_last_daemon_observation_cannot_hide_first_unit_change(vm_session, monkeypatch):
+    e = vm_session; session = e.construct()
+    original = session.observer.processes.observe
+    @contextmanager
+    def observe(reference, request):
+        with original(reference, request) as process:
+            yield process
+        if request['spec']['unit'] == 'dnlab-libvirtd.service':
+            e.state['services']['dnlab-virtlogd.service']['unit']['invocation_id'] = 'f'*32
+    monkeypatch.setattr(session.observer.processes, 'observe', observe)
+    with pytest.raises(RuntimeErrorBase, match='units changed'):
+        session.check()
+
+
 @pytest.mark.parametrize('readonly', [True, False])
 def test_same_proof_socket_and_event_loop_reach_sdk(vm_session, monkeypatch, readonly):
     e = vm_session; session = e.construct(); sdk = object(); loop = object()

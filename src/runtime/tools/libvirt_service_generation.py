@@ -97,12 +97,28 @@ class NativeServiceObserver:
         self.unit_reader, self.processes, self.socket_reader = unit_reader, processes, socket_reader
 
     def __call__(self, request, invocation):
+        return self._observe(request, invocation)
+
+    def batch(self, requests):
+        """Bracket original process/socket observations with two fresh unit reads."""
+        require(type(requests) is dict
+                and set(requests) == set(self.installation['profile']['service_order'])
+                and all(request['spec']['unit'] == unit for unit, (request, _) in requests.items()),
+                'complete original dedicated service batch required')
+        before = deepcopy(self.unit_reader())
+        observed = {unit: self._observe(request, invocation, unit_rows=before)
+                    for unit, (request, invocation) in requests.items()}
+        require(self.unit_reader() == before, 'dedicated service units changed during batch observation')
+        return observed
+
+    def _observe(self, request, invocation, *, unit_rows=None):
         source = self.installation
         spec = request['spec']
         require(request['installation_sha256'] == fingerprint(source) and request['context'] == source['context']
                 and spec['kind'] == 'start' and spec in steps(source['profile']),
                 'original dedicated service observation request required')
-        row = self.unit_reader()[spec['unit']]
+        rows = self.unit_reader() if unit_rows is None else unit_rows
+        row = rows[spec['unit']]
         unit = row['unit']
         reference = invocation['process_reference']
         require(row['load_state'] == 'loaded' and unit['active'] == 'active' and unit['job'] == 0

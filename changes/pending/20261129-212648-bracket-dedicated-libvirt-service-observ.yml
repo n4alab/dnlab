@@ -1,0 +1,15 @@
+id: 20261129-212648-bracket-dedicated-libvirt-service-observ
+type: bugfix
+title: Bracket dedicated libvirt service observations with shared unit reads
+description: Read the complete dedicated unit set before and after observing the original
+  daemon processes and sockets, instead of re-reading the full set for each daemon.
+  Reject unit changes during the batch and refresh the reads on every new session
+  check.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
