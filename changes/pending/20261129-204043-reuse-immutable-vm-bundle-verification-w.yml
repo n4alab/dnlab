@@ -1,0 +1,14 @@
+id: 20261129-204043-reuse-immutable-vm-bundle-verification-w
+type: change
+title: Reuse immutable VM bundle verification within readonly access
+description: Hash a published bundle once per readonly lease and recheck its original
+  file identities, metadata, publication and dependencies on subsequent observations.
+  Reopening the lease requires a new full content verification.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

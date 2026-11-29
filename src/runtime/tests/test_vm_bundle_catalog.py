@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -130,3 +131,48 @@ def test_closed_original_store_cannot_authorize_a_later_reader(later):
         with open_bundle_catalog(second,store=store,original_store=reference,
                 publication=publication,import_window=agreement,verify=options['verify']):
             pytest.fail('closed store accepted')
+
+
+def test_bundle_hash_is_reused_only_inside_one_readonly_lease(later, monkeypatch):
+    import dnlab_runtime.vm_bundle as reader
+    (binding, options, _, _, _), second, reference, publication, agreement, request = later
+    asset = publication['bundle']['template']['assets']['base']
+    path = Path(publication['directory']) / asset['path']
+    info = path.stat(); identity = (info.st_dev, info.st_ino)
+    original_read, counts = os.read, []
+    def read(fd, size):
+        block = original_read(fd, size)
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == identity:counts.append(len(block))
+        return block
+    monkeypatch.setattr(reader.os, 'read', read)
+    with open_catalog(binding, **options) as store:
+        for attempt in (1, 2):
+            with open_bundle_catalog(second, store=store, original_store=reference,
+                    publication=publication, import_window=agreement, verify=options['verify']) as catalog:
+                provider = PublishedTemplateAssets(catalog, host_id='worker', publication=publication)
+                provider(request); provider(request)
+                assert catalog.journal.db.total_changes == 0
+            assert sum(counts) == asset['size'] * attempt
+
+
+@pytest.mark.parametrize('fault', ['content-restored-mtime', 'replacement', 'permissions'])
+def test_verified_readonly_bundle_still_refuses_changed_assets(later, fault):
+    (binding, options, _, _, _), second, reference, publication, agreement, request = later
+    path = Path(publication['directory']) / publication['bundle']['template']['assets']['base']['path']
+    with open_catalog(binding, **options) as store:
+        # The final lease check must preserve the original rejection as well.
+        with pytest.raises((Conflict, ValueError)):
+            with open_bundle_catalog(second, store=store, original_store=reference,
+                    publication=publication, import_window=agreement, verify=options['verify']) as catalog:
+                provider = PublishedTemplateAssets(catalog, host_id='worker', publication=publication)
+                provider(request)
+                before = path.stat(); data = path.read_bytes()
+                if fault == 'replacement':
+                    path.unlink(); path.write_bytes(data); path.chmod(0o444)
+                elif fault == 'permissions':path.chmod(0o644)
+                else:
+                    path.chmod(0o644); path.write_bytes(b'x' * len(data)); path.chmod(0o444)
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with pytest.raises((Conflict, ValueError)):
+                    provider(request)

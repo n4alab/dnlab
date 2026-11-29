@@ -28,6 +28,25 @@ LIMIT = 16 * 1024 * 1024
 def stamp(info):return (*metadata(info),info.st_nlink)
 
 
+def _observe_verified(catalog, operation, publication):
+    """Recheck a fully hashed publication's original births and metadata."""
+    if not catalog.readonly or operation != publication['operation_id']:
+        raise Conflict('original verified readonly publication required')
+    with catalog.journal.execution_lock:
+        value = TemplateBundleInstall.read(catalog, operation)
+        if value['phase'] != 'ready':
+            raise Conflict('complete original bundle publication missing')
+        catalog._guard(value, mutating=False)
+        result = dict(operation_id=operation, directory=value['items'][0]['spec']['path'],
+                      template_sha256=value['request']['template_sha256'], bundle=deepcopy(value['proof']))
+        if result != publication:
+            raise Conflict('original verified bundle publication changed')
+        catalog._guard(value, mutating=False)
+        if TemplateBundleInstall.read(catalog, operation) != value:
+            raise Conflict('original bundle changed during readonly observation')
+        return result
+
+
 class ReadonlyTemplateCatalog(TemplateBundleInstall):
     def read(self, operation):
         self.check()
@@ -37,7 +56,9 @@ class ReadonlyTemplateCatalog(TemplateBundleInstall):
 
     def observe(self, operation):
         self.check()
-        result = super().observe(operation)
+        verified = getattr(self, '_verified_publication', None)
+        result = (super().observe(operation) if verified is None
+                  else _observe_verified(self, operation, verified))
         self.check()
         return result
 
@@ -190,15 +211,23 @@ def open_bundle_catalog(binding, *, store, original_store, publication, import_w
         return kind(journal, root=original_store['root'], parent_identity=original_store['parent'],
                     window=window, preflight=forbidden, readonly=True)
 
+    verified = None
+
     def validate(journal):
+        nonlocal verified
         check_inputs()
-        observed = driver(journal).observe(publication['operation_id'])
+        catalog = driver(journal)
+        observed = (catalog.observe(publication['operation_id']) if verified is None
+                    else _observe_verified(catalog, publication['operation_id'], verified))
         if observed != publication:
             raise Conflict('original later bundle publication differs')
         check_inputs()
+        if verified is None:
+            verified = deepcopy(observed)
         return resource_sha256
 
     view = None
+    catalog = None
     try:
         with readonly_resource_journal(binding['directory'], journal_identity=binding['identity'],
                 resource_sha256=resource_sha256, verify=check_inputs, validate=validate,
@@ -208,7 +237,13 @@ def open_bundle_catalog(binding, *, store, original_store, publication, import_w
             catalog = driver(view, ReadonlyTemplateCatalog)
             catalog.check = lease.check
             catalog.binding = deepcopy(lease.receipt)
+            if verified is None:
+                raise Conflict('full bundle verification required before readonly lease')
+            catalog._verified_publication = deepcopy(verified)
             yield catalog
     finally:
+        verified = None
+        if catalog is not None:
+            catalog._verified_publication = None
         if view is not None:
             view.closed = True
