@@ -102,12 +102,12 @@ class VMDirectories:
         definition = self.definitions.read(value['id'])
         require(definition['birth']==value['birth'] and definition['request_fingerprint']==value['definition_sha256'],
                 'original VM directory definition changed')
-        self.definitions._session(definition)
+        session_proof = self.definitions._session(definition)
         available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         context = self.window.receipt['context']
         require(context.get('host_id')==value['birth']['host_id']
-                and context.get('boot_id')==self.definitions.session.proof()['daemon']['boot_id']
+                and context.get('boot_id')==session_proof['daemon']['boot_id']
                 and self.read_context()==context,'original VM directory host/boot/thread context differs')
         if mutate:
             self.definitions._fence(definition)

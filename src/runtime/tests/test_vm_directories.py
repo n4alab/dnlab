@@ -90,6 +90,33 @@ def test_directory_create_once_and_original_durable_reply(directories):
     assert driver.observe(operation) == ready and state['creates'] == 1
 
 
+def test_directory_check_reuses_fresh_verified_session_proof(directories, monkeypatch):
+    driver, definitions, birth, _, _, _ = directories
+    value = driver.prepare(birth['creator_operation_id'])
+    original, calls = definitions.session.proof, []
+    def proof():
+        calls.append(True)
+        return original()
+    monkeypatch.setattr(definitions.session, 'proof', proof)
+    driver._check(value, mutate=False)
+    # One verified entry proof and one final recheck; no separate boot-ID read.
+    assert len(calls) == 2
+
+
+def test_directory_check_still_rejects_changed_final_session(directories, monkeypatch):
+    driver, definitions, birth, _, _, _ = directories
+    value = driver.prepare(birth['creator_operation_id'])
+    original, calls = definitions.session.proof, []
+    def proof():
+        calls.append(True)
+        result = original()
+        if len(calls) == 2:result['daemon']['boot_id'] = 'different-boot'
+        return result
+    monkeypatch.setattr(definitions.session, 'proof', proof)
+    with pytest.raises(Conflict, match='session generation changed'):
+        driver._check(value, mutate=False)
+
+
 @pytest.mark.parametrize('directories',[True],indirect=True)
 def test_real_tracked_filesystem_adapter_preserves_vm_directory_birth(directories):
     driver,definitions,birth,_,make,_ = directories;operation = birth['creator_operation_id']

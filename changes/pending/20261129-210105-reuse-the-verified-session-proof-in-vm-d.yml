@@ -1,0 +1,14 @@
+id: 20261129-210105-reuse-the-verified-session-proof-in-vm-d
+type: change
+title: Reuse the verified session proof in VM directory checks
+description: Use the freshly verified entry proof to compare the host boot identity
+  while retaining the final session verification and all allocation, ownership and
+  writer checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
