@@ -90,11 +90,12 @@ class SessionWriterCensus:
         return LibvirtDomainObserver(self.definitions.connection,reference,xml_inactive_flag=2,
                                      process=PinnedQEMUProcess(record))
 
-    def _services(self):
+    def _services(self, *, session_proof=None):
         require(fingerprint(self.services)==self.services_sha256 and self.observe_services()==self.services,
                 'original dedicated service generations changed')
         session = self.definitions.session.profile;result = {}
-        boot = self.definitions.session.proof()['daemon']['boot_id']
+        proof = self.definitions.session.proof() if session_proof is None else session_proof
+        boot = proof['daemon']['boot_id']
         for value in self.services.values():
             fields(value,('pid','start_ticks','boot_id','namespaces','pidfd_alive','uids','gids','groups',
                           'executable_sha256','argv','environment'),'original dedicated service observation')
@@ -111,12 +112,13 @@ class SessionWriterCensus:
             result[value['pid']] = {key:deepcopy(value[key]) for key in ('pid','uids','gids','groups')}
         return result
 
-    def _inventory(self):
+    def _inventory(self, *, session_proof=None):
         if isinstance(self.inventory,DedicatedProcessInventory):
             session = self.definitions.session.profile
+            proof = self.definitions.session.proof() if session_proof is None else session_proof
             require((self.inventory.uid,self.inventory.gid)==(session['uid'],session['gid'])
                     and self.inventory.context['host_id']==session['host_id']
-                    and self.inventory.context['boot_id']==self.definitions.session.proof()['daemon']['boot_id']
+                    and self.inventory.context['boot_id']==proof['daemon']['boot_id']
                     and all(value['namespaces']==self.inventory.context['namespaces'] for value in self.services.values()),
                     'native session inventory profile differs')
         return self.inventory()
@@ -141,8 +143,11 @@ class SessionWriterCensus:
             require(operation in values and storage['birth']==values[operation]['birth']
                     and storage['definition_sha256']==values[operation]['request_fingerprint'],
                     'original VM owner required for writer census')
-            self.definitions._session(values[operation])
-            services = self._services();first = self._inventory()
+            # Reuse only this call's verified boot binding. Both process
+            # inventories/services remain fresh, followed by a final session check.
+            session_proof = self.definitions._session(values[operation])
+            services = self._services(session_proof=session_proof)
+            first = self._inventory(session_proof=session_proof)
             require(type(first) is list and len(first)<=65536, 'bounded dedicated session process list required')
             candidates = {}
             for item in first:
@@ -194,11 +199,13 @@ class SessionWriterCensus:
                 observers.append((observe,deepcopy(value['birth']),deepcopy(observed)))
                 if value['birth']['creator_operation_id']==operation:writers.append(deepcopy(record))
             require(set(candidates)==set(services)|set(qemu), 'unqualified process in dedicated libvirt session')
-            require(self._inventory()==first, 'dedicated session processes changed during writer census')
+            require(self._inventory(session_proof=session_proof)==first,
+                    'dedicated session processes changed during writer census')
             for observe,birth,proof in observers:
                 require(observe(birth)==proof, 'QEMU writer changed during session census')
             for value in inactive_starts:self._inactive_start(value)
             for value in stopped:stopped_proof(self.definitions,value)
-            self._services();self.definitions._session(values[operation])
+            self._services(session_proof=session_proof)
+            self.definitions._session(values[operation])
             require(self._definitions()==values, 'VM generation changed during writer census')
             return writers

@@ -1,0 +1,14 @@
+id: 20261129-210344-reuse-the-verified-boot-binding-during-v
+type: change
+title: Reuse the verified boot binding during VM writer census
+description: Reuse the fresh entry session proof within one writer census while retaining
+  both process inventories, fresh service observations and the final session verification.
+  Each new census obtains a new proof.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

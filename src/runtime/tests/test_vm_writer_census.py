@@ -97,6 +97,44 @@ def test_no_guest_writer_with_only_original_daemons(census):
     assert driver.journal.db.total_changes==before
 
 
+@pytest.mark.parametrize('native_inventory', [False, True])
+def test_census_reuses_entry_proof_but_rechecks_each_call(census, monkeypatch, native_inventory):
+    driver, storage, state, _, definitions = census
+    if native_inventory:
+        class Inventory(DedicatedProcessInventory):
+            def __call__(self):return deepcopy(state['rows'])
+        inventory = object.__new__(Inventory)
+        inventory.uid = inventory.gid = 1001
+        inventory.context = dict(host_id='worker', boot_id='fake-boot',
+            namespaces=deepcopy(state['services'][UNITS[0]]['namespaces']))
+        driver.inventory = inventory
+    original, calls = definitions.session.proof, []
+    def proof():
+        calls.append(True)
+        return original()
+    monkeypatch.setattr(definitions.session, 'proof', proof)
+    before = driver.journal.db.total_changes
+    for attempt in (1, 2):
+        assert driver(storage) == []
+        assert len(calls) == attempt * 2
+    assert driver.journal.db.total_changes == before
+
+
+def test_census_refuses_changed_session_at_final_check(census, monkeypatch):
+    driver, storage, _, _, definitions = census
+    original, calls = definitions.session.proof, []
+    def proof():
+        calls.append(True)
+        result = original()
+        if len(calls) == 2:result['daemon']['boot_id'] = 'different-boot'
+        return result
+    monkeypatch.setattr(definitions.session, 'proof', proof)
+    before = driver.journal.db.total_changes
+    with pytest.raises(Conflict, match='session generation changed'):
+        driver(storage)
+    assert driver.journal.db.total_changes == before
+
+
 def test_original_registered_qemu_is_verified_before_and_after_census(census):
     driver,storage,state,boot,_ = census;record = boot()
     assert driver(storage)==[record] and state['calls']==2
