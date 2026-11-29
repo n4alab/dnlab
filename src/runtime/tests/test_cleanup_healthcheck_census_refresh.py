@@ -103,6 +103,29 @@ def test_zombie_requires_original_starttime_and_valid_pidfd_exit(monkeypatch, fl
     assert closed == [55]
 
 
+@pytest.mark.parametrize('flags', [1, 17])
+def test_exiting_status_child_has_a_bounded_pidfd_wait(monkeypatch, flags):
+    row = dict(pid=3, start_ticks='42', cmdline_sha256=COMMAND_SHA256)
+    raw = b'3 (status) '+b'Z '+b'0 '*18+b'42 0\n'
+    waits, closed = [], []
+
+    def poll(timeout):
+        waits.append(timeout)
+        # exe may already be gone while the original task is still exiting.
+        return [(55, flags)] if timeout else []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StatusHealthcheck, '_proc_absent', lambda pid: False)
+        patch.setattr(healthcheck_module.os, 'pidfd_open', lambda pid, flags: 55)
+        patch.setattr(healthcheck_module.os, 'close', closed.append)
+        patch.setattr(healthcheck_module.select, 'poll', lambda: N(
+            register=lambda *args: None, poll=poll))
+        patch.setattr(healthcheck_module, 'open', lambda *args: io.BytesIO(raw), raising=False)
+        assert StatusHealthcheck._absent(row) is True
+    assert waits == [100, 100]
+    assert closed == [55]
+
+
 @pytest.mark.parametrize('exit_on', [1, 2])
 def test_status_exit_in_either_observation_leaves_room_for_a_fresh_pair(exit_on):
     primary = [dict(pid=1, start_ticks='10', argv=['dnlab-lab-cleanup', 'daemon']),

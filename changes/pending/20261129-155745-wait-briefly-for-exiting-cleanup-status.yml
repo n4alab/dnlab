@@ -1,0 +1,14 @@
+id: 20261129-155745-wait-briefly-for-exiting-cleanup-status
+type: bugfix
+title: Wait briefly for exiting cleanup status checks
+description: The experimental runtime waits for the original status-process pidfd
+  exit before discarding an incomplete census and collecting a fresh complete pair.
+  Unknown processes, identity changes and ambiguous pidfd events remain rejected.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

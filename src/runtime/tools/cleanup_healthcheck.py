@@ -121,7 +121,10 @@ class StatusHealthcheck:
             poll = select.poll()
             poll.register(fd, select.POLLIN)
             def exited():
-                return poll.poll(0) in ([(fd, select.POLLIN)], [(fd, select.POLLIN | select.POLLHUP)])
+                # /proc/PID/exe can disappear just before pidfd reports exit.
+                # Wait only for this pinned candidate; a timeout is still a
+                # refusal, and only a fresh complete census may authorize work.
+                return poll.poll(100) in ([(fd, select.POLLIN)], [(fd, select.POLLIN | select.POLLHUP)])
             def zombie():
                 with open('/proc/'+str(pid)+'/stat', 'rb') as stream:
                     raw = stream.read(16385)
