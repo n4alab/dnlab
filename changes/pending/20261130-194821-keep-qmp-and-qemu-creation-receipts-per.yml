@@ -1,0 +1,15 @@
+id: 20261130-194821-keep-qmp-and-qemu-creation-receipts-per
+type: change
+title: Keep QMP and QEMU creation receipts per boot incarnation
+description: Key paused CPU queries and QEMU birth receipts by the durable boot source
+  token, preserving prior receipts for the same VD and refusing replacement or replay
+  within an uncertain boot. This prepares same-domain restart without authorizing
+  one.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

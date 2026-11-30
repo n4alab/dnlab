@@ -31,7 +31,8 @@ def query(events,observer,tmp_path):
                  live_sha256=xml_fingerprint(xml_state['xml'][0],birth),domain_id=22,expected_cpus=1)
     def monitor(domain,command,flags):
         assert domain is raw and command==COMMAND and flags==0
-        value=json.loads(journal.db.execute('SELECT payload FROM vm_qemu_cpu_queries').fetchone()[0])
+        value=json.loads(journal.db.execute('SELECT payload FROM vm_qemu_cpu_queries WHERE boot_source_id=?',
+                                           (request['source_id'],)).fetchone()[0])
         assert value['phase']=='requested' and value['expected_metadata_effect']=='custom-monitor'
         assert value['effect_may_have_occurred'] is True
         state['calls']+=1
@@ -56,6 +57,28 @@ def test_only_fixed_query_is_dispatched_after_durable_effect_intent(query):
     assert 'process_record' not in result and 'pid' not in result
     assert cleanup_inventory(e.journal,e.birth['lab_id'])==dict(nodes=[e.birth['node_id']],blocked=['vm_qemu_cpu_queries'])
     assert cleanup_inventory(e.journal,'unrelated-lab')==dict(nodes=[],blocked=[])
+
+
+def test_distinct_boot_sources_keep_separate_original_query_receipts(query):
+    e=query;original_request=deepcopy(e.request);first=e.manager.query(e.request)
+    saved=tuple(e.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries').fetchone())
+    e.request.update(source_id='a'*32,domain_id=23);e.state['id']=23
+    second=e.manager.query(e.request)
+    assert second['id']!=first['id'] and second['birth']==first['birth']
+    assert e.state['calls']==2 and e.manager.query(e.request)==second
+    assert e.manager.read_completed(e.request)==second
+    assert tuple(e.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE id=?',
+                                   (first['id'],)).fetchone())==saved
+    with pytest.raises(RuntimeErrorBase):e.manager.read_completed(original_request)
+    assert e.state['calls']==2
+
+
+def test_same_boot_source_cannot_replace_the_original_query(query):
+    e=query;first=e.manager.query(e.request)
+    e.request['creation_sha256']='a'*64
+    with pytest.raises(RuntimeErrorBase,match='intent differs'):e.manager.query(e.request)
+    assert e.state['calls']==1
+    assert json.loads(e.journal.db.execute('SELECT payload FROM vm_qemu_cpu_queries').fetchone()[0])==first
 
 
 def test_lost_response_stays_pending_without_second_query(query):

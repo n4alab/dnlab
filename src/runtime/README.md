@@ -3589,6 +3589,15 @@ boot driver can release CPUs. Replays use the saved record and pinned observatio
 without another query or correlation. Pending capture cannot become an implicit
 reacquisition. A lost commit reply preserves the completed immutable receipt.
 
+Paused QMP queries and process-creation receipts use the durable boot source
+token as their unique key. A later authorized boot of the same logical domain
+therefore retains the earlier receipt instead of replacing it or returning its
+old QEMU identity. A changed request under the same token remains a conflict;
+uncertain effects are never repeated. This changes experimental journal layout
+without migrating prior instances. It does not authorize restart: the lifecycle
+must first qualify the previous exit, preserve domain/disks/TAPs, and explicitly
+prepare the next boot and its event source.
+
 Explicit `VMBootDriver.recover_creation` can install only that existing original
 receipt in a still-paused boot checkpoint. It verifies fences, resources, session,
 event-source continuity and process identity, and does not start/resume a VM.

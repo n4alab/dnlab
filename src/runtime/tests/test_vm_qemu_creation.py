@@ -62,6 +62,29 @@ def test_kernel_process_receipt_is_durable_before_boot_resume_and_not_reacquired
     assert e.control['queries']==e.control['correlations']==1
 
 
+def test_new_boot_capture_preserves_the_previous_incarnation_receipt(creator):
+    # The boot controller owns authorization for the next start. This test
+    # supplies its acknowledged paused checkpoint and exercises capture only.
+    e=creator;first=e.driver.apply(e.operation);definitions=e.driver.definitions
+    previous=tuple(e.driver.journal.db.execute('SELECT * FROM vm_qemu_process_creations').fetchone())
+    value=deepcopy(first);value['boot'].update(phase='start_requested',source_id='a'*32,
+        reference=None,process_record=None,activation_ack=None)
+    value['boot']['source_ack']['source_id']=value['boot']['source_id']
+    with e.driver.journal.transaction():definitions._save(e.operation,value)
+    e.state['cpu']=3
+    path=e.kernel.leader/'stat';raw=path.read_bytes();assert b'5678' in raw
+    path.write_bytes(raw.replace(b'5678',b'5679'))
+    domain=e.state['domains'][value['birth']['uuid']]
+    receipt=e.capture(value,domain)
+    assert receipt['process_record']['process']['start_ticks']==5679
+    assert first['boot']['process_record']['process']['start_ticks']==5678
+    assert e.capture.read_original(value)==receipt
+    assert e.control['queries']==e.control['correlations']==2
+    rows=e.driver.journal.db.execute('SELECT * FROM vm_qemu_process_creations ORDER BY rowid').fetchall()
+    assert len(rows)==2 and tuple(rows[0])==previous
+    assert receipt['reference']['birth']==first['birth']
+
+
 def lose_completion(e,monkeypatch):
     save=e.capture._save;lost=[]
     def checkpoint(value):
@@ -128,7 +151,7 @@ def test_creation_record_alone_keeps_its_lab_protected_until_qualified_cleanup(c
     isolated=Journal(tmp_path/'isolated-creation-journal')
     try:
         isolated.db.execute('CREATE TABLE vm_qemu_process_creations '
-            '(id TEXT PRIMARY KEY,creator TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+            '(id TEXT PRIMARY KEY,boot_source_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
         isolated.db.execute('INSERT INTO vm_qemu_process_creations VALUES(?,?,?,?)',tuple(row))
         assert cleanup_inventory(isolated,result['birth']['lab_id'])==dict(
             nodes=[result['birth']['node_id']],blocked=['vm_qemu_process_creations'])

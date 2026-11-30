@@ -29,7 +29,7 @@ class VMQEMUCreation:
         self.epoch=fingerprint(runtime.check())
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_qemu_process_creations '
-                '(id TEXT PRIMARY KEY,creator TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+                '(id TEXT PRIMARY KEY,boot_source_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
 
     @staticmethod
     def _definition(value):
@@ -54,8 +54,8 @@ class VMQEMUCreation:
                 (canonical(record),fingerprint(record),record['id']))
 
     def _read(self,value):
-        row=self.journal.db.execute('SELECT * FROM vm_qemu_process_creations WHERE creator=?',
-                                    (value['birth']['creator_operation_id'],)).fetchone()
+        row=self.journal.db.execute('SELECT * FROM vm_qemu_process_creations WHERE boot_source_id=?',
+                                    (value['boot']['source_id'],)).fetchone()
         require(row is not None, 'original QEMU creation receipt missing')
         record=json.loads(row['payload'])
         fields(record,('id','birth','definition_sha256','epoch_sha256','request','policy','phase','correlation','receipt','error'),
@@ -100,8 +100,8 @@ class VMQEMUCreation:
         with self.journal.execution_lock:
             require(domain.UUIDString()==value['birth']['uuid'], 'original start response domain differs')
             domain=self._guard(value)
-            prior=self.journal.db.execute('SELECT 1 FROM vm_qemu_process_creations WHERE creator=?',
-                                         (value['birth']['creator_operation_id'],)).fetchone()
+            prior=self.journal.db.execute('SELECT 1 FROM vm_qemu_process_creations WHERE boot_source_id=?',
+                                         (value['boot']['source_id'],)).fetchone()
             if prior:return self.read_original(value)
             request=self.request_for(deepcopy(value),domain);policy=self.policy_for(deepcopy(value),deepcopy(request))
             require(request['birth']==value['birth'] and request['source_id']==value['boot']['source_id']
@@ -113,7 +113,7 @@ class VMQEMUCreation:
             with self.journal.transaction():
                 self._guard(value)
                 self.journal.db.execute('INSERT INTO vm_qemu_process_creations VALUES(?,?,?,?)',
-                    (record['id'],value['birth']['creator_operation_id'],canonical(record),fingerprint(record)))
+                    (record['id'],value['boot']['source_id'],canonical(record),fingerprint(record)))
             try:
                 self._guard(value)
                 self.queries.query(deepcopy(request))

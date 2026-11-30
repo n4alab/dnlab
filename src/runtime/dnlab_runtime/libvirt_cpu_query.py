@@ -69,7 +69,7 @@ class PausedCPUQuery:
         self.preflight,self.epoch=preflight,fingerprint(runtime.check())
         with journal.transaction():
             journal.db.execute('CREATE TABLE IF NOT EXISTS vm_qemu_cpu_queries '
-                '(id TEXT PRIMARY KEY,creator TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+                '(id TEXT PRIMARY KEY,boot_source_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
 
     def _snapshot(self,request):
         fields(request,('birth','source_id','creation_sha256','persistent_sha256','live_sha256','domain_id','expected_cpus'), 'original paused query request')
@@ -103,8 +103,8 @@ class PausedCPUQuery:
         """Original receipt only; never issue a monitor command if it is absent."""
         with self.journal.execution_lock:
             self._snapshot(request)
-            row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE creator=?',
-                                        (request['birth']['creator_operation_id'],)).fetchone()
+            row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE boot_source_id=?',
+                                        (request['source_id'],)).fetchone()
             require(row is not None, 'original completed CPU query receipt missing')
             value=json.loads(row['payload'])
             require(fingerprint(value)==row['fingerprint'] and value['id']==row['id']
@@ -125,8 +125,8 @@ class PausedCPUQuery:
     def query(self,request):
         with self.journal.execution_lock:
             self._snapshot(request)
-            row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE creator=?',
-                                        (request['birth']['creator_operation_id'],)).fetchone()
+            row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE boot_source_id=?',
+                                        (request['source_id'],)).fetchone()
             if row:
                 value=json.loads(row['payload'])
                 require(fingerprint(value)==row['fingerprint'] and value['request']==request
@@ -139,7 +139,7 @@ class PausedCPUQuery:
                        reply_sha256=None,cpus=None,error=None)
             with self.journal.transaction():
                 self.journal.db.execute('INSERT INTO vm_qemu_cpu_queries VALUES(?,?,?,?)',
-                    (value['id'],request['birth']['creator_operation_id'],canonical(value),fingerprint(value)))
+                    (value['id'],request['source_id'],canonical(value),fingerprint(value)))
             try:
                 domain=self._snapshot(request)
                 raw=self.connection._call(self.sdk,'qemuMonitorCommand',domain._raw,COMMAND,0,mutate=True)
