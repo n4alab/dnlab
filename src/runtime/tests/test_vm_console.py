@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from dnlab_runtime import vm_console
-from dnlab_runtime.manifest import RuntimeErrorBase
+from dnlab_runtime.manifest import RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_console_endpoint import read as endpoint_receipt
 from test_vm_boot import boot, definition, template, instance
 
@@ -53,7 +53,8 @@ def console(boot, tmp_path, monkeypatch):
         def send(self,data):
             observed['sends'].append(data)
             if observed['send_error']:raise observed['send_error']
-            return min(2,len(data))
+            if observed.get('after_send'):observed['after_send']()
+            return len(data) if observed.get('full_send') else min(2,len(data))
         def close(self):observed['closed']+=1
     value=vm_console.VMConsole(driver,directories,operation,pin_directory=pin,socket_factory=Socket)
     return value,observed,directory,process,state
@@ -99,6 +100,50 @@ def test_uncertain_send_cannot_be_replayed_on_original_stream(console):
         with pytest.raises(TimeoutError):stream.send(b'one command')
         with pytest.raises(RuntimeErrorBase,match='closed'):stream.send(b'one command')
     assert observed['sends']==[b'one command'] and observed['closed']==1
+
+
+def shutdown_witness(value):
+    original=value.boot.definitions.read(value.operation)
+    record=original['boot']['process_record'];state=dict(live=True)
+    reference=dict(kind='original-qemu-exit-witness-v1',id='f'*32,
+        birth=deepcopy(original['birth']),process_record_sha256=fingerprint(record))
+    def verify():
+        if not state['live']:raise OSError('original guest already exited')
+        return deepcopy(record['process'])
+    return SimpleNamespace(reference=lambda:deepcopy(reference),verify_live=verify),state
+
+
+def test_final_console_input_requires_original_exit_witness(console):
+    value,observed,_,_,_=console
+    with value.connect() as stream:
+        with pytest.raises(RuntimeErrorBase,match='shutdown witness'):stream.send_final(b'poweroff\n')
+    assert not observed['sends']
+
+
+def test_final_console_input_allows_immediate_guest_exit_without_claiming_shutdown(console):
+    value,observed,_,_,_=console;witness,state=shutdown_witness(value)
+    observed['full_send']=True;observed['after_send']=lambda:state.update(live=False)
+    with value.connect(exit_witness=witness) as stream:
+        assert stream.send_final(b'sync && poweroff\n')==len(b'sync && poweroff\n')
+        with pytest.raises(RuntimeErrorBase,match='closed'):stream.send(b'again')
+        with pytest.raises(RuntimeErrorBase,match='closed'):stream.recv()
+    assert observed['sends']==[b'sync && poweroff\n'] and observed['closed']==1
+    assert observed['pinned']==0 and state['live'] is False
+
+
+def test_final_console_short_write_is_returned_once_and_stream_is_closed(console):
+    value,observed,_,_,_=console;witness,_=shutdown_witness(value)
+    with value.connect(exit_witness=witness) as stream:
+        assert stream.send_final(b'poweroff\n')==2
+        with pytest.raises(RuntimeErrorBase,match='closed'):stream.send_final(b'poweroff\n')
+    assert observed['sends']==[b'poweroff\n']
+
+
+def test_exited_shutdown_witness_refuses_console_before_input(console):
+    value,observed,_,_,_=console;witness,state=shutdown_witness(value);state['live']=False
+    with pytest.raises(OSError,match='guest already exited'):
+        with value.connect(exit_witness=witness):pytest.fail('exited witness accepted')
+    assert not observed['connects'] and not observed['sends']
 
 
 def test_lost_monitor_rejects_console_without_restarting_guest(console):

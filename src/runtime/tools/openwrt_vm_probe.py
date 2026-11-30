@@ -31,14 +31,14 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
         self.console=console
         super().__init__(boot,capability=capability)
 
-    def _request(self, domain):
+    def _request_with_witness(self, domain, witness):
         original=self.definitions.read(self.console.operation)
         require(original['birth']['creator_operation_id']==self.console.operation
                 and domain.UUIDString()==original['birth']['uuid']
                 and domain.name()==original['ack']['name'] and domain.isPersistent()==1,
                 'original OpenWrt shutdown console/domain differs')
-        with self.console.connect(timeout=5) as stream:
-            require(stream.send(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
+        with self.console.connect(timeout=5,exit_witness=witness) as stream:
+            require(stream.send_final(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
         return 0
 
 

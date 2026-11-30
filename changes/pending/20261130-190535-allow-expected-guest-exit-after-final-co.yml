@@ -1,0 +1,14 @@
+id: 20261130-190535-allow-expected-guest-exit-after-final-co
+type: bugfix
+title: Allow expected guest exit after final console input
+description: Borrow the lifecycle original exit witness for one final serial command,
+  close the console stream after delivery, and leave shutdown verification to the
+  original pidfd and domain state instead of requiring a still-running guest.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

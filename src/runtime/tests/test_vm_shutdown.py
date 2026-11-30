@@ -105,7 +105,7 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
     from openwrt_vm_probe import OpenWrtSerialShutdown
     e=shutdown;sent=[]
     class Stream:
-        def send(self,data):
+        def send_final(self,data):
             assert data==b'\nsync && /sbin/poweroff\n'
             assert driver.read(e.operation)['phase']=='requested'
             sent.append(data)
@@ -115,8 +115,8 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
             if delivery=='lost-reply':raise OSError('console closed after delivery')
             return len(data)
     @contextmanager
-    def connect(*,timeout):
-        assert timeout==5
+    def connect(*,timeout,exit_witness):
+        assert timeout==5 and exit_witness is e.control['witness']
         yield Stream()
     console=SimpleNamespace(boot=e.p.driver,operation=e.p.events.operation,connect=connect)
     driver=OpenWrtSerialShutdown(e.p.driver,console=console,capability=lambda value:dict(

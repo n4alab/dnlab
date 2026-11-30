@@ -14,7 +14,7 @@ import stat
 import struct
 from xml.etree import ElementTree as ET
 
-from .manifest import Conflict
+from .manifest import Conflict, fingerprint
 from .vm_console_endpoint import read as endpoint_receipt, remember
 from .vm_overlay_files import directory_identity
 from .vm_template import require
@@ -28,8 +28,9 @@ def socket_identity(parent, name):
 
 
 class ConsoleStream:
-    def __init__(self, stream, verify):
+    def __init__(self, stream, verify, *, expected_exit=False):
         self._stream, self._verify, self._active = stream, verify, True
+        self._expected_exit = expected_exit
 
     def _check(self):
         require(self._active, 'original VM console session closed')
@@ -59,6 +60,17 @@ class ConsoleStream:
             self._active = False
             raise
 
+    def send_final(self, data):
+        """Deliver once before an expected exit; report bytes, never exit proof."""
+        require(self._expected_exit, 'original shutdown witness required for final console input')
+        require(type(data) is bytes and 0 < len(data) <= 65536, 'bounded console bytes required')
+        self._check()
+        self._active = False
+        # A connected Unix socket cannot change peer. The lifecycle retains
+        # its original pidfd and must separately qualify shutdown after this
+        # send; requiring running state afterwards would reject a fast exit.
+        return self._stream.send(data)
+
 
 class VMConsole:
     def __init__(self, boot, directories, operation, *, pin_directory, socket_factory=socket.socket):
@@ -73,7 +85,7 @@ class VMConsole:
                 'payload TEXT NOT NULL,fingerprint TEXT NOT NULL,UNIQUE(definition_id,source_id))')
 
     @contextmanager
-    def connect(self, *, timeout=1):
+    def connect(self, *, timeout=1, exit_witness=None):
         require(type(timeout) in (int, float) and 0 < timeout <= 30, 'bounded console timeout required')
         definitions = self.boot.definitions
         with self.boot.journal.execution_lock:
@@ -105,13 +117,26 @@ class VMConsole:
             require(prior is None or prior['endpoint'] == endpoint, 'original console endpoint cannot be replaced')
             # Hold a pidfd for the original incarnation throughout serial I/O.
             process = self.boot._observer(original).process
-            stack.enter_context(process.capture(deepcopy(original['birth'])))
+            if exit_witness is None:
+                stack.enter_context(process.capture(deepcopy(original['birth'])))
+            else:
+                reference = exit_witness.reference()
+                require(reference.get('kind') == 'original-qemu-exit-witness-v1'
+                        and reference.get('birth') == original['birth']
+                        and reference.get('process_record_sha256') == fingerprint(record),
+                        'console shutdown witness differs from original QEMU')
+                require(exit_witness.verify_live() == record['process'],
+                        'original console shutdown process differs')
             stream = self.socket_factory(socket.AF_UNIX, socket.SOCK_STREAM)
             stack.callback(stream.close)
             stream.settimeout(timeout)
 
             def verify(*, connected=True, events=True):
                 with self.boot.journal.execution_lock:
+                    if exit_witness is not None:
+                        require(exit_witness.reference() == reference
+                                and exit_witness.verify_live() == record['process'],
+                                'original console shutdown witness changed')
                     if definitions.read(self.operation) != original or self.directories.observe(self.operation) != directory:
                         raise Conflict('original console generation or directory changed')
                     require(directory_identity(fd) == parent and socket_identity(fd, path.name) == endpoint,
@@ -136,7 +161,7 @@ class VMConsole:
                     remember(self.boot.journal,original,directory,endpoint)
                     verify(events=False)
             verify()
-            lease = ConsoleStream(stream, verify)
+            lease = ConsoleStream(stream, verify, expected_exit=exit_witness is not None)
             try:
                 yield lease
             finally:

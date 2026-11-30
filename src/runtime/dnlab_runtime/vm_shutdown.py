@@ -133,6 +133,8 @@ class VMShutdownDriver:
 
     def _request(self, domain):return domain.shutdownFlags(1)
 
+    def _request_with_witness(self, domain, witness):return self._request(domain)
+
     def _write(self, value):
         self.journal.db.execute('UPDATE vm_shutdown_intents SET payload=?,fingerprint=? WHERE id=?',
             (canonical(value),fingerprint(value),value['id']))
@@ -218,7 +220,7 @@ class VMShutdownDriver:
                         current['phase'] = 'requested';self._write(current)
                     value = self.read(operation)
                     domain = self._live(value,witness)
-                    require(self._request(domain) == 0, self.REQUEST_ERROR)
+                    require(self._request_with_witness(domain,witness) == 0, self.REQUEST_ERROR)
                     with self.journal.transaction():
                         current = self.read(operation)
                         require(current['phase'] == 'requested', 'original shutdown acknowledgement checkpoint changed')

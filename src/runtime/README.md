@@ -2729,6 +2729,10 @@ An uncertain or partial write stays pending without another command or signal.
 The explicit policy authorizes the attempt and does not assert prior template
 qualification. Disks and TAPs remain owned for restart or separate cleanup.
 Native OpenWrt shutdown and persistence remain to be demonstrated operationally.
+For the final command the console borrows the lifecycle's original exit witness,
+verifies the live peer before sending once, and closes its stream afterwards.
+Normal console I/O retains its before/after liveness checks. A successful final
+write reports delivered bytes; only the lifecycle may certify guest shutdown.
 
 `vm_tap_device.EphemeralTap` provides the first native TAP kernel primitive. It
 opens its own TUN descriptor after checking the calling thread's original
