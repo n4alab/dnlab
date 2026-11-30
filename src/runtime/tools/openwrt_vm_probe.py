@@ -1,14 +1,45 @@
-"""Bounded first-boot shell observation over an already qualified VM console.
+"""OpenWrt shell observation and explicitly tracked serial guest poweroff.
 
-The caller owns the original QEMU/console capability. No connection, guest
-login, retry of uncertain input, VM lifecycle or host operation is performed.
-This probe is specific to an OpenWrt root serial shell, not generic readiness.
+The caller owns the original QEMU/console capability. The readiness probe uses
+an already connected root shell; the shutdown driver opens that original
+console and sends one fixed command under the existing lifecycle journal.
+Neither path retries uncertain input or substitutes a host signal.
 """
 import re
 import time
 import uuid
 
 from dnlab_runtime.vm_template import require
+from dnlab_runtime.vm_shutdown import VMShutdownDriver
+
+
+class OpenWrtSerialShutdown(VMShutdownDriver):
+    """One explicit sync/poweroff over the original qualified serial console.
+
+    Inherits durable request, original pidfd and ordinary guest-exit checks.
+    A short write or a console failure after delivery stays requested. Recovery
+    observes that same guest exit; it never sends another command or signal.
+    The policy authorizes the attempt, not a prior shutdown qualification.
+    """
+    METHOD='openwrt-serial-poweroff'
+    REQUEST_ERROR='original OpenWrt serial poweroff delivery did not complete'
+    COMMAND=b'\nsync && /sbin/poweroff\n'
+
+    def __init__(self, boot, *, capability, console):
+        require(console.boot is boot and callable(getattr(console,'connect',None)),
+                'original OpenWrt console provider required')
+        self.console=console
+        super().__init__(boot,capability=capability)
+
+    def _request(self, domain):
+        original=self.definitions.read(self.console.operation)
+        require(original['birth']['creator_operation_id']==self.console.operation
+                and domain.UUIDString()==original['birth']['uuid']
+                and domain.name()==original['ack']['name'] and domain.isPersistent()==1,
+                'original OpenWrt shutdown console/domain differs')
+        with self.console.connect(timeout=5) as stream:
+            require(stream.send(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
+        return 0
 
 
 def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic):

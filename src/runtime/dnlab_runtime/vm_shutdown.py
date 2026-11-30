@@ -17,11 +17,13 @@ from .vm_template import digest, fields, require
 
 
 def _capability(value, original, method='acpi'):
-    if method == 'libvirt-sigterm':
-        fields(value,('method','template_sha256','policy_sha256','explicit'),'explicit hypervisor stop policy')
+    if method in ('libvirt-sigterm','openwrt-serial-poweroff'):
+        label=('explicit original SIGTERM-only stop policy' if method=='libvirt-sigterm'
+               else 'explicit original OpenWrt serial poweroff policy')
+        fields(value,('method','template_sha256','policy_sha256','explicit'),label)
         require(value['method'] == method and value['explicit'] is True
                 and value['template_sha256'] == original['birth']['template_sha256']
-                and digest(value['policy_sha256']), 'explicit original SIGTERM-only stop policy required')
+                and digest(value['policy_sha256']), label+' required')
         return
     require(method == 'acpi', 'unknown VM exit operation method')
     fields(value,('method','template_sha256','qualification_sha256','qualified'),'qualified VM shutdown capability')
@@ -38,7 +40,7 @@ def _read(journal, operation):
                   'witness','phase','request_ack','proof','error_type'), 'VM shutdown intent')
     original = value['original'];reference = value['witness']
     method = value['capability'].get('method')
-    observation = VMShutdownObservation if method == 'acpi' else VMStopObservation
+    observation = VMStopObservation if method == 'libvirt-sigterm' else VMShutdownObservation
     record = validate_process_record(original['boot']['process_record'])
     require(value['id'] == operation and fingerprint(value) == row['fingerprint']
             and value['definition_id'] == row['definition_id'] == value['birth']['creator_operation_id']
@@ -104,7 +106,7 @@ def stopped_proof(definitions, original, *, required=True):
         return deepcopy(value['proof'])
     require(retirement is None or retirement['phase'] != 'retired',
             'retired VM definition reappeared')
-    observation = VMShutdownObservation if value['capability']['method'] == 'acpi' else VMStopObservation
+    observation = VMStopObservation if value['capability']['method'] == 'libvirt-sigterm' else VMShutdownObservation
     require(observation._ordinary_state(domain)
             and definitions._ack(original,domain) == original['ack'], 'original stopped VM definition changed')
     return deepcopy(value['proof'])

@@ -1,0 +1,14 @@
+id: 20261130-141121-track-openwrt-guest-poweroff-over-the-na
+type: feature
+title: Track OpenWrt guest poweroff over the native console
+description: Journal a single explicit serial sync and poweroff request and verify
+  the original QEMU guest-shutdown exit without resending uncertain input or substituting
+  hypervisor stop.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

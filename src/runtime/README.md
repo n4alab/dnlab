@@ -2720,6 +2720,16 @@ path. The 111-test targeted run covers definition, retirement, SDK, fences,
 boot/storage/TAP interactions on synthetic providers only. No native domain was
 created or undefined by that run.
 
+`openwrt_vm_probe.OpenWrtSerialShutdown` adds an explicit experimental guest
+shutdown attempt over the original qualified serial console. It journals the
+request before sending one fixed `sync && /sbin/poweroff` command. Completion
+requires the original QEMU pidfd exit and libvirt's guest-shutdown reason;
+terminal echo, a socket close or hypervisor termination cannot qualify it.
+An uncertain or partial write stays pending without another command or signal.
+The explicit policy authorizes the attempt and does not assert prior template
+qualification. Disks and TAPs remain owned for restart or separate cleanup.
+Native OpenWrt shutdown and persistence remain to be demonstrated operationally.
+
 `vm_tap_device.EphemeralTap` provides the first native TAP kernel primitive. It
 opens its own TUN descriptor after checking the calling thread's original
 namespace, requests an explicit ifindex, and uses exclusive creation. Namespace,

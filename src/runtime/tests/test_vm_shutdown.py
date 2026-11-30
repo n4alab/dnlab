@@ -1,6 +1,9 @@
 """Full boot/creation/proc/storage pipeline, with inert host and SDK effects."""
+from contextlib import contextmanager
 from copy import deepcopy
+from pathlib import Path
 import select
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -94,6 +97,54 @@ def test_shutdown_publishes_original_exit_before_writer_absence_is_accepted(shut
     assert len(e.p.kernel.state['fds'])==descriptors and e.control['calls']==1
     assert e.files['creates']==1 and e.p.events.state['starts']==e.p.events.state['resumes']==1
     assert e.p.driver.definitions.read(e.p.events.operation)==e.running
+
+
+@pytest.mark.parametrize('delivery',['complete','lost-reply','short','hypervisor-exit'])
+def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdown,delivery):
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+    from openwrt_vm_probe import OpenWrtSerialShutdown
+    e=shutdown;sent=[]
+    class Stream:
+        def send(self,data):
+            assert data==b'\nsync && /sbin/poweroff\n'
+            assert driver.read(e.operation)['phase']=='requested'
+            sent.append(data)
+            if delivery=='short':return len(data)-1
+            e.finish()
+            if delivery=='hypervisor-exit':e.p.events.state['shutdown_reason']=2
+            if delivery=='lost-reply':raise OSError('console closed after delivery')
+            return len(data)
+    @contextmanager
+    def connect(*,timeout):
+        assert timeout==5
+        yield Stream()
+    console=SimpleNamespace(boot=e.p.driver,operation=e.p.events.operation,connect=connect)
+    driver=OpenWrtSerialShutdown(e.p.driver,console=console,capability=lambda value:dict(
+        method='openwrt-serial-poweroff',template_sha256=value['birth']['template_sha256'],
+        policy_sha256='a'*64,explicit=True))
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness;driver.prepare(e.operation,e.p.events.operation,witness)
+        if delivery=='hypervisor-exit':
+            with pytest.raises(RuntimeErrorBase,match='ordinary guest shutdown'):
+                driver.apply(e.operation,witness)
+            assert driver.read(e.operation)['phase']=='requested'
+            assert len(sent)==1 and e.control['calls']==0
+            return
+        if delivery=='complete':result=driver.apply(e.operation,witness)
+        else:
+            with pytest.raises((OSError,RuntimeErrorBase)):driver.apply(e.operation,witness)
+            assert driver.read(e.operation)['phase']=='requested'
+            if delivery=='short':
+                assert driver.apply(e.operation,witness)['phase']=='requested'
+                e.finish()
+            result=driver.apply(e.operation,witness)
+        assert result['phase']=='completed' and result['proof']['reason']=='guest-shutdown'
+        assert result['proof']['kind']=='ordinary-qemu-shutdown-v1'
+        assert stopped_proof(driver.definitions,e.running)==result['proof']
+        assert driver.apply(e.operation)==result
+    assert len(sent)==1 and e.control['calls']==0
+    assert e.storage.observe(e.p.events.operation)['phase']=='ready'
+    assert e.files['creates']==1
 
 
 def test_requested_shutdown_only_observes_and_never_resends(shutdown):
