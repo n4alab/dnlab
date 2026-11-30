@@ -1,0 +1,14 @@
+id: 20261130-191840-avoid-duplicate-vm-tap-host-admission-du
+type: bugfix
+title: Avoid duplicate VM TAP host admission during readonly checks
+description: Run the complete host preflight after observing the original TAP set
+  and before any checkpoint or device mutation, preserving ownership, namespace, reservation
+  and writer checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

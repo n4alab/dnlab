@@ -156,7 +156,6 @@ class VMTaps:
         if mutate:require(not writers, 'VM TAP allocation cannot run with a guest writer')
         expected=dict(definition_sha256=value['definition_sha256'],session_sha256=definition['session_sha256'],
             context_sha256=fingerprint(value['context']),session_namespace_verified=True,guest_writers_absent=not bool(writers))
-        require(self.preflight(deepcopy(value))==expected, 'complete original VM TAP host preflight required')
         claims={(row['ifindex'],row['interface_name']) for row in self.journal.db.execute(
             'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(value['id'],))}
         wanted={(item['spec']['tap']['ifindex'],item['spec']['tap']['name']) for item in value['items']}
@@ -178,6 +177,11 @@ class VMTaps:
         if held:self._bound(value)
         self.definitions._fence(definition);self.definitions._session(definition)
         require(self.read_context()==value['context'], 'original VM TAP namespace changed')
+        # Everything above only observes the original intent and endpoints.
+        # Run the complete host admission at this final boundary, before the
+        # caller can publish a checkpoint or mutate a TAP. Repeating it before
+        # the same readonly inventory adds a full census to every nested
+        # retention check without protecting an intervening mutation.
         require(self.preflight(deepcopy(value))==expected, 'VM TAP host preflight changed during observation')
         require(self._writers(value,definition)==writers, 'original VM TAP writer changed during observation')
         if held:self._bound(value)
