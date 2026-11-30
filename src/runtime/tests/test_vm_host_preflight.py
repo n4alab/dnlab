@@ -25,10 +25,13 @@ def host(directories, template):
             assert request == dict(birth=birth, template=template, bundle_root='/templates/synthetic')
             if state['hook']:state['hook']()
             return dict(template_sha256=birth['template_sha256'], assets_verified=state['assets'])
+    def writers(value):
+        if state.get('writer_hook'):state['writer_hook']()
+        return deepcopy(state['writers'])
     driver = VMHostPreflight(definitions, context=context, read_context=lambda:deepcopy(state['context']),
         root=directory.root, parent_identity=directory.parent, observe_parent=lambda:deepcopy(state['parent']),
         assets=Assets(), template=template, bundle_root='/templates/synthetic',
-        services=lambda:deepcopy(state['services']), writers=lambda value:deepcopy(state['writers']),
+        services=lambda:deepcopy(state['services']), writers=writers,
         scope_sha256='f'*64, verify_scope=lambda:state['scope'])
     directory.preflight = driver.directory
     tap_request = dict(id=operation, birth=deepcopy(birth),
@@ -84,3 +87,25 @@ def test_tap_preflight_rejects_other_generations_or_replaced_capabilities(host,f
     else:e.driver.template['hardware']['memory_mib'] += 1
     with pytest.raises(RuntimeErrorBase):e.driver.taps(request)
     assert e.allocation['creates'] == 0
+
+
+def test_host_scope_brackets_the_complete_tap_observation(host,monkeypatch):
+    e=host;observations=[];original=e.driver._scope
+    def scope():
+        observations.append(True)
+        return original()
+    monkeypatch.setattr(e.driver,'_scope',scope)
+    assert e.driver.taps(e.taps)['guest_writers_absent']
+    assert len(observations)==2
+
+
+@pytest.mark.parametrize('fault',['scope','parent','context'])
+def test_final_scope_still_refuses_changes_during_writer_census(host,fault):
+    e=host
+    def changed():
+        if fault=='scope':e.state['scope']='e'*64
+        elif fault=='parent':e.state['parent']['inode']+=1
+        else:e.state['context']['namespaces']['net']['inode']+=1
+    e.state['writer_hook']=changed
+    with pytest.raises(RuntimeErrorBase):e.driver.taps(e.taps)
+    assert e.allocation['creates']==0

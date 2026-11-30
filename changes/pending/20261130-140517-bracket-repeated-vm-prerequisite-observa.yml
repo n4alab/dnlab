@@ -1,0 +1,14 @@
+id: 20261130-140517-bracket-repeated-vm-prerequisite-observa
+type: bugfix
+title: Bracket repeated VM prerequisite observations
+description: Recheck the complete host scope at both ends of readonly VM admission
+  and allow explicitly scoped reuse of a stopped image-build observation, rejecting
+  service commands inside that scope.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

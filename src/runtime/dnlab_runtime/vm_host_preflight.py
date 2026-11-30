@@ -85,7 +85,9 @@ class VMHostPreflight:
                 bundle_root=self.bundle_root) == dict(template_sha256=value['birth']['template_sha256'],
                                                      assets_verified=True),
                 'original published VM assets differ')
-        self._scope()
+        # directory()/taps() recheck the complete scope after their writer
+        # observation. Keep that final boundary instead of repeating the same
+        # expensive census here inside the readonly source observation.
         require(self.definitions.read(value['id']) == definition, 'VM changed during host preflight')
         return definition
 

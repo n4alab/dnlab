@@ -60,3 +60,54 @@ def test_window_and_cleanup_have_no_permissive_defaults(session,provider):
     _,_,_,state,_,_,make=session
     with pytest.raises(TemplateError,match='explicit window/cleanup'):make(**{provider:None})
     assert state['actions']==[]
+
+
+def test_readonly_hold_span_shares_only_bracketed_service_observations(session,monkeypatch):
+    driver,hold,op,state,_,_,_=session;proof=driver.acquire(op);observe=driver.hold.held;calls=[]
+    def counted(operation):
+        calls.append(operation)
+        return observe(operation)
+    monkeypatch.setattr(driver.hold,'held',counted)
+    before=hold.journal.db.total_changes;actions=state['actions'][:]
+    with driver.observe_held(op):
+        for _ in range(12):
+            returned=driver.held(op);assert returned==proof
+            returned['held']=False
+    assert calls==[op,op]
+    assert driver.held(op)==proof and calls==[op,op,op]
+    assert hold.journal.db.total_changes==before and state['actions']==actions
+
+
+@pytest.mark.parametrize('fault',['window','service','binding'])
+def test_readonly_hold_span_rejects_late_service_changes(session,fault):
+    driver,_,op,state,native,_,_=session;driver.acquire(op);accepted=[]
+    with pytest.raises(TemplateError):
+        with driver.observe_held(op):
+            if fault=='window':state['window']=False
+            elif fault=='service':native['inspect']['State']['Running']=True
+            else:native['binding']['state']='degraded'
+        accepted.append(True)
+    assert not accepted and driver._held_observation is None
+
+
+@pytest.mark.parametrize('action',['prepare','acquire','restore','nested','other'])
+def test_readonly_hold_span_refuses_actions_and_other_owners(session,action):
+    driver,hold,op,state,_,_,_=session;proof=driver.acquire(op);before=hold.journal.db.total_changes
+    actions=state['actions'][:]
+    with driver.observe_held(op):
+        with pytest.raises(TemplateError):
+            if action=='prepare':driver.prepare(op,scope=hold.read(op)['scope'])
+            elif action=='acquire':driver.acquire(op)
+            elif action=='restore':driver.restore(op)
+            elif action=='other':driver.held('2'*32)
+            else:
+                with driver.observe_held(op):pass
+        assert driver.held(op)==proof
+    assert state['actions']==actions and hold.journal.db.total_changes==before
+
+
+def test_readonly_hold_body_error_clears_the_observation(session):
+    driver,_,op,_,_,_,_=session;proof=driver.acquire(op)
+    with pytest.raises(ValueError,match='original body failure'):
+        with driver.observe_held(op):raise ValueError('original body failure')
+    assert driver._held_observation is None and driver.held(op)==proof
