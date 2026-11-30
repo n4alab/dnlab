@@ -1,0 +1,13 @@
+id: 20261130-135140-share-tap-inventory-within-readonly-layo
+type: bugfix
+title: Share TAP inventory within readonly layout checks
+description: Bracket endpoint checks with fresh numeric link inventories, preserving
+  per-device ownership checks and rejecting changes to reserved names or indices.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

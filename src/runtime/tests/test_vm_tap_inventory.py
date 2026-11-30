@@ -106,3 +106,72 @@ def test_failed_queries_do_not_retry_or_return_partial_inventory(transport,monke
     else:state['drift']=True
     with pytest.raises((RuntimeErrorBase,subprocess.TimeoutExpired)):source()
     assert len(state['calls'])<=1
+
+
+def layout_request():
+    return dict(nonce='1'*32,name='dtp-test',ifindex=40,vnet_header=True)
+
+
+def inventories(state, *pairs):
+    state['responses']=[deepcopy(value) for links,rows in pairs for value in (rows,links,rows)]
+
+
+def test_layout_shares_only_bracketed_readonly_inventory(transport,dump):
+    source,state,_,_=transport
+    inventories(state,dump,dump,dump)
+    with source.observe_layout([layout_request()]):
+        original=source()
+        for _ in range(9):
+            changed=source();changed[0]['mtu']=999
+            assert source()==original
+        assert len(state['calls'])==3
+    assert len(state['calls'])==6
+    assert source()==original
+    assert len(state['calls'])==9
+
+
+@pytest.mark.parametrize('fault',['mac','owner','replaced-index'])
+def test_layout_late_change_is_rejected_before_acceptance(transport,dump,fault):
+    source,state,_,_=transport;after=deepcopy(dump)
+    if fault=='mac':after[0][0]['address']='02:00:00:00:00:01'
+    elif fault=='owner':after[1][0]['user']=1003
+    else:
+        after[0][0]['ifname']='foreign';after[1][0]['ifname']='foreign'
+    inventories(state,dump,after,after)
+    accepted=[]
+    with pytest.raises(RuntimeErrorBase,match='layout changed'):
+        with source.observe_layout([layout_request()]):assert source()
+        accepted.append(True)
+    assert not accepted
+    assert source()[0]['ifname']==after[0][0]['ifname']
+    assert len(state['calls'])==9
+
+
+def test_layout_allows_unrelated_links_without_adopting_them(transport,dump):
+    source,state,_,_=transport;after=deepcopy(dump)
+    after[0].append(dict(ifname='unrelated',ifindex=99))
+    inventories(state,dump,after)
+    with source.observe_layout([layout_request()]):
+        assert len(source())==1
+    assert source._layout_snapshot is None
+    assert len(state['calls'])==6
+
+
+def test_layout_body_failure_discards_snapshot(transport,dump):
+    source,state,_,_=transport;after=deepcopy(dump);after[0][0]['mtu']=1400
+    inventories(state,dump,after)
+    with pytest.raises(ValueError,match='consumer failed'):
+        with source.observe_layout([layout_request()]):
+            assert source()[0]['mtu']==1500
+            raise ValueError('consumer failed')
+    assert source()[0]['mtu']==1400
+    assert len(state['calls'])==6
+
+
+def test_layout_cached_read_still_checks_namespace(transport,dump):
+    source,state,_,_=transport;inventories(state,dump)
+    with pytest.raises(RuntimeErrorBase,match='namespace changed'):
+        with source.observe_layout([layout_request()]):
+            state['scope']['inode']+=1
+            source()
+    assert source._layout_snapshot is None

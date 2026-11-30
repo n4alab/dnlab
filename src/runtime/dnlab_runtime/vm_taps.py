@@ -4,6 +4,7 @@ Providers must retain the creator lease and recover its original worker receipt.
 Discovery by interface name is never a creation acknowledgement. Reservations
 and original receipts stay held until separately qualified full VM cleanup.
 """
+from contextlib import nullcontext
 from copy import deepcopy
 import json
 import os
@@ -160,12 +161,20 @@ class VMTaps:
             'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(value['id'],))}
         wanted={(item['spec']['tap']['ifindex'],item['spec']['tap']['name']) for item in value['items']}
         if held and claims!=wanted:raise Conflict('original VM TAP ifindex reservations changed')
-        for item in value['items']:
-            if item['phase']=='create_requested':continue  # only original worker recovery may resolve this item
-            observed=self.endpoints.observe(deepcopy(item),value['id'])
-            if item['phase']=='prepared' and observed is not None:raise Conflict('VM TAP identity occupied; no adoption')
-            if item['phase']=='retained' and observed!=item['proof']:
-                raise Conflict('original retained VM TAP missing or replaced')
+        # An uncertain creator remains with its original worker. Observe the
+        # other endpoints together, rather than running three ip commands for
+        # every endpoint and every repeated descriptor check.
+        items=[item for item in value['items'] if item['phase']!='create_requested']
+        inventory=getattr(self.endpoints,'inventory',None)
+        observe_layout=getattr(inventory,'observe_layout',None)
+        observation=(observe_layout([item['spec']['tap'] for item in items])
+                     if items and callable(observe_layout) else nullcontext())
+        with observation:
+            for item in items:
+                observed=self.endpoints.observe(deepcopy(item),value['id'])
+                if item['phase']=='prepared' and observed is not None:raise Conflict('VM TAP identity occupied; no adoption')
+                if item['phase']=='retained' and observed!=item['proof']:
+                    raise Conflict('original retained VM TAP missing or replaced')
         if held:self._bound(value)
         self.definitions._fence(definition);self.definitions._session(definition)
         require(self.read_context()==value['context'], 'original VM TAP namespace changed')

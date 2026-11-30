@@ -4,6 +4,7 @@ ip link resolves UID/GID names even with -N. ip tuntap show emits numbers;
 equal numeric observations surrounding the link dump qualify their correlation.
 No name lookup is used as a resource identity or a creation acknowledgement.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import os
@@ -13,7 +14,7 @@ from .libvirt_account_runner import open_resource
 from .libvirt_account_worker import ENVIRONMENT, binary_proof
 from .manifest import Conflict
 from .vm_bundle import unique_pairs
-from .vm_tap_device import context as namespace
+from .vm_tap_device import context as namespace, request as tap_request
 from .vm_template import digest, fields, require
 
 MAX_OUTPUT=4*1024*1024
@@ -84,6 +85,7 @@ class TapInventory:
             and all(callable(fn) for fn in (read_context,run,opener)), 'pinned iproute2 inventory profile required')
         self.profile,self.context=deepcopy(profile),namespace(context)
         self.read_context,self.run,self.opener=read_context,run,opener
+        self._layout_snapshot=None
 
     def _scope(self):
         if self.read_context()!=self.context:raise Conflict('original TAP inventory namespace changed')
@@ -108,10 +110,41 @@ class TapInventory:
         try:return json.loads(result.stdout,object_pairs_hook=unique_pairs)
         except (UnicodeError,ValueError) as error:raise Conflict('invalid readonly iproute2 JSON') from error
 
-    def __call__(self):
+    def _fresh(self):
         self._scope()
         with self.opener(self.profile['path']) as fd:
             before=self._query(fd,NUMERIC);links=self._query(fd,LINKS);after=self._query(fd,NUMERIC)
             value=correlate(links,before,after);self._scope();self._binary(fd)
         self._scope()
         return value
+
+    def __call__(self):
+        self._scope()
+        if self._layout_snapshot is not None:
+            return deepcopy(self._layout_snapshot)
+        return self._fresh()
+
+    @contextmanager
+    def observe_layout(self, requests):
+        """Bracket readonly checks of one TAP set with fresh kernel inventories.
+
+        Device descriptors, process witnesses and ownership checks still run
+        for every endpoint. Only their link dump is shared inside this block;
+        no mutation or snapshot reuse outside the block is permitted.
+        """
+        require(type(requests) is list and 0<len(requests)<=65
+                and self._layout_snapshot is None, 'one non-nested TAP layout observation required')
+        selected=[tap_request(value) for value in requests]
+        names={value['name'] for value in selected};indices={value['ifindex'] for value in selected}
+        require(len(names)==len(indices)==len(selected), 'distinct original TAP layout required')
+        def projection(rows):
+            return sorted((row for row in rows if row['ifname'] in names or row['ifindex'] in indices),
+                          key=lambda row:row['ifindex'])
+        before=self._fresh()
+        self._layout_snapshot=deepcopy(before)
+        try:
+            yield
+        finally:
+            self._layout_snapshot=None
+        require(projection(self._fresh())==projection(before),
+                'original TAP layout changed during observation')
