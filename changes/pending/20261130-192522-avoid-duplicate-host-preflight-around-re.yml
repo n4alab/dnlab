@@ -1,0 +1,14 @@
+id: 20261130-192522-avoid-duplicate-host-preflight-around-re
+type: bugfix
+title: Avoid duplicate host preflight around readonly TAP retention capture
+description: Check the original local TAP lease before capture and perform complete
+  host admission afterward, before ioctl or checkpoint. Revalidate the lease after
+  admission and retain writer, namespace and kernel identity checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

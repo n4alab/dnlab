@@ -100,6 +100,21 @@ def test_different_request_cannot_replace_original_intent(retained):
     assert driver.read('retain')==saved
 
 
+@pytest.mark.parametrize('fault', ['writer', 'lease'])
+def test_change_during_readonly_capture_blocks_first_ioctl(retained,monkeypatch,fault):
+    driver,device,_,state,_,_=retained
+    saved=driver.read('retain');calls=state['calls'][:];capture=device.capture
+    def changed():
+        proof=capture()
+        if fault=='writer':state['writer']=True
+        else:device._lease_token='b'*32
+        return proof
+    monkeypatch.setattr(device,'capture',changed)
+    with pytest.raises(RuntimeErrorBase):driver.apply('retain')
+    assert driver.read('retain')==saved
+    assert not any(command in COMMANDS for command in state['calls'][len(calls):])
+
+
 def test_reappeared_name_blocks_absence_receipt(retained):
     driver,device,_,state,spec,_=retained
     driver.apply('retain');driver.release('retain');device.close()

@@ -98,21 +98,27 @@ class TapRetention:
     def _bound(self, value, held):
         if held and self.read(value['id']) != value:raise Conflict('original TAP retention intent changed')
 
-    def _source(self, value, *, held=True):
+    def _original(self, value, *, held=True):
         self._bound(value,held)
         if (value['spec'] != self.device.spec or value['context'] != self.device.context
                 or value['lease_token'] != self.device._lease_token
                 or value['birth'] != self.device._birth_proof):
             raise Conflict('original TAP creator lease lost or changed; no adoption')
         self.device._scope()
+
+    def _source(self, value, *, held=True):
+        self._original(value,held=held)
         observed = self.preflight(deepcopy(value))
         require(observed == dict(request_sha256=value['request_sha256'],lease_token=value['lease_token'],
             original_birth_sha256=fingerprint(value['birth']),resources_verified=True,guest_writers_absent=True),
             'complete original TAP retention preflight required')
-        self._bound(value,held);self.device._scope()
+        self._original(value,held=held)
 
     def _observe(self, value, *, held=True):
-        self._source(value,held=held);proof = self.device.capture()
+        # This first capture is readonly. Qualify its original local lease
+        # now, then run complete host admission at the final source check
+        # before this observation can authorize an ioctl or checkpoint.
+        self._original(value,held=held);proof = self.device.capture()
         if signature(proof) != signature(value['birth']):raise Conflict('original TAP kernel configuration changed')
         initial = ownership(value['birth']);targets = [value['uid'],value['gid'],1]
         before = initial[:]
