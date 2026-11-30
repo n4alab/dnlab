@@ -24,7 +24,7 @@ class CensusRefreshRequired(ValueError):
     """Discard this observation; it is not a qualified healthcheck proof."""
     def __init__(self, process):
         self.process = deepcopy(process)
-        super().__init__('eligible status process disappeared before qualification; refresh full census')
+        super().__init__('status process observation incomplete; discard and refresh full census')
 
 
 class HealthcheckProcess(LinuxProcess):
@@ -146,16 +146,18 @@ class StatusHealthcheck:
         except (FileNotFoundError, ProcessLookupError, ProcessObservationExited) as error:
             filename = getattr(error, 'filename', None)
             child_path = '/proc/'+str(row['pid'])
-            eligible_failure = (isinstance(error, (ProcessLookupError, ProcessObservationExited)) or
+            eligible_failure = (isinstance(error, ProcessLookupError) or
+                isinstance(error, ProcessObservationExited) and error.pid == row['pid'] or
                 type(filename) is str and (filename == child_path or filename.startswith(child_path+'/')))
-            if not eligible_failure or not self._absent(row):
+            if not eligible_failure:
                 raise
-            # No mutation is authorized from the incomplete child observation.
-            # The original main must still qualify, then a new full census must
-            # produce two complete matching observations before the caller acts.
+            # Discarding an incomplete observation is not an exit proof or a
+            # healthcheck exemption. In particular /proc/PID/exe may vanish
+            # before the whole process has exited. Do not acquire another
+            # pidfd or require its absence merely to invalidate this scan.
+            # The original main must still qualify; the caller must then get
+            # two complete fresh censuses, qualifying every surviving actor.
             self._original()
-            if not self._absent(row):
-                raise
             raise CensusRefreshRequired(row) from error
 
     def _qualify(self, row):

@@ -11,11 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 from cleanup_census import CleanupCensus, process_groups
 from cleanup_execution import canonical_digest
 from cleanup_healthcheck import ARGV, COMMAND_SHA256, CensusRefreshRequired, StatusHealthcheck
+from cleanup_container_observer import ProcessObservationExited
 import cleanup_healthcheck as healthcheck_module
 
 
 @pytest.mark.parametrize('fault', [None, 'still_present', 'other_path', 'main_changed'])
-def test_only_fully_absent_child_requests_a_fresh_census(fault):
+def test_incomplete_child_observation_is_discarded_without_claiming_exit(fault):
     checker = object.__new__(StatusHealthcheck)
     row = dict(pid=3, start_ticks='42', cmdline_sha256=COMMAND_SHA256)
     original = FileNotFoundError(2, 'synthetic gone process',
@@ -31,8 +32,8 @@ def test_only_fully_absent_child_requests_a_fresh_census(fault):
 
     checker._qualify = qualify
     checker._original = observe_main
-    checker._absent = lambda pid: fault != 'still_present'
-    if fault is None:
+    checker._absent = lambda pid: pytest.fail('discarding a scan must not qualify child absence')
+    if fault in (None, 'still_present'):
         with pytest.raises(CensusRefreshRequired) as caught:
             checker(row)
         assert caught.value.process == row
@@ -43,6 +44,17 @@ def test_only_fully_absent_child_requests_a_fresh_census(fault):
         with pytest.raises(FileNotFoundError) as caught:
             checker(row)
         assert caught.value is original
+
+
+def test_original_main_exit_cannot_be_discarded_as_child_transition():
+    checker = object.__new__(StatusHealthcheck)
+    error = ProcessObservationExited('original daemon exited', pid=1)
+    def qualify(row):raise error
+    checker._qualify = qualify
+    checker._original = lambda: pytest.fail('main exit is an immediate conflict')
+    with pytest.raises(ProcessObservationExited) as caught:
+        checker(dict(pid=3, start_ticks='42', cmdline_sha256=COMMAND_SHA256))
+    assert caught.value is error
 
 
 @pytest.mark.parametrize('fault', [None, 'foreign', 'repeated_exit', 'primary_missing'])

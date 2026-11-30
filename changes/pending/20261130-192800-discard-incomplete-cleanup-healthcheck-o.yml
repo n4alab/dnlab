@@ -1,0 +1,14 @@
+id: 20261130-192800-discard-incomplete-cleanup-healthcheck-o
+type: bugfix
+title: Discard incomplete cleanup healthcheck observations before fresh census
+description: When the exact status candidate loses its proc observation, requalify
+  the original daemon and discard that scan. Require two complete fresh censuses without
+  claiming candidate exit or exempting surviving processes.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
