@@ -1,0 +1,14 @@
+id: 20261130-192316-observe-openwrt-disk-nonce-for-stop-and
+type: feature
+title: Observe OpenWrt disk nonce for stop and start qualification
+description: Extend the serial guest probe with explicit no-clobber nonce write and
+  read-only verification, recording synced writes and refusing missing data or uncertain
+  delivery without replay. Lifecycle proofs remain separately required.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -2734,6 +2734,16 @@ verifies the live peer before sending once, and closes its stream afterwards.
 Normal console I/O retains its before/after liveness checks. A successful final
 write reports delivered bytes; only the lifecycle may certify guest shutdown.
 
+`observe_shell(..., persistence={"mode": "write", "nonce": "<32 hex>"})`
+creates a nonce-specific guest file without overwriting an existing file, waits
+for `sync`, and verifies its contents in the serial response. The `read` mode
+only reads that same file. Delivery uncertainty never permits a replay. The
+caller must persist the nonce before input and retain the original domain and
+overlay identities. A matching read certifies one guest observation; only a
+qualified intervening stop/start on the same disk, with a different guest boot
+ID, can establish persistence across boots. Synthetic probe tests do not
+establish that lifecycle result.
+
 `vm_tap_device.EphemeralTap` provides the first native TAP kernel primitive. It
 opens its own TUN descriptor after checking the calling thread's original
 namespace, requests an explicit ifindex, and uses exclusive creation. Namespace,

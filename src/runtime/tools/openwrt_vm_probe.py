@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 
-from dnlab_runtime.vm_template import require
+from dnlab_runtime.vm_template import fields, require
 from dnlab_runtime.vm_shutdown import VMShutdownDriver
 
 
@@ -42,7 +42,8 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
         return 0
 
 
-def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic):
+def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
+                  persistence=None):
     require(isinstance(nonce, str) and re.fullmatch('[0-9a-f]{32}', nonce)
             and callable(record) and callable(clock)
             and type(timeout) in (int, float) and 0 < timeout <= 120,
@@ -51,13 +52,31 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic):
     # Neither this command nor its terminal echo contains the complete marker.
     command = ("printf '%s%s\\n' '__DNLAB_VM_' '" + nonce
                + "__'; uname -r; cat /proc/sys/kernel/random/boot_id\n").encode()
+    persistent = None
+    if persistence is not None:
+        fields(persistence, ('mode', 'nonce'), 'explicit OpenWrt persistence probe')
+        require(persistence['mode'] in ('write', 'read')
+                and isinstance(persistence['nonce'], str)
+                and re.fullmatch('[0-9a-f]{32}', persistence['nonce']),
+                'original persistence nonce and explicit write/read mode required')
+        persistent = dict(persistence, path='/root/.dnlab-p0-' + persistence['nonce'])
+        read = "cat '" + persistent['path'] + "'"
+        if persistent['mode'] == 'write':
+            # Never overwrite an existing guest file or repeat an uncertain
+            # write. sync must finish before the nonce is reported back.
+            read = ("(set -C; printf '%s\\n' '" + persistent['nonce'] + "' > '"
+                    + persistent['path'] + "') && sync && " + read)
+        command = command[:-1] + ("; { " + read
+            + "; } || printf '%s\\n' '__DNLAB_PERSIST_FAILED__'\n").encode()
     output = bytearray()
     started = clock()
     deadline = started + timeout
     last = started
     sent = False
     response_start = None
-    record(dict(phase='prepared', nonce=nonce, command=command.decode(), timeout=timeout))
+    prepared = dict(phase='prepared', nonce=nonce, command=command.decode(), timeout=timeout)
+    if persistent is not None:prepared['persistence'] = persistent
+    record(prepared)
     try:
         require(stream.send(b'\n') == 1, 'initial console input delivery uncertain; no resend')
         while True:
@@ -84,13 +103,21 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic):
                 lines = response.split('\n')[:-1]
                 matches = [index for index, line in enumerate(lines) if line == marker]
                 require(len(matches) <= 1, 'ambiguous OpenWrt probe response')
-                if matches and len(lines) > matches[0] + 2:
+                required = 2 if persistent is None else 3
+                if matches and len(lines) > matches[0] + required:
                     kernel, boot = lines[matches[0]+1:matches[0]+3]
                     require(re.fullmatch(r'[0-9]+\.[0-9]+[^\s\x00]*', kernel)
                             and str(uuid.UUID(boot)) == boot, 'OpenWrt kernel/boot response differs')
                     require(last <= clock() < deadline, 'OpenWrt probe expired during response')
                     result = dict(nonce=nonce, kernel_release=kernel, guest_boot_id=boot,
                                   guest_shell_verified=True, guest_shutdown_verified=False)
+                    if persistent is not None:
+                        require(lines[matches[0]+3] == persistent['nonce'],
+                                'OpenWrt persistent guest nonce missing or changed')
+                        # The lifecycle caller must additionally prove same
+                        # disk/domain and a new boot before claiming survival
+                        # across stop/start. This is one shell observation.
+                        result['persistence'] = dict(persistent, verified=True)
                     record(dict(phase='observed', result=result, console=text))
                     return result
     except BaseException as error:

@@ -89,3 +89,52 @@ def test_malformed_guest_response_is_rejected(response):
     with pytest.raises((TemplateError, ValueError)):
         observe_shell(serial, NONCE, record=lambda row: None)
     assert len(serial.sent) == 2
+
+
+@pytest.mark.parametrize('mode', ['write', 'read'])
+def test_persistent_nonce_is_observed_after_guest_boot_response(mode):
+    disk_nonce = 'b' * 32
+    serial = Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_' + NONCE + '__\n6.12.1\n' + BOOT + '\n' + disk_nonce[:9]).encode(),
+        (disk_nonce[9:] + '\n').encode()])
+    records = []
+    proof = observe_shell(serial, NONCE, record=records.append,
+                          persistence=dict(mode=mode, nonce=disk_nonce))
+    assert proof['persistence'] == dict(mode=mode, nonce=disk_nonce,
+        path='/root/.dnlab-p0-' + disk_nonce, verified=True)
+    assert proof['guest_shutdown_verified'] is False
+    assert records[0]['persistence']['nonce'] == disk_nonce
+    command = serial.sent[1]
+    assert ('__DNLAB_VM_' + NONCE + '__').encode() not in command
+    if mode == 'write':
+        assert b'set -C;' in command and b') && sync && cat ' in command
+    else:
+        assert b'set -C' not in command and b' > ' not in command and b'sync' not in command
+    assert len(serial.sent) == 2
+
+
+@pytest.mark.parametrize('value', ['c' * 32, '__DNLAB_PERSIST_FAILED__'])
+def test_persistence_failure_or_wrong_nonce_cannot_pass(value):
+    serial = Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_' + NONCE + '__\n6.12.1\n' + BOOT + '\n' + value + '\n').encode()])
+    records = []
+    with pytest.raises(TemplateError, match='nonce missing or changed'):
+        observe_shell(serial, NONCE, record=records.append,
+                      persistence=dict(mode='read', nonce='b' * 32))
+    assert len(serial.sent) == 2 and records[-1]['phase'] == 'failed'
+
+
+def test_uncertain_persistence_write_is_not_replayed():
+    serial = Serial([b'root@OpenWrt:/# '], short=True)
+    with pytest.raises(TemplateError, match='uncertain; no resend'):
+        observe_shell(serial, NONCE, record=lambda value: None,
+                      persistence=dict(mode='write', nonce='b' * 32))
+    assert len(serial.sent) == 2
+
+
+def test_persistence_input_cannot_inject_guest_commands():
+    serial = Serial([])
+    with pytest.raises(TemplateError):
+        observe_shell(serial, NONCE, record=lambda value: None,
+                      persistence=dict(mode='read', nonce='x; poweroff'))
+    assert serial.sent == []
