@@ -6,7 +6,9 @@ import select
 import pytest
 
 from dnlab_runtime.libvirt_account_process import AccountWorkerObserver
-from dnlab_runtime.manifest import Conflict,fingerprint
+from dnlab_runtime import vm_runtime_process
+from dnlab_runtime.vm_runtime_process import _PinnedRuntimeReader
+from dnlab_runtime.manifest import Conflict,RuntimeErrorBase,fingerprint
 from test_libvirt_account_runner import runner,request_profile
 
 
@@ -67,6 +69,79 @@ def test_original_interpreter_target_exec_and_durable_exit(observed):
     reopened=make()
     try:assert reopened.verify(reference,None,command,'completed')
     finally:reopened.close()
+
+
+@pytest.fixture
+def runtime_reader(observed):
+    provider,_,_,state,root,_,_,_,tmp=observed
+    reader=_PinnedRuntimeReader(provider.journal,proc_root=root.parent,
+        pid_namespace=lambda:deepcopy(state['pid_namespace']))
+    try:yield reader,root,tmp
+    finally:reader.close()
+
+
+def test_runtime_reader_hashes_one_pinned_executable_but_refreshes_process_fields(runtime_reader,monkeypatch):
+    reader,root,_=runtime_reader;hashes=[];original=AccountWorkerObserver._executable_digest
+    def counted(fd):
+        hashes.append(fd);return original(fd)
+    monkeypatch.setattr(AccountWorkerObserver,'_executable_digest',staticmethod(counted))
+    first=reader.read_process(123)
+    for _ in range(12):assert reader.read_process(123)==first
+    assert len(hashes)==1
+    (root/'stat').write_bytes(b'123 (blocked worker) S '+b'0 '*18+b'457\n')
+    assert reader.read_process(123)['record']['start_ticks']==457
+    assert len(hashes)==1
+
+
+@pytest.mark.parametrize('fault',['contents','replacement','unlink','mode'])
+def test_runtime_executable_changes_are_refused_without_repinning(runtime_reader,fault):
+    reader,_,tmp=runtime_reader;first=reader.read_process(123);fd=reader.executable_fd
+    binary=tmp/'python'
+    if fault=='contents':binary.write_bytes(b'changed original interpreter')
+    elif fault=='replacement':
+        binary.rename(tmp/'original-python');binary.write_bytes(b'foreign interpreter')
+    elif fault=='unlink':binary.unlink()
+    else:binary.chmod(0o700)
+    with pytest.raises((Conflict,OSError)):reader.read_process(123)
+    assert reader.executable_fd==fd and reader.executable_sha256==first['record']['executable_sha256']
+
+
+def test_closing_runtime_reader_closes_pin_and_prevents_reuse(runtime_reader):
+    reader,_,_=runtime_reader;reader.read_process(123);fd=reader.executable_fd
+    reader.close();reader.close()
+    with pytest.raises(OSError):os.fstat(fd)
+    with pytest.raises(Conflict,match='closed'):reader.read_process(123)
+
+
+@pytest.mark.parametrize('failure',[None,'snapshot','pidfd'])
+def test_runtime_owns_and_closes_its_default_executable_pin(observed,monkeypatch,failure):
+    provider,_,_,state,root,boot,_,_,_=observed
+    boot.write_text('12345678-1234-4234-8234-123456789abc\n')
+    reader=_PinnedRuntimeReader(provider.journal,proc_root=root.parent,
+        pid_namespace=lambda:deepcopy(state['pid_namespace']))
+    initial=reader.read_process(123);pinned=reader.executable_fd
+    monkeypatch.setattr(vm_runtime_process,'_PinnedRuntimeReader',lambda journal:reader)
+    profile=dict(host_id='worker',executable_sha256=initial['record']['executable_sha256'],
+        cmdline_sha256=initial['cmdline_sha256'],namespaces=initial['namespaces'],sources_sha256='a'*64)
+    if failure=='snapshot':profile['cmdline_sha256']='0'*64
+    def pidfd(pid,flags):
+        if failure=='pidfd':raise OSError('synthetic pidfd failure')
+        return os.open('/dev/null',os.O_RDONLY)
+    class Poll:
+        def register(self,*args):pass
+        def poll(self,*args):return []
+    runtime=vm_runtime_process.RuntimeProcess(provider.journal,profile,verify_sources=lambda:'a'*64,
+        process_id=lambda:123,thread_namespaces=lambda:deepcopy(initial['namespaces']),
+        pidfd_open=pidfd,poll_factory=Poll)
+    try:
+        if failure:
+            with pytest.raises((RuntimeErrorBase,OSError)):runtime.start()
+            assert runtime.fd is None and reader.closed
+        else:
+            assert runtime.start()['snapshot']==initial
+            assert runtime.check()['snapshot']==initial
+    finally:runtime.close()
+    with pytest.raises(OSError):os.fstat(pinned)
 
 
 @pytest.mark.parametrize('fault',['ticks','uid','gid','command','executable','namespace','boot','directory','caller_namespace'])

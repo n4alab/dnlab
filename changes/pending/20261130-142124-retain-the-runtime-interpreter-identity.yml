@@ -1,0 +1,14 @@
+id: 20261130-142124-retain-the-runtime-interpreter-identity
+type: bugfix
+title: Retain the runtime interpreter identity during its live epoch
+description: Hash the runtime interpreter once while retaining its original descriptor,
+  recheck descriptor metadata and fresh process evidence on every observation, and
+  close owned pins on failed capture or shutdown.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

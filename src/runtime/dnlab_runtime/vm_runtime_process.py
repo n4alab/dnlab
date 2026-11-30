@@ -17,6 +17,50 @@ from .vm_events import validate_birth
 from .vm_template import digest, fields, require
 
 
+class _PinnedRuntimeReader(AccountWorkerObserver):
+    """Retain one immutable interpreter proof for this live runtime witness.
+
+    Proc identity, credentials, arguments, boot and namespaces remain fresh.
+    Keeping the original file open prevents inode reuse; every observation
+    compares all metadata of both that file and the current proc/exe target.
+    Account helpers that intentionally exec another binary use the base reader.
+    """
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.executable_fd=None;self.executable_identity=None;self.executable_sha256=None
+        self.closed=False
+
+    @staticmethod
+    def _executable_identity(fd):
+        value=os.fstat(fd)
+        return tuple(getattr(value,key) for key in ('st_dev','st_ino','st_mode','st_uid','st_gid',
+                     'st_size','st_mtime_ns','st_ctime_ns','st_nlink'))
+
+    def _executable_digest(self,fd):
+        if self.closed:raise Conflict('original runtime executable witness closed')
+        current=self._executable_identity(fd)
+        if self.executable_fd is None:
+            proof=super()._executable_digest(fd)
+            pinned=os.dup(fd)
+            try:
+                if self._executable_identity(fd)!=current or self._executable_identity(pinned)!=current:
+                    raise Conflict('runtime executable changed while pinning')
+            except BaseException:
+                os.close(pinned);raise
+            self.executable_fd,self.executable_identity,self.executable_sha256=pinned,current,proof
+        if current!=self.executable_identity or self._executable_identity(self.executable_fd)!=current:
+            raise Conflict('original runtime executable changed')
+        return self.executable_sha256
+
+    def close(self):
+        self.closed=True
+        try:super().close()
+        finally:
+            if self.executable_fd is not None:
+                fd,self.executable_fd=self.executable_fd,None
+                os.close(fd)
+
+
 class RuntimeProcess:
     def __init__(self, journal, profile, *, verify_sources, reader=None,
                  pidfd_open=os.pidfd_open, poll_factory=select.poll, process_id=os.getpid,
@@ -34,7 +78,8 @@ class RuntimeProcess:
         self.verify_sources,self.process_id=verify_sources,process_id
         self.thread_namespaces=self._thread_namespaces if thread_namespaces is None else thread_namespaces
         require(callable(self.thread_namespaces), 'original runtime thread namespace reader required')
-        self.reader=AccountWorkerObserver(journal) if reader is None else reader
+        self._owns_reader=reader is None
+        self.reader=_PinnedRuntimeReader(journal) if self._owns_reader else reader
         require(callable(getattr(self.reader,'read_process',None)), 'readonly runtime process reader required')
         self.pidfd_open,self.poll_factory=pidfd_open,poll_factory
         self.fd,self.poll,self.epoch=None,None,None
@@ -85,14 +130,15 @@ class RuntimeProcess:
         with self.journal.execution_lock:
             if self.epoch is not None:return self.check()
             require(not self.started, 'runtime process epoch cannot be reopened')
-            self.started=True;pid=self.process_id()
-            require(type(pid) is int and pid>0, 'current original runtime PID required')
-            self._thread()
-            snapshot=self._snapshot(pid)
-            fd=self.pidfd_open(pid,0)
-            require(type(fd) is int and fd>=0, 'original runtime pidfd required')
-            self.fd=fd
+            self.started=True
             try:
+                pid=self.process_id()
+                require(type(pid) is int and pid>0, 'current original runtime PID required')
+                self._thread()
+                snapshot=self._snapshot(pid)
+                fd=self.pidfd_open(pid,0)
+                require(type(fd) is int and fd>=0, 'original runtime pidfd required')
+                self.fd=fd
                 self.poll=self.poll_factory();self.poll.register(fd,select.POLLIN)
                 self._alive()
                 if self.process_id()!=pid or self._snapshot(pid)!=snapshot:
@@ -176,7 +222,10 @@ class RuntimeProcess:
             self.check();return True
 
     def close(self):
-        if self.fd is not None:
-            fd,self.fd=self.fd,None
-            os.close(fd)
-        self.poll=None
+        try:
+            if self.fd is not None:
+                fd,self.fd=self.fd,None
+                os.close(fd)
+        finally:
+            self.poll=None
+            if self._owns_reader:self.reader.close()

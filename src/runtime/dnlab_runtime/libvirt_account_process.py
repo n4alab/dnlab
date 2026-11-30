@@ -56,6 +56,19 @@ class AccountWorkerObserver:
     def _snapshot(self,process):
         return self.read_process(process.pid)
 
+    @staticmethod
+    def _executable_digest(fd):
+        info=os.fstat(fd);hashed=hashlib.sha256();remaining=info.st_size
+        while remaining:
+            block=os.read(fd,min(remaining,65536))
+            if not block:raise Conflict('helper executable truncated')
+            hashed.update(block);remaining-=len(block)
+        after=os.fstat(fd)
+        keys=('st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns')
+        if os.read(fd,1) or any(getattr(info,k)!=getattr(after,k) for k in keys):
+            raise Conflict('helper executable changed during read')
+        return hashed.hexdigest()
+
     def read_process(self,pid):
         """Readonly fields only; this alone is not parentage or birth proof."""
         if type(pid) is not int or pid<=0:raise Conflict('positive original process PID required')
@@ -84,15 +97,7 @@ class AccountWorkerObserver:
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022 or not 0<info.st_size<=128*1024*1024:
                 raise Conflict('bounded root-controlled helper executable required')
-            hashed=hashlib.sha256();remaining=info.st_size
-            while remaining:
-                block=os.read(fd,min(remaining,65536))
-                if not block:raise Conflict('helper executable truncated')
-                hashed.update(block);remaining-=len(block)
-            after=os.fstat(fd)
-            keys=('st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns')
-            if os.read(fd,1) or any(getattr(info,k)!=getattr(after,k) for k in keys):
-                raise Conflict('helper executable changed during read')
+            executable_sha256=self._executable_digest(fd)
             command=self._read_file(root,'cmdline',1024*1024)
             if not command.endswith(b'\0') or not command.split(b'\0')[0]:raise Conflict('helper command malformed')
             boot=self._read_file(proc,'sys/kernel/random/boot_id',128).decode('ascii').strip()
@@ -102,7 +107,7 @@ class AccountWorkerObserver:
                     or stat_start(self._read_file(root,'stat',16384),pid)!=ticks):
                 raise Conflict('original helper proc incarnation changed')
             return dict(record=dict(boot_id=boot,pid=pid,start_ticks=ticks,uid=0,gid=0,
-                executable_sha256=hashed.hexdigest(),namespace_sha256=fingerprint(spaces)),
+                executable_sha256=executable_sha256,namespace_sha256=fingerprint(spaces)),
                 namespaces=spaces,proc_identity=identity,cmdline_sha256=hashlib.sha256(command).hexdigest())
 
     @staticmethod
