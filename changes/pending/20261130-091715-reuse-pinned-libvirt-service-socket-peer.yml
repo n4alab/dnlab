@@ -1,0 +1,13 @@
+id: 20261130-091715-reuse-pinned-libvirt-service-socket-peer
+type: bugfix
+title: Reuse pinned libvirt service socket peers
+description: Verify each original service socket peer once per observation lifetime,
+  retain its inode and reject replacements without repeated protocol-less connections.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

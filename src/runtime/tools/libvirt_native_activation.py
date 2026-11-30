@@ -70,6 +70,7 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
         lifetime.callback(close_worker_pipes, start_runner)
         runner = NativeActivationRunner(reload_runner, start_runner)
         socket_reader = ServiceSocketReader(root, installation)
+        lifetime.callback(socket_reader.close)
         initial_state = None
 
         def read_generation(value, item, receipt):

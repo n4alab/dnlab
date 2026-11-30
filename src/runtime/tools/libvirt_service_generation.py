@@ -1,6 +1,6 @@
 """Observe the original pinned daemon and the peer on its dedicated socket."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import os
 from pathlib import PurePosixPath
@@ -37,6 +37,9 @@ class ServiceSocketReader:
     def __init__(self, root, installation, *, socket_factory=socket.socket):
         self.root, self.socket_factory = root, socket_factory
         self.session = deepcopy(installation['profile']['session'])
+        self._peers = {}
+        self._lifetime = ExitStack()
+        self._closed = False
         runtime = self.session['runtime_root']
         self.directories = {}
         for path in (runtime, runtime + '/libvirt'):
@@ -47,9 +50,15 @@ class ServiceSocketReader:
             self.directories[path] = deepcopy(matches[0]['proof']['identity'])
 
     def _verify_directories(self):
+        require(not self._closed, 'original service socket reader closed')
         for path, expected in self.directories.items():
             with entry(self.root, path.lstrip('/')) as (_, _, info):
                 require(directory_identity(info) == expected, 'original dedicated socket directory differs')
+
+    def close(self):
+        self._closed = True
+        self._peers.clear()
+        self._lifetime.close()
 
     @contextmanager
     def pin(self, spec, pid):
@@ -63,23 +72,41 @@ class ServiceSocketReader:
         require(PurePosixPath(path).parent == PurePosixPath(runtime),
                 'service socket must be a direct child of its original runtime directory')
         self._verify_directories()
-        with (entry(self.root, path.lstrip('/')) as (parent, name, info),
-              pin_socket(parent, name, info) as fd):
+        with entry(self.root, path.lstrip('/')) as (parent, name, info):
             require(directory_identity(os.fstat(parent)) == self.directories[runtime],
                     'dedicated socket parent replaced before connection')
             require(stat.S_ISSOCK(info.st_mode) and not info.st_mode & 0o077
                     and (info.st_uid, info.st_gid) == (spec['uid'], spec['gid']),
                     'original private service socket metadata differs')
-            with self.socket_factory(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(5)
-                stream.connect(f'/proc/self/fd/{fd}')
-                peer = peer_credentials(stream)
-            require(peer == dict(pid=pid, uid=info.st_uid, gid=info.st_gid),
-                    'private socket peer differs from original service process')
-            observed = dict(path=path, device=info.st_dev, inode=info.st_ino, mode=info.st_mode,
-                            uid=info.st_uid, gid=info.st_gid,
-                            peer_pid=peer['pid'], peer_uid=peer['uid'], peer_gid=peer['gid'])
-            yield fd, observed
+            binding = (deepcopy(spec), pid, metadata(info))
+            original = self._peers.get(role)
+            if original is None:
+                with ExitStack() as resources:
+                    fd = resources.enter_context(pin_socket(parent, name, info))
+                    with self.socket_factory(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                        stream.settimeout(5)
+                        stream.connect(f'/proc/self/fd/{fd}')
+                        peer = peer_credentials(stream)
+                    require(peer == dict(pid=pid, uid=info.st_uid, gid=info.st_gid),
+                            'private socket peer differs from original service process')
+                    require(metadata(os.fstat(fd)) == binding[2]
+                            and metadata(os.stat(name, dir_fd=parent, follow_symlinks=False)) == binding[2],
+                            'original private service socket replaced')
+                    observed = dict(path=path, device=info.st_dev, inode=info.st_ino, mode=info.st_mode,
+                                    uid=info.st_uid, gid=info.st_gid,
+                                    peer_pid=peer['pid'], peer_uid=peer['uid'], peer_gid=peer['gid'])
+                    original = (binding, fd, observed)
+                    self._lifetime.enter_context(resources.pop_all())
+                    self._peers[role] = original
+            require(original[0] == binding and metadata(os.fstat(original[1])) == binding[2],
+                    'original private service socket or peer changed')
+            # The retained O_PATH descriptor prevents inode reuse. Process pins
+            # are checked by NativeServiceObserver before and after this lease.
+            # Reconnecting without an RPC is not a protocol readiness check and
+            # produces avoidable authentication/EOF errors in the daemons.
+            yield original[1], deepcopy(original[2])
+            require(metadata(os.fstat(original[1])) == binding[2],
+                    'original private service socket descriptor changed')
             with entry(self.root, path.lstrip('/')) as (_, _, current):
                 require(metadata(current) == metadata(info), 'original private service socket replaced')
             self._verify_directories()
