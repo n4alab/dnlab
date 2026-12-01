@@ -61,10 +61,10 @@ class DedicatedProcessInventory:
                 if not name.isascii() or not name.isdecimal() or not 0<int(name)<2**31:continue
                 try:
                     root = os.open(name,DIRECTORY,dir_fd=proc)
-                except FileNotFoundError:continue
+                except (FileNotFoundError,ProcessLookupError):continue
                 try:
                     try:value = credentials(AccountWorkerObserver._read_file(root,'status',65536))
-                    except FileNotFoundError:continue
+                    except (FileNotFoundError,ProcessLookupError):continue
                     if self.uid not in value['uids'] and self.gid not in value['gids']+value['groups']:continue
                     original = os.fstat(root);visible = os.stat(name,dir_fd=proc,follow_symlinks=False)
                     require((original.st_dev,original.st_ino)==(visible.st_dev,visible.st_ino),

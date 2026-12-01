@@ -1,0 +1,14 @@
+id: 20261201-090815-handle-process-exit-during-dedicated-wri
+type: bugfix
+title: Handle process exit during dedicated writer inventory
+description: Treat ESRCH like ENOENT when a proc entry vanishes before credentials
+  can be read, while preserving refusals for permission, I/O, malformed credential
+  and known service or guest identity conflicts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -1,5 +1,6 @@
 """Synthetic procfs and original service/QEMU receipts; no real processes."""
 from copy import deepcopy
+import errno
 import os
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from dnlab_runtime.manifest import Conflict, fingerprint
 from dnlab_runtime.vm_template import TemplateError
 from dnlab_runtime.vm_writer_census import DedicatedProcessInventory, SessionWriterCensus, UNITS
+from dnlab_runtime.libvirt_account_process import AccountWorkerObserver
 from test_vm_definition import definition, template, instance
 from test_vm_storage import writer_record
 from test_vm_directory_storage import storage as directory_storage, directories
@@ -53,6 +55,24 @@ def test_incomplete_or_changed_inventory_refuses(proc_inventory,fault):
 def test_supplementary_session_group_is_also_a_candidate(proc_inventory):
     inventory,_,_,status,_ = proc_inventory;status(4321,uid=0,gid=0,groups='0 1002')
     assert {row['pid'] for row in inventory()}=={1234,4321}
+
+
+@pytest.mark.parametrize('error', [FileNotFoundError(errno.ENOENT,'gone'),
+    ProcessLookupError(errno.ESRCH,'exited'),PermissionError(errno.EACCES,'denied'),
+    OSError(errno.EIO,'unreadable')])
+def test_process_exiting_during_status_read_is_distinct_from_incomplete_access(proc_inventory,monkeypatch,error):
+    inventory,_,proc,_,_=proc_inventory;target=(proc/'1234').stat();read=AccountWorkerObserver._read_file
+    before={str(p.relative_to(proc)):p.read_bytes() for p in proc.rglob('status')}
+    def status(root,name,limit):
+        info=os.fstat(root)
+        if name=='status' and (info.st_dev,info.st_ino)==(target.st_dev,target.st_ino):raise error
+        return read(root,name,limit)
+    monkeypatch.setattr(AccountWorkerObserver,'_read_file',staticmethod(status))
+    if isinstance(error,(FileNotFoundError,ProcessLookupError)):
+        assert inventory()==[]
+    else:
+        with pytest.raises(type(error)):inventory()
+    assert {str(p.relative_to(proc)):p.read_bytes() for p in proc.rglob('status')}==before
 
 
 @pytest.fixture
