@@ -128,7 +128,7 @@ class CleanupAttestation:
         _require(callable(verify_execution) and callable(observe) and callable(clock),
                  'trusted qualification, observation and clock providers required')
         _require(type(lifetime) in (int, float) and math.isfinite(lifetime)
-                 and 0 < lifetime <= 3600, 'bounded gate window required')
+                 and 0 < lifetime <= 10800, 'bounded gate window required')
         self._context, self._actors = deepcopy(context), deepcopy(actors)
         self._verify, self._observe, self._clock = verify_execution, observe, clock
         self._last = clock()

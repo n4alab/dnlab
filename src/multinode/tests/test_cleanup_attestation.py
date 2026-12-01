@@ -139,6 +139,28 @@ def test_expiry_during_observation_blocks_first_allocation(protocol):
     with pytest.raises(CleanupCompatibilityError): token.recheck(api)
 
 
+def test_explicit_three_hour_gate_keeps_fresh_checks_and_expires(protocol):
+    original, api, context, actors, _, _, clock, calls = protocol
+    token = CleanupAttestation(context, actors, verify_execution=original._verify,
+                               observe=original._observe, clock=lambda: clock[0],
+                               lifetime=10800)
+    clock[0] = 3601
+    assert token.recheck(api)['qualified'] is True
+    assert len(calls) == 4
+    calls.clear()
+    clock[0] = 10800
+    with pytest.raises(CleanupCompatibilityError): token.recheck(api)
+    assert calls == []
+
+
+@pytest.mark.parametrize('lifetime', [10801, 0, -1, True, float('inf'), float('nan')])
+def test_gate_lifetime_remains_bounded(protocol, lifetime):
+    original, _, context, actors, *_ = protocol
+    with pytest.raises(ValueError, match='bounded gate window required'):
+        CleanupAttestation(context, actors, verify_execution=original._verify,
+                           observe=original._observe, lifetime=lifetime)
+
+
 def test_caller_mutation_cannot_rewrite_pinned_scope_or_actor(protocol):
     token, api, context, actors, *_ = protocol
     context['lab_id'] = 'foreign'

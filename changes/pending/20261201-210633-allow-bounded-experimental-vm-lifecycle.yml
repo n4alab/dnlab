@@ -1,0 +1,14 @@
+id: 20261201-210633-allow-bounded-experimental-vm-lifecycle
+type: bugfix
+title: Allow bounded experimental VM lifecycle windows up to three hours
+description: Permit an explicitly selected three-hour cleanup attestation for the
+  experimental native VM lifecycle gate. The default lifetime, fresh actor and hold
+  observations, invalidation and expiry behavior remain unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
