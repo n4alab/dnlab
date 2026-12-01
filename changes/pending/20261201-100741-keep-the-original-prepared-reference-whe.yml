@@ -1,0 +1,14 @@
+id: 20261201-100741-keep-the-original-prepared-reference-whe
+type: bugfix
+title: Keep the original prepared reference when resuming native activation
+description: Return the original prepared controller reference after a confirmed-prefix
+  resume instead of the current activating record, allowing only the remaining unstarted
+  service steps to proceed.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

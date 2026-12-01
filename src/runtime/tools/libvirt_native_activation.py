@@ -205,4 +205,6 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
             if prestart_reference is not None:
                 reference=deepcopy(prestart_reference)
                 controller.recover_original(reference)
+            if resume_reference is not None:
+                reference=deepcopy(resume_reference)
         yield controller, reference

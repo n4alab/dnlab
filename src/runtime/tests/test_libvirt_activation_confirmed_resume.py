@@ -116,3 +116,42 @@ def test_archived_tail_cannot_hide_new_unconfirmed_monitor_activity(bus_controll
     before=driver.journal.db.total_changes
     with pytest.raises(Conflict,match='partial replacement'):confirmed_prefix(driver,reference)
     assert driver.journal.db.total_changes==before and len(state['calls'])==2
+
+
+
+def test_native_resume_yields_original_prepared_reference_and_completes_only_tail(bus_controller,monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace as N
+    from tools import libvirt_native_activation as native
+    driver,reference,state,data=interrupted(bus_controller,monkeypatch)
+    old_monitor=driver.monitor;runner=driver.commands.runner
+    def controller(*args,**kwargs):
+        driver.monitor=kwargs['monitor'];driver.acknowledgements.monitor=kwargs['monitor']
+        return driver
+    monkeypatch.setattr(native,'ActivationController',controller)
+    monkeypatch.setattr(native,'NativeActivationRunner',lambda *args:runner)
+    monkeypatch.setattr(native,'ActivationEventMonitor',lambda *args,**kwargs:old_monitor)
+    monkeypatch.setattr(native,'ServiceSocketReader',lambda *args:N(close=lambda:None))
+    monkeypatch.setattr(native,'ServiceUnitReader',lambda *args,**kwargs:lambda:{})
+    monkeypatch.setattr(native,'NativeServiceObserver',lambda *args,**kwargs:lambda request,invocation:deepcopy(state['events'][request['spec']['unit']]))
+    monkeypatch.setattr(native,'EmptySessionInventory',lambda *args,**kwargs:driver.empty)
+    monkeypatch.setattr(native,'InitialSessionState',lambda *args:lambda receipts:None)
+    @contextmanager
+    def stream(root,inventory,requests,**kwargs):
+        for index,item in enumerate(reference['items'][2:]):
+            data['subscriptions'][item['spec']['unit']]['reference']['token']=format(index+80,'032x')
+        def repin(pin,request,subscription,expected):
+            assert pin==data['pins'][pin['token']] and expected==state['events'][request['spec']['unit']]['process']
+        yield N(subscription=lambda unit:data['subscriptions'][unit]['reference'],resume_confirmed=lambda *a:None),N(
+            repin_confirmed=repin,verify=lambda pin,request,subscription:pin==data['pins'][pin['token']])
+    monkeypatch.setattr(native,'open_activation_stream',stream)
+    profile=dict(python=dict(path='/synthetic/python',sha256='a'*64),worker=dict(path='/synthetic/worker',sha256='1'*64))
+    inventory=dict(context=driver.source['context'],status='collected',passes=2,library_present=True,
+        proof=dict(library=dict(object=dict(sha256='2'*64))))
+    with native.open_native_activation(driver.journal,driver.source,root=None,operation=reference['id'],window=driver.window,
+            binary=driver.binary,reload_profile=profile,start_profile=profile,sources_sha256='e'*64,bus_inventory=inventory,
+            read_context=lambda:driver.source['context'],source_reader=driver.source_reader,resources=driver.resources,
+            inventory=driver.inventory,virsh={},files=None,unit_query=lambda *a,**k:None,resume_reference=reference) as (resumed,prepared):
+        assert prepared==reference and prepared['phase']=='prepared'
+        assert resumed.apply_original(prepared)['phase']=='ready_empty'
+    assert state['calls']==['manager-reload',*driver.source['profile']['service_order']]
