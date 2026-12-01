@@ -1,0 +1,14 @@
+id: 20261201-153926-qualify-observed-openwrt-libvirt-definit
+type: bugfix
+title: Qualify observed OpenWrt libvirt definition defaults
+description: Admit the observed i440fx-10.0 libvirt default expansion when comparing
+  a definition request with its original response. Preserve exact stored observation
+  hashes and reject changed disks, NICs, console paths and hardware.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

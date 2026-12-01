@@ -1,0 +1,133 @@
+<domain type='kvm'>
+  <name>dnlab-test-openwrt</name>
+  <uuid>12345678-1234-4234-8234-123456789abc</uuid>
+  <metadata xmlns:ns0="urn:dnlab:runtime:vm:1">
+    <ns0:owner creator_operation_id="cccccccccccccccccccccccccccccccc" generation="1" host_id="synthetic-host" lab_id="synthetic-openwrt-lab" management_port="p00" node_id="synthetic-openwrt" nonce="dddddddddddddddddddddddddddddddd" template_sha256="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"/>
+  </metadata>
+  <memory unit='KiB'>131072</memory>
+  <currentMemory unit='KiB'>131072</currentMemory>
+  <vcpu placement='static'>1</vcpu>
+  <os>
+    <type arch='x86_64' machine='pc-i440fx-10.0'>hvm</type>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <cpu mode='host-passthrough' check='none' migratable='on'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='/var/lib/dnlab-vm-instances/12345678-1234-4234-8234-123456789abc/boot.qcow2'/>
+      <target dev='hda' bus='ide'/>
+      <address type='drive' controller='0' bus='0' target='0' unit='0'/>
+    </disk>
+    <controller type='pci' index='0' model='pci-root'/>
+    <controller type='pci' index='1' model='pci-bridge'>
+      <model name='pci-bridge'/>
+      <target chassisNr='1'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x04' function='0x0'/>
+    </controller>
+    <controller type='ide' index='0'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x1'/>
+    </controller>
+    <controller type='usb' index='0' model='piix3-uhci'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x2'/>
+    </controller>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:01'/>
+      <target dev='dt-owrt0' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x05' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:02'/>
+      <target dev='dt-owrt1' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x02' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:03'/>
+      <target dev='dt-owrt2' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x03' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:04'/>
+      <target dev='dt-owrt3' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x04' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:05'/>
+      <target dev='dt-owrt4' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x05' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:06'/>
+      <target dev='dt-owrt5' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x06' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:07'/>
+      <target dev='dt-owrt6' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x07' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:08'/>
+      <target dev='dt-owrt7' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x08' function='0x0'/>
+    </interface>
+    <interface type='ethernet'>
+      <mac address='02:00:00:00:00:09'/>
+      <target dev='dt-owrt8' managed='no'/>
+      <model type='virtio'/>
+      <link state='down'/>
+      <mtu size='1500'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x09' function='0x0'/>
+    </interface>
+    <serial type='unix'>
+      <source mode='bind' path='/var/lib/dnlab-vm-instances/12345678-1234-4234-8234-123456789abc/console.sock'/>
+      <target type='isa-serial' port='0'>
+        <model name='isa-serial'/>
+      </target>
+    </serial>
+    <console type='unix'>
+      <source mode='bind' path='/var/lib/dnlab-vm-instances/12345678-1234-4234-8234-123456789abc/console.sock'/>
+      <target type='serial' port='0'/>
+    </console>
+    <input type='mouse' bus='ps2'/>
+    <input type='keyboard' bus='ps2'/>
+    <audio id='1' type='none'/>
+    <memballoon model='virtio'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>
+    </memballoon>
+  </devices>
+</domain>
+

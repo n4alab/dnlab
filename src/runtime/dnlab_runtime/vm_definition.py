@@ -8,7 +8,7 @@ without boot or cleanup.
 import json
 from xml.etree import ElementTree as ET
 
-from .libvirt_observer import xml_fingerprint
+from .libvirt_observer import xml_fingerprint, definition_fingerprint
 from .manifest import Conflict, canonical, fingerprint, identifier
 from .vm_events import validate_birth
 from .vm_template import fields, require
@@ -148,8 +148,9 @@ class VMDefinitionDriver:
         if (domain.UUIDString() != value['birth']['uuid'] or domain.name() != name
                 or domain.isPersistent() != 1 or domain.isActive() != 0):
             raise Conflict('original inactive VM definition differs')
-        actual = xml_fingerprint(domain.XMLDesc(2), value['birth'])
-        if actual != xml_fingerprint(value['xml'], value['birth']):
+        xml = domain.XMLDesc(2)
+        actual = xml_fingerprint(xml, value['birth'])
+        if definition_fingerprint(xml, value['birth']) != definition_fingerprint(value['xml'], value['birth']):
             raise Conflict('libvirt definition normalization is not qualified')
         return {'uuid': value['birth']['uuid'], 'name': name, 'persistent_sha256': actual,
                 'session_sha256': value['session_sha256']}

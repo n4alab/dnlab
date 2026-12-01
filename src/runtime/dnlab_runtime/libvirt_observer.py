@@ -14,7 +14,69 @@ from .vm_events import validate_birth, validate_observation
 from .vm_template import digest, fields, require
 
 
+def _i440fx_defaults(root):
+    """The inactive XML defaults observed for the P0 i440fx-10.0 profile.
+
+    Materialize exact defaults rather than discard devices or attributes from
+    observed XML. Different values, extra devices and NIC order stay visible.
+    Other machine profiles retain their strict original comparison.
+    """
+    machine = root.find('os/type')
+    if machine is None or machine.attrib != dict(arch='x86_64',machine='pc-i440fx-10.0'):
+        return
+    for tag in ('memory','currentMemory'):
+        element=root.find(tag)
+        if element is not None and element.attrib==dict(unit='MiB'):
+            require(element.text is not None and element.text.isdecimal(), 'integer VM memory required')
+            element.set('unit','KiB');element.text=str(int(element.text)*1024)
+    cpu=root.find('cpu')
+    if cpu is not None and cpu.get('mode')=='host-passthrough':cpu.attrib.setdefault('migratable','on')
+    if root.find('clock') is None:ET.SubElement(root,'clock',offset='utc')
+    devices=root.find('devices')
+    if devices is None:return
+    for controller in devices.findall('controller'):
+        if controller.get('type')=='pci' and controller.get('model')=='pci-bridge':
+            if controller.find('model') is None:ET.SubElement(controller,'model',name='pci-bridge')
+            if controller.find('target') is None:
+                ET.SubElement(controller,'target',chassisNr=controller.get('index',''))
+    if not any(c.get('type')=='usb' for c in devices.findall('controller')):
+        controller=ET.SubElement(devices,'controller',type='usb',index='0',model='piix3-uhci')
+        ET.SubElement(controller,'address',type='pci',domain='0x0000',bus='0x00',slot='0x01',function='0x2')
+    serials=devices.findall('serial')
+    for serial in serials:
+        target=serial.find('target')
+        if target is not None and target.attrib==dict(type='isa-serial',port='0') and target.find('model') is None:
+            ET.SubElement(target,'model',name='isa-serial')
+    if len(serials)==1 and not devices.findall('console'):
+        serial=serials[0]
+        if serial.attrib==dict(type='unix') and serial.find('source') is not None:
+            console=ET.SubElement(devices,'console',type='unix')
+            console.append(deepcopy(serial.find('source')))
+            ET.SubElement(console,'target',type='serial',port='0')
+    if not devices.findall('input'):
+        ET.SubElement(devices,'input',type='mouse',bus='ps2')
+        ET.SubElement(devices,'input',type='keyboard',bus='ps2')
+    if not devices.findall('audio'):ET.SubElement(devices,'audio',id='1',type='none')
+    if not devices.findall('memballoon'):
+        balloon=ET.SubElement(devices,'memballoon',model='virtio')
+        ET.SubElement(balloon,'address',type='pci',domain='0x0000',bus='0x00',slot='0x02',function='0x0')
+    # Libvirt groups unlike device types, preserving order within each type.
+    devices[:]=sorted(devices,key=lambda child:child.tag)
+    for element in devices:
+        tags=[child.tag for child in element]
+        if len(tags)==len(set(tags)):element[:]=sorted(element,key=lambda child:child.tag)
+
+
 def xml_fingerprint(xml, birth):
+    return _xml_fingerprint(xml,birth,definition_defaults=False)
+
+
+def definition_fingerprint(xml, birth):
+    """Admission comparison only; never rewrite saved observation hashes."""
+    return _xml_fingerprint(xml,birth,definition_defaults=True)
+
+
+def _xml_fingerprint(xml, birth, *, definition_defaults):
     require(isinstance(xml, str) and 0 < len(xml.encode()) <= 1024 * 1024
             and '<!DOCTYPE' not in xml.upper() and '<!ENTITY' not in xml.upper(), 'bounded domain XML without DTD required')
     try:
@@ -35,6 +97,7 @@ def xml_fingerprint(xml, birth):
     # qualified profile. Device/NIC/disk/boot child order remains significant.
     tags = [child.tag for child in root]
     require(len(tags) == len(set(tags)), 'unique root VM elements required for qualified XML comparison')
+    if definition_defaults:_i440fx_defaults(root)
     def describe(element):
         text = element.text if element.text and element.text.strip() else None
         tail = element.tail if element.tail and element.tail.strip() else None
