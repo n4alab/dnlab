@@ -113,3 +113,43 @@ def test_empty_state_admission_is_durable_and_cannot_change_on_retry(activation)
         with pytest.raises(Conflict, match='request differs'):
             driver.prepare_successor('next', current, predecessor_id=previous['id'], state_admission=receipt)
     assert driver.journal.db.total_changes == before and driver.read('next') == value
+
+
+def test_unchanged_lineage_reuses_pure_validation_but_reads_every_row(activation, monkeypatch):
+    import dnlab_runtime.libvirt_activation as module
+    driver, adapter, previous, current = complete_old(activation)
+    driver.prepare_successor('next', current, predecessor_id=previous['id'])
+    expected=driver.read('next')
+    calls=[];rows=[]
+    original=module.fingerprint;original_row=driver._row
+    def digest(value):
+        calls.append(value)
+        return original(value)
+    def row(operation):
+        rows.append(operation)
+        return original_row(operation)
+    monkeypatch.setattr(module,'fingerprint',digest)
+    monkeypatch.setattr(driver,'_row',row)
+    assert driver.read('next')==expected
+    assert calls==[] and rows==['next',previous['id']]
+    changed=driver.read('next');changed['items'][0]['nonce']='foreign'
+    assert driver.read('next')==expected
+
+
+@pytest.mark.parametrize('change',['bad-hash','changed-ancestor','changed-row-column'])
+def test_cached_lineage_rejects_current_ancestor_and_column_changes(activation, change):
+    from dnlab_runtime.manifest import canonical
+    driver, adapter, previous, current=complete_old(activation)
+    driver.prepare_successor('next',current,predecessor_id=previous['id'])
+    driver.read('next')
+    with driver.journal.transaction():
+        if change=='changed-row-column':
+            driver.journal.db.execute("UPDATE libvirt_activation_successors SET boot_id=? WHERE id='next'",('foreign',))
+        else:
+            altered=deepcopy(previous);altered['additional_observation']='changed'
+            sha=fingerprint(altered) if change=='changed-ancestor' else '0'*64
+            driver.journal.db.execute('UPDATE libvirt_activation_intents SET payload=?,fingerprint=? WHERE id=?',
+                (canonical(altered),sha,previous['id']))
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict):driver.read('next')
+    assert driver.journal.db.total_changes==before and len(adapter.calls)==4

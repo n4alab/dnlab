@@ -1,0 +1,14 @@
+id: 20261201-094355-avoid-repeated-validation-of-unchanged-l
+type: bugfix
+title: Avoid repeated validation of unchanged libvirt activation history
+description: Reuse pure validation only for identical journal rows while freshly reading
+  and checking the complete predecessor chain on every observation. Preserve rejection
+  of changed ancestors and current runtime preflights.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

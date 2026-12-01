@@ -45,33 +45,52 @@ class SessionActivation:
         return rows[0] if rows else (None,None)
 
     def read(self,operation_id):
+        return self._read(operation_id,frozenset())[0]
+
+    def _read(self,operation_id,ancestors):
+        if operation_id in ancestors:raise Conflict('cyclic activation predecessor lineage')
+        ancestors=ancestors|{operation_id}
         with self.journal.lock:
             table,row=self._row(operation_id)
         if row is None:raise Conflict('original session activation intent missing')
         value=json.loads(row['payload'])
-        if (fingerprint(value)!=row['fingerprint'] or value['id']!=row['id']
-                or value['installation']['id']!=row['installation_id']
-                or value['installation_sha256']!=fingerprint(value['installation'])
-                or value['installation']['profile']!=render_profile(**value['installation']['request'])):
-            raise Conflict('original session activation journal differs')
-        expected=steps(value['installation']['profile'])
-        if len(value['items'])!=len(expected):raise Conflict('session activation inventory differs')
-        for spec,item in zip(expected,value['items']):
-            if (item['spec']!=spec or item['phase'] not in ('prepared','requested','confirmed')
-                    or not isinstance(item['nonce'],str) or len(item['nonce'])!=32):
-                raise Conflict('original session activation step differs')
-            if item['phase']=='confirmed':self._receipt(value,item,item['proof'])
-            elif item['proof'] is not None:raise Conflict('unexpected session activation proof')
+        # Cache only pure validation of identical journal bytes/columns. Each
+        # read still queries both tables, decodes a fresh value and traverses
+        # the current predecessor rows. No host/process observation is cached.
+        key=(table,tuple(row[name] for name in row.keys()))
+        cache=getattr(self,'_validated_rows',{})
+        self._validated_rows=cache
+        cached=cache.get(operation_id,{})
+        unchanged=cached.get('key')==key
+        if not unchanged:
+            if (fingerprint(value)!=row['fingerprint'] or value['id']!=row['id']
+                    or value['installation']['id']!=row['installation_id']
+                    or value['installation_sha256']!=fingerprint(value['installation'])
+                    or value['installation']['profile']!=render_profile(**value['installation']['request'])):
+                raise Conflict('original session activation journal differs')
+            expected=steps(value['installation']['profile'])
+            if len(value['items'])!=len(expected):raise Conflict('session activation inventory differs')
+            for spec,item in zip(expected,value['items']):
+                if (item['spec']!=spec or item['phase'] not in ('prepared','requested','confirmed')
+                        or not isinstance(item['nonce'],str) or len(item['nonce'])!=32):
+                    raise Conflict('original session activation step differs')
+                if item['phase']=='confirmed':self._receipt(value,item,item['proof'])
+                elif item['proof'] is not None:raise Conflict('unexpected session activation proof')
         if table=='libvirt_activation_successors':
             prior=value.get('predecessor',{})
             if (prior.get('id')!=row['predecessor_id'] or prior.get('id')==operation_id
                     or value['installation']['context']['boot_id']!=row['boot_id']):
                 raise Conflict('original activation successor lineage differs')
-            previous=self.read(prior['id'])
-            if fingerprint(previous)!=prior.get('sha256'):raise Conflict('original activation predecessor changed')
-            self._successor_source(previous,value['installation'])
-            if 'state_admission' in value:self._state_admission(value['state_admission'],value['installation'],previous)
-        return value
+            previous,previous_sha256=self._read(prior['id'],ancestors)
+            if previous_sha256!=prior.get('sha256'):raise Conflict('original activation predecessor changed')
+            if not unchanged or cached.get('predecessor_sha256')!=previous_sha256:
+                self._successor_source(previous,value['installation'])
+                if 'state_admission' in value:self._state_admission(value['state_admission'],value['installation'],previous)
+        else:previous_sha256=None
+        if len(cache)>=64 and operation_id not in cache:cache={}
+        cache[operation_id]=dict(key=key,predecessor_sha256=previous_sha256)
+        self._validated_rows=cache
+        return value,row['fingerprint']
 
     def _save(self,value):
         table,row=self._row(value['id'])
