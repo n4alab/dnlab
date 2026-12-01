@@ -3598,6 +3598,17 @@ without migrating prior instances. It does not authorize restart: the lifecycle
 must first qualify the previous exit, preserve domain/disks/TAPs, and explicitly
 prepare the next boot and its event source.
 
+`VMBootDriver.prepare_restart(operation, request_id)` now prepares that explicit
+transition after a committed shutdown and a matching inactive definition. It
+drains the original stop notification, rejects another domain incarnation, and
+atomically retains the old boot/exit history, closes its event stream, resets
+only TAP acquisition metadata, and saves the next boot token. The same request
+after a lost commit reply returns that original token. `VMQEMUBootFactory.restart`
+then follows the existing paused-start and process-capture path without defining
+another domain, formatting disks or reopening creator TAP descriptors. Each boot
+has its own QEMU descriptor observer. Actual host qualification of the complete
+restart and guest disk-persistence cycle remains pending.
+
 Explicit `VMBootDriver.recover_creation` can install only that existing original
 receipt in a still-paused boot checkpoint. It verifies fences, resources, session,
 event-source continuity and process identity, and does not start/resume a VM.

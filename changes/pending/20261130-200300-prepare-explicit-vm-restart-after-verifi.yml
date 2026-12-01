@@ -1,0 +1,15 @@
+id: 20261130-200300-prepare-explicit-vm-restart-after-verifi
+type: feature
+title: Prepare explicit VM restart after verified shutdown
+description: Atomically preserve prior boot and exit history, close its original event
+  stream and reset only TAP acquisition metadata before a new paused boot. Reuse domain,
+  disks and TAPs, reject unverified exits or event races, and retain the original
+  next-boot token after lost replies.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

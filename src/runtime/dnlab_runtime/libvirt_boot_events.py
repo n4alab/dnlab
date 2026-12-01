@@ -36,7 +36,7 @@ class LibvirtBootEvents:
                 '(feed_id TEXT NOT NULL,sequence INTEGER NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,'
                 'PRIMARY KEY(feed_id,sequence))')
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_libvirt_boot_sources '
-                '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+                '(id TEXT PRIMARY KEY,domain_uuid TEXT NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
             require(self.journal.db.execute('SELECT 1 FROM vm_libvirt_feeds WHERE id=?',(feed.id,)).fetchone() is None,
                     'original feed collector cannot be reconstructed or adopted')
             feed.read(0)
@@ -101,7 +101,7 @@ class LibvirtBootEvents:
         require(value['id']==source_id and fingerprint(value)==row['fingerprint']
                 and row['domain_uuid']==value['birth']['uuid'] and value['collector_id']==self.id
                 and value['feed_id']==self.feed.id and value['epoch_sha256']==self.epoch
-                and value['phase'] in ('armed','active','recovery_required') and digest(value['request_fingerprint'])
+                and value['phase'] in ('armed','active','stopped','recovery_required') and digest(value['request_fingerprint'])
                 and type(value['cursor']) is int and value['cursor']>=0
                 and type(value['tracker_sequence']) is int and value['tracker_sequence']>=0
                 and all(v is None or (type(v) is int and 0<v<=value['cursor']) for v in value['initial'].values()),
@@ -126,9 +126,8 @@ class LibvirtBootEvents:
         return value
 
     def _observe_birth(self, birth):
-        row=self.journal.db.execute('SELECT id FROM vm_libvirt_boot_sources WHERE domain_uuid=?',(birth['uuid'],)).fetchone()
-        require(row is not None, 'original tracked boot source missing')
-        source=self.read(row['id']);value=self._definition(source);boot=value['boot']
+        value=self.definitions.read(birth['creator_operation_id'])
+        source=self.read(value['boot']['source_id']);value=self._definition(source);boot=value['boot']
         require(source['birth']==birth and source['reference_sha256']==fingerprint(boot['reference'])
                 and source['process_record_sha256']==fingerprint(boot['process_record']), 'original paused process receipt differs')
         return self.observer(deepcopy(boot['reference']),deepcopy(boot['process_record']))(deepcopy(birth))
@@ -184,6 +183,66 @@ class LibvirtBootEvents:
         return dict(source_id=source['id'],collector_id=self.id,reference_sha256=source['reference_sha256'],
                     process_record_sha256=source['process_record_sha256'],active=True)
 
+    def restart_boundary(self, value, shutdown):
+        """Drain the original stop notification before preparing another boot."""
+        source_id=value['boot']['source_id'];deadline=self.clock()+self.timeout
+        while True:
+            cursor=self.pump();source=self.read(source_id)
+            require(self._definition(source)==value
+                    and source['reference_sha256']==fingerprint(value['boot']['reference'])
+                    and source['process_record_sha256']==fingerprint(value['boot']['process_record']),
+                    'original stopped boot source differs')
+            rows=self.journal.db.execute('SELECT payload,fingerprint FROM vm_libvirt_raw_events '
+                'WHERE feed_id=? AND sequence<=? ORDER BY sequence',(self.feed.id,cursor)).fetchall()
+            events=[]
+            for row in rows:
+                event=json.loads(row['payload'])
+                require(fingerprint(event)==row['fingerprint'],'original stop event integrity differs')
+                if event['uuid']==value['birth']['uuid']:events.append(event)
+            if events and events[-1]['kind']=='lifecycle' and events[-1]['event']==5:break
+            require(self.clock()<deadline,'original stop event missing before restart; no new start')
+            self.pause(min(.01,max(0,deadline-self.clock())))
+        started=self.creations._event(source,source['initial']['started'])
+        incarnation=started['domain_id'];initial=source['initial']
+        for event in events:
+            if event['sequence']<=initial['started']:continue
+            same=event.get('domain_id')==incarnation
+            allowed=(event['kind']=='reboot' and same or event['kind']=='lifecycle' and (
+                event['event']==3 and event['sequence']==initial['paused'] and same
+                or event['event']==4 and event['sequence']==initial['resumed'] and same
+                or event['event']==6 and event.get('domain_id') in (-1,incarnation)
+                or event['event']==5 and event==events[-1] and event.get('domain_id') in (-1,incarnation)))
+            require(allowed,'unexpected domain incarnation or lifecycle before restart')
+        tracked=self.tracker.read(source_id);reference=value['boot']['reference']
+        require(tracked['monitor_id']==self.tracker.monitor_id and tracked['birth']==value['birth']
+                and tracked['original']['process']==shutdown['exit']['process']
+                and tracked['original']['config_sha256']==fingerprint(
+                    [reference['persistent_sha256'],reference['live_sha256']]),
+                'original stopped event stream differs')
+        return dict(feed_id=self.feed.id,collector_id=self.id,epoch_sha256=self.epoch,cursor=cursor,
+            source_sha256=fingerprint(source),tracker_sha256=fingerprint(tracked),
+            shutdown_sha256=fingerprint(shutdown),stop_event_sha256=fingerprint(events[-1]))
+
+    def commit_restart(self, value, shutdown, boundary, next_source_id):
+        """Join the caller's atomic definition/handoff transition; no VM IO."""
+        require(self.journal.db.in_transaction and self._feed()['cursor']==boundary['cursor']
+                and boundary['feed_id']==self.feed.id and boundary['collector_id']==self.id
+                and boundary['epoch_sha256']==self.epoch and boundary['shutdown_sha256']==fingerprint(shutdown),
+                'original atomic restart boundary required')
+        pending=self.feed.read(boundary['cursor'])
+        require(not any(event['uuid']==value['birth']['uuid'] for event in pending['events']),
+                'domain changed after qualified stop boundary')
+        source=self.read(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
+        require(self._definition(source)==value and fingerprint(source)==boundary['source_sha256']
+                and fingerprint(tracked)==boundary['tracker_sha256'],
+                'original restart source changed before commit')
+        tracked.update(phase='stopped',reason='qualified shutdown before next boot',
+                       successor_source_id=next_source_id,guest_readiness='unknown')
+        self.tracker._save(source['id'],tracked)
+        source.update(phase='stopped',cursor=boundary['cursor'],reason='qualified shutdown before next boot')
+        self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
+                                (canonical(source),fingerprint(source),source['id']))
+
     def arm(self, value):
         with self.journal.execution_lock:
             boot=value['boot'];require(boot['phase']=='arming_requested', 'original boot arming checkpoint required')
@@ -192,12 +251,20 @@ class LibvirtBootEvents:
             domain=self.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
             require(self.definitions._ack(value,domain)==value['ack'], 'original inactive definition required before event arming')
             cursor=self.pump()
-            history=self.journal.db.execute('SELECT payload FROM vm_libvirt_raw_events WHERE feed_id=? AND sequence<=?',
-                                           (self.feed.id,cursor)).fetchall()
+            previous=value.get('boot_history',[])
+            floor=0 if not previous else previous[-1]['events']['cursor']
+            if previous:
+                boundary=previous[-1]['events']
+                require(boundary['feed_id']==self.feed.id and boundary['collector_id']==self.id
+                        and boundary['epoch_sha256']==self.epoch
+                        and previous[-1]['next_source_id']==boot['source_id'],
+                        'original restart event boundary differs')
+            history=self.journal.db.execute('SELECT payload FROM vm_libvirt_raw_events WHERE feed_id=? AND sequence>? AND sequence<=?',
+                                           (self.feed.id,floor,cursor)).fetchall()
             for row in history:
                 event=json.loads(row['payload'])
                 if event['uuid']==value['birth']['uuid']:
-                    require(event['kind']=='lifecycle' and event['event']==0,
+                    require(not previous and event['kind']=='lifecycle' and event['event']==0,
                             'unexpected domain lifecycle before original event arm')
             require(self.definitions._ack(value,domain)==value['ack'], 'original inactive definition changed during event arming')
             source=dict(id=boot['source_id'],collector_id=self.id,feed_id=self.feed.id,epoch_sha256=self.epoch,
@@ -205,8 +272,12 @@ class LibvirtBootEvents:
                 initial=dict(started=None,paused=None,resumed=None),reference_sha256=None,process_record_sha256=None,
                 tracker_sequence=0,reason='')
             with self.journal.transaction():
-                require(self.journal.db.execute('SELECT 1 FROM vm_libvirt_boot_sources WHERE id=? OR domain_uuid=?',
-                        (source['id'],source['birth']['uuid'])).fetchone() is None, 'original event arming cannot be repeated')
+                prior=self.journal.db.execute('SELECT id FROM vm_libvirt_boot_sources WHERE domain_uuid=?',
+                                             (source['birth']['uuid'],)).fetchall()
+                require({row['id'] for row in prior}=={item['boot']['source_id'] for item in previous}
+                        and all(self.read(row['id'])['phase']=='stopped' for row in prior)
+                        and self.journal.db.execute('SELECT 1 FROM vm_libvirt_boot_sources WHERE id=?',
+                            (source['id'],)).fetchone() is None, 'original event arming cannot be repeated')
                 self.journal.db.execute('INSERT INTO vm_libvirt_boot_sources VALUES(?,?,?,?)',
                     (source['id'],source['birth']['uuid'],canonical(source),fingerprint(source)))
             return self._armed_ack(source)

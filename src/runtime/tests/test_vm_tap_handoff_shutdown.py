@@ -6,9 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from dnlab_runtime.manifest import Conflict, RuntimeErrorBase
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
 from dnlab_runtime.qemu_process import QEMUExitWitness
 from dnlab_runtime.vm_shutdown import VMShutdownDriver
+from dnlab_runtime.vm_tap_device import TUNSETIFF
+from dnlab_runtime.vm_tap_retention import COMMANDS
 from test_vm_tap_handoff import handed, local, kernel, definition, template, instance, monitor_case
 from test_vm_tap_link_events import packet
 
@@ -75,6 +77,46 @@ def test_original_shutdown_publishes_without_observing_dead_qemu_fds(stopped):
     assert s.driver.apply(s.id) == result and s.state['calls'] == 1
     assert all(device._fd is None for device in e.devices)
     assert e.handoff.read(e.operation)['phase'] == 'acquired'
+
+
+def test_next_boot_acquires_same_taps_without_reopening_creator_fds(stopped):
+    s=stopped;e=s.e;definitions=e.driver.definitions
+    s.driver.prepare(s.id,e.operation,s.witness)
+    assert s.driver.apply(s.id,s.witness)['phase']=='completed'
+    old=definitions.read(e.operation);boundary=e.handoff.restart_boundary(old)
+    taps=deepcopy(e.taps.read(e.operation));ioctls=e.state['calls'][:]
+    current=deepcopy(old);current['boot']=e.driver._new_boot(old)
+    with e.handoff.journal.transaction():
+        e.handoff.commit_restart(old,boundary)
+        definitions._save(e.operation,current)
+    assert e.handoff.read(e.operation)['phase']=='released'
+    record=deepcopy(old['boot']['process_record'])
+    record['process']['pid']+=1;record['process']['start_ticks']+=1
+    reference=deepcopy(old['boot']['reference']);reference['process_sha256']=fingerprint(record['process'])
+    current['boot'].update(phase='monitored_paused',reference=reference,process_record=record)
+    with e.handoff.journal.transaction():definitions._save(e.operation,current)
+    e.boot['cpu']=3;s.state['exited']=False;e.control['descriptors']=True
+    domain=definitions.connection.lookupByUUIDString(current['birth']['uuid']);domain.active=1
+    e.taps.writers=lambda value:[deepcopy(record)]
+    acquired=e.handoff.acquire(e.operation)
+    assert acquired['phase']=='acquired' and acquired['items']==boundary['items']
+    assert acquired['acquisition']['process_record_sha256']==fingerprint(record)
+    assert boundary['acquisition']['process_record_sha256']==fingerprint(old['boot']['process_record'])
+    assert e.taps.read(e.operation)==taps and all(device._fd is None for device in e.devices)
+    mutating=(TUNSETIFF,*COMMANDS)
+    assert [command for command in e.state['calls'] if command in mutating]==[
+        command for command in ioctls if command in mutating]
+    assert set(e.handoff.processes)=={(e.operation,old['boot']['source_id']),
+                                     (e.operation,current['boot']['source_id'])}
+
+
+def test_foreign_writer_blocks_restart_handoff_before_metadata_change(stopped):
+    s=stopped;e=s.e;s.driver.prepare(s.id,e.operation,s.witness)
+    assert s.driver.apply(s.id,s.witness)['phase']=='completed'
+    saved=e.handoff.read(e.operation);s.state['foreign']=True
+    with pytest.raises(RuntimeErrorBase):
+        e.handoff.restart_boundary(e.driver.definitions.read(e.operation))
+    assert e.handoff.read(e.operation)==saved and all(device._fd is None for device in e.devices)
 
 
 def test_process_absence_without_committed_shutdown_does_not_qualify_taps(stopped):

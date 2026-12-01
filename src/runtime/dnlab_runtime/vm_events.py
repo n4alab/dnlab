@@ -43,7 +43,7 @@ class VMEventTracker:
         # claim continuous observation of a previous connection's events.
         self.monitor_id = uuid.uuid4().hex
         with journal.transaction():
-            journal.db.execute('CREATE TABLE IF NOT EXISTS vm_event_streams (id TEXT PRIMARY KEY,domain_uuid TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+            journal.db.execute('CREATE TABLE IF NOT EXISTS vm_event_streams (id TEXT PRIMARY KEY,domain_uuid TEXT NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
             journal.db.execute('CREATE TABLE IF NOT EXISTS vm_events (stream_id TEXT NOT NULL,sequence INTEGER NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(stream_id,sequence))')
 
     def read(self, stream_id):
@@ -62,9 +62,9 @@ class VMEventTracker:
         require(isinstance(stream_id, str) and re.fullmatch(r'[0-9a-f]{32}', stream_id), 'original event source token required')
         validate_birth(birth)
         with self.journal.transaction():
-            row = self.journal.db.execute('SELECT id FROM vm_event_streams WHERE domain_uuid=?', (birth['uuid'],)).fetchone()
-            if row:
-                if row['id'] != stream_id:raise Conflict('VM event source cannot be implicitly replaced')
+            rows = self.journal.db.execute('SELECT id FROM vm_event_streams WHERE domain_uuid=? ORDER BY rowid', (birth['uuid'],)).fetchall()
+            row = next((row for row in rows if row['id'] == stream_id), None)
+            if row is not None:
                 saved = self.read(stream_id)
                 if saved['birth'] != birth or saved['phase'] != 'active':raise Conflict('VM event stream requires qualified recovery')
                 if saved['monitor_id'] != self.monitor_id:raise Conflict('VM collector continuity requires qualified recovery')
@@ -72,6 +72,12 @@ class VMEventTracker:
                 validate_observation(observed, birth)
                 if observed != saved['original']:raise Conflict('VM event source generation changed')
                 return saved
+            if rows:
+                previous = [self.read(row['id']) for row in rows]
+                if (not all(value['birth'] == birth and value['monitor_id'] == self.monitor_id
+                            and value['phase'] == 'stopped' for value in previous)
+                        or previous[-1].get('successor_source_id') != stream_id):
+                    raise Conflict('VM event source cannot be implicitly replaced')
             observed = self.observe(birth)
             validate_observation(observed, birth)
             require(observed['process'] is not None, 'running original QEMU process required')

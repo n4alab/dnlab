@@ -18,7 +18,7 @@ class LibvirtCreationEvents:
         self.source,self.journal=source,source.journal
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_libvirt_creation_events '
-                '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+                '(id TEXT PRIMARY KEY,domain_uuid TEXT NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
 
     def _event(self,source,sequence):
         row=self.journal.db.execute('SELECT * FROM vm_libvirt_raw_events WHERE feed_id=? AND sequence=?',

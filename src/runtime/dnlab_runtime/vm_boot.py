@@ -34,6 +34,19 @@ class VMBootDriver:
     def _before_exit_publication(self, value):
         """Drain backend events before shutdown enters its SQL transaction."""
 
+    def _restart_resources(self, value):
+        return None
+
+    def _commit_restart_resources(self, value, resources):
+        require(resources is None, 'unexpected restart resource capability')
+
+    @staticmethod
+    def _new_boot(value):
+        return {'phase': 'prepared', 'source_id': uuid.uuid4().hex,
+            'definition_sha256': fingerprint([value['request_fingerprint'], value['ack']]),
+            'source_ack': None, 'reference': None, 'process_record': None, 'activation_ack': None,
+            'error_type': '', 'recovery_required': False}
+
     def _boot(self, value):
         boot = value['boot']
         fields(boot, ('phase', 'source_id', 'definition_sha256', 'source_ack', 'reference', 'process_record',
@@ -90,11 +103,50 @@ class VMBootDriver:
                 current = self.definitions.read(operation_id)
                 self.definitions._fence(current)
                 if fingerprint(current) != fingerprint(value):raise Conflict('definition changed before boot intent')
-                value['boot'] = {'phase': 'prepared', 'source_id': uuid.uuid4().hex,
-                    'definition_sha256': fingerprint([value['request_fingerprint'], value['ack']]),
-                    'source_ack': None, 'reference': None, 'process_record': None, 'activation_ack': None,
-                    'error_type': '', 'recovery_required': False}
+                value['boot'] = self._new_boot(value)
                 self.definitions._save(operation_id, value)
+            return self.definitions.read(operation_id)
+
+    def prepare_restart(self, operation_id, request_id):
+        """Prepare one next incarnation after a qualified exit, retaining disks."""
+        from .vm_shutdown import stopped_proof, _read as read_shutdown
+        require(isinstance(request_id,str) and re.fullmatch('[0-9a-f]{32}',request_id),
+                'explicit original restart request token required')
+        require(all(callable(getattr(self.source,name,None)) for name in ('restart_boundary','commit_restart')),
+                'original restart-aware event source required')
+        with self.journal.execution_lock:
+            value=self.definitions.read(operation_id);self._boot(value);self._check(value)
+            history=value.get('boot_history',[])
+            require(type(history) is list,'original boot history differs')
+            prior=[item for item in history if item['request_id']==request_id]
+            if prior:
+                require(len(prior)==1 and history[-1]==prior[0]
+                        and prior[0]['next_source_id']==value['boot']['source_id'],
+                        'restart request belongs to an earlier incarnation')
+                return value
+            require(value['phase']=='defined' and value['boot']['phase']=='running'
+                    and value.get('retirement') is None,'completed original boot required before restart')
+            shutdown=stopped_proof(self.definitions,value)
+            row=self.journal.db.execute('SELECT id FROM vm_shutdown_intents WHERE definition_id=? AND boot_source_id=?',
+                (operation_id,value['boot']['source_id'])).fetchone()
+            require(row is not None and read_shutdown(self.journal,row['id'])['proof']==shutdown,
+                    'original durable shutdown required before restart')
+            self._inactive(value)
+            resources=self._restart_resources(value)
+            events=self.source.restart_boundary(deepcopy(value),deepcopy(shutdown))
+            self._check(value);self._inactive(value)
+            fresh=self._new_boot(value)
+            entry=dict(request_id=request_id,boot=deepcopy(value['boot']),shutdown_id=row['id'],
+                shutdown=deepcopy(shutdown),events=deepcopy(events),resources=deepcopy(resources),
+                next_source_id=fresh['source_id'])
+            with self.journal.transaction():
+                require(self.definitions.read(operation_id)==value,'VM changed before restart intent')
+                self.definitions._fence(value);self.definitions._session(value);self._inactive(value)
+                require(stopped_proof(self.definitions,value)==shutdown,'original shutdown changed before restart')
+                self.source.commit_restart(deepcopy(value),deepcopy(shutdown),deepcopy(events),fresh['source_id'])
+                self._commit_restart_resources(value,resources)
+                value['boot_history']=[*history,entry];value['boot']=fresh
+                self.definitions._save(operation_id,value)
             return self.definitions.read(operation_id)
 
     def _advance(self, operation_id, before, after, *, validate=None, **updates):

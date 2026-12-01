@@ -143,10 +143,10 @@ class VMTapHandoff:
     def _descriptors(self, value, definition):
         record = definition.get('boot', {}).get('process_record')
         require(record is not None and record['birth'] == value['birth'], 'original durable QEMU process required')
-        key = value['id']
+        operation=value['id'];key=(operation,definition['boot']['source_id'])
         if key not in self.processes:
             self.processes[key] = self.descriptors_factory(self.process_factory(deepcopy(record)),
-                verify_links=lambda names, scope:self._verify_links(key,names,scope))
+                verify_links=lambda names, scope:self._verify_links(operation,names,scope))
         observer = self.processes[key]
         require(observer.process.record == record, 'original QEMU descriptor observer cannot be replaced')
         names = sorted(source['spec']['tap']['name'] for source in value['tap_set']['items'])
@@ -203,6 +203,25 @@ class VMTapHandoff:
         definition = self._source(value)
         self.definitions._resources(definition)
         return definition
+
+    def restart_boundary(self, definition):
+        """Retain the original TAPs and immutable previous acquisition proof."""
+        from .vm_shutdown import stopped_proof
+        value=self.read(definition['birth']['creator_operation_id'])
+        require(value['phase']=='acquired' and self._full(value)==definition
+                and value['acquisition']['process_record_sha256']==fingerprint(definition['boot']['process_record']),
+                'original stopped QEMU TAP acquisition required')
+        stopped_proof(self.definitions,definition)
+        require(self.taps.observe(value['id'])==value['tap_set'],'original retained TAP set changed before restart')
+        return value
+
+    def commit_restart(self, definition, original):
+        """Reset only acquisition metadata inside the atomic boot transition."""
+        require(self.journal.db.in_transaction and self.read(original['id'])==original
+                and self._source(original)==definition and original['phase']=='acquired',
+                'original atomic TAP restart transition required')
+        value=deepcopy(original);value.update(phase='released',acquisition=None)
+        self._save(value)
 
     def _release_ready(self, value):
         definition = self._full(value)

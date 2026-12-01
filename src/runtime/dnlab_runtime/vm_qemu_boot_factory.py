@@ -41,6 +41,13 @@ class _QualifiedBoot(VMBootDriver):
     def _before_exit_publication(self, value):
         if self.handoff is not None:self.handoff.drain_for_exit(value['birth']['creator_operation_id'])
 
+    def _restart_resources(self, value):
+        return None if self.handoff is None else self.handoff.restart_boundary(value)
+
+    def _commit_restart_resources(self, value, resources):
+        if self.handoff is None:return super()._commit_restart_resources(value,resources)
+        self.handoff.commit_restart(value,resources)
+
 
 class VMQEMUBootFactory:
     def __init__(self, definitions, source, runtime, qemu_sdk, *, qemu, policy, verify_qemu,
@@ -105,3 +112,8 @@ class VMQEMUBootFactory:
         self._policy(value,None)
         if self.handoff is not None:self.handoff.prepare(operation)
         return self.driver
+
+    def restart(self, operation, request_id):
+        driver=self(operation)
+        driver.prepare_restart(operation,request_id)
+        return driver.apply(operation)
