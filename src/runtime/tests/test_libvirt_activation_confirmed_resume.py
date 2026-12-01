@@ -84,3 +84,35 @@ def test_resume_conflicts_preserve_original_journal_and_never_send_commands(bus_
     with pytest.raises(Conflict):retire_unstarted_tail(driver,reference,original)
     assert driver.journal.db.total_changes==before
     assert state['calls']==['manager-reload','dnlab-virtlogd.service']
+
+
+
+def test_resume_after_unused_tail_retirement_uses_archive_without_restarting_prefix(bus_controller,monkeypatch):
+    driver,reference,state,data=interrupted(bus_controller,monkeypatch)
+    original=confirmed_prefix(driver,reference);monitor,previous=restored_monitor(driver,original,state)
+    retire_unstarted_tail(driver,reference,original)
+    before=driver.journal.db.total_changes
+    recovered=confirmed_prefix(driver,reference)
+    assert recovered['tail_retired'] is True and driver.journal.db.total_changes==before
+    confirmed=deepcopy(recovered['monitors']['dnlab-virtlogd.service'])
+    monitor.resume=dict(recovered,monitors={'dnlab-virtlogd.service':confirmed})
+    refs={'dnlab-virtlogd.service':confirmed['reference']}
+    for index,item in enumerate(reference['items'][2:]):
+        unit=item['spec']['unit'];entry=data['subscriptions'][unit];entry['reference']['token']=format(index+60,'032x')
+        refs[unit]=previous.register(entry['request'],entry['reference'])
+    driver.bind_monitors(refs,after_confirmed=True)
+    assert driver.apply_original(reference)['phase']=='ready_empty'
+    assert state['calls']==['manager-reload',*driver.source['profile']['service_order']]
+
+
+def test_archived_tail_cannot_hide_new_unconfirmed_monitor_activity(bus_controller,monkeypatch):
+    driver,reference,state,data=interrupted(bus_controller,monkeypatch)
+    original=confirmed_prefix(driver,reference);restored_monitor(driver,original,state)
+    retire_unstarted_tail(driver,reference,original)
+    item=reference['items'][2];record=deepcopy(original['monitors'][item['spec']['unit']])
+    record['cursor']+=1
+    driver.journal.db.execute('INSERT INTO libvirt_activation_event_monitors VALUES(?,?,?,?)',
+        (reference['id'],item['nonce'],canonical(record),fingerprint(record)))
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict,match='partial replacement'):confirmed_prefix(driver,reference)
+    assert driver.journal.db.total_changes==before and len(state['calls'])==2

@@ -236,6 +236,21 @@ class SystemdActivationStream:
                         for record in self.records.values()),
                 'systemd activation events already present at subscription')
 
+    def resume_confirmed(self,request,invocation):
+        """Seed only a reobserved original birth; never synthesize past events.
+
+        Duplicate properties of that generation are harmless. A new job or
+        any PID/invocation change remains a conflict on the fresh connection.
+        """
+        record=self.records.get(request['spec']['unit'])
+        require(record is not None and record['request']==request and not record['events']
+                and record['pid'] is None and record['invocation_id'] is None,
+                'untouched stream slot required for confirmed original service')
+        require(type(invocation['pid']) is int and invocation['pid']>0
+                and isinstance(invocation['invocation_id'],str) and len(invocation['invocation_id'])==32,
+                'confirmed original service invocation required')
+        record.update(pid=invocation['pid'],invocation_id=invocation['invocation_id'],confirmed=True)
+
     def subscription(self, unit):
         return deepcopy(self.records[unit]['subscription'])
 
@@ -270,6 +285,7 @@ class SystemdActivationStream:
                 if event['kind'] == 'property':
                     self._property(record, event)
                 else:
+                    require(not record.get('confirmed'), 'unexpected job for already confirmed original service')
                     self._append(record, event)
         except Exception:
             self.continuous = False

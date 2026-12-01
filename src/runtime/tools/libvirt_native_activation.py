@@ -190,9 +190,10 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
                     record=resumed['monitors'][item['spec']['unit']]
                     processes.repin_confirmed(record['invocation']['process_reference'],record['request'],
                         record['subscription'],record['proof']['service']['process'])
+                    stream.resume_confirmed(record['request'],record['invocation'])
                     monitor.read_original(record['reference'],record['request'])
                     references[item['spec']['unit']]=record['reference']
-                retire_unstarted_tail(controller,resume_reference,resumed)
+                if not resumed['tail_retired']:retire_unstarted_tail(controller,resume_reference,resumed)
                 # Completed births keep their exact journal records and monitor
                 # references; only the never-started tail gets fresh subscriptions.
                 monitor.resume=dict(resumed,monitors={u:r for u,r in resumed['monitors'].items() if r['proof'] is not None})

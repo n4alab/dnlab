@@ -65,14 +65,45 @@ def confirmed_prefix(controller, reference):
     if value['items'][0]['phase']!='confirmed' or controller.commands.original_completion(value['items'][0],value['id']) is None:
         raise Conflict('confirmed original reload required for activation resume')
     binding=journal.db.execute('SELECT * FROM libvirt_activation_monitor_bindings WHERE activation_id=?',(value['id'],)).fetchone()
-    if binding is None:raise Conflict('original activation monitor binding required for resume')
+    rows=journal.db.execute('SELECT * FROM libvirt_activation_event_monitors WHERE activation_id=?',(value['id'],)).fetchall()
+    tail_retired=binding is None
+    if tail_retired:
+        # A previous resume may have committed the unused-tail retirement but
+        # lost its new subscription before registering the tail. Reuse that
+        # exact archive, never infer an executed start from current unit state.
+        archives=[]
+        if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='libvirt_activation_retired_monitors'").fetchone() is None:
+            raise Conflict('original unused-tail archive missing')
+        for row in journal.db.execute('SELECT * FROM libvirt_activation_retired_monitors'):
+            record=json.loads(row['payload'])
+            if record.get('kind')!='confirmed-prefix-unused-tail-v1':continue
+            prior=record.get('original',{});activation=prior.get('activation',{})
+            if activation.get('id')!=value['id']:continue
+            if fingerprint(record)!=row['sha256']:raise Conflict('original unused-tail archive changed')
+            if (activation['installation']!=value['installation']
+                    or [(i['spec'],i['nonce']) for i in activation['items']]!=[(i['spec'],i['nonce']) for i in value['items']]
+                    or record.get('event_gap_claimed_continuous') is not False):
+                raise Conflict('original unused-tail archive lineage differs')
+            archives.append(prior)
+        if len(archives)!=1:raise Conflict('one original unused-tail archive required')
+        prior=archives[0];confirmed=[i for i in value['items'][1:] if i['phase']=='confirmed']
+        if len(rows)!=len(confirmed):raise Conflict('partial replacement monitor inventory cannot be adopted')
+        for item in value['items'][1:]:
+            if item['phase']=='confirmed':
+                matching=[r for r in rows if r['nonce']==item['nonce']]
+                if len(matching)!=1 or json.loads(matching[0]['payload'])!=prior['monitors'][item['spec']['unit']]:
+                    raise Conflict('archived confirmed monitor changed')
+                continue
+            if item['phase']!='prepared':raise Conflict('retired unused-tail phase differs')
+            record=prior['monitors'][item['spec']['unit']]
+            rows.append(dict(nonce=item['nonce'],payload=canonical(record),fingerprint=fingerprint(record)))
+        saved=prior['binding'];binding=dict(payload=canonical(saved),fingerprint=fingerprint(saved))
     saved=json.loads(binding['payload'])
     if (fingerprint(saved)!=binding['fingerprint'] or saved['activation_id']!=value['id']
             or saved['installation_sha256']!=value['installation_sha256'] or saved['window_sha256']!=controller.window.sha256
             or set(saved['references'])!={i['spec']['unit'] for i in value['items'][1:]}):
         raise Conflict('original resume monitor binding differs')
     records={};acks={};tail=False
-    rows=journal.db.execute('SELECT * FROM libvirt_activation_event_monitors WHERE activation_id=?',(value['id'],)).fetchall()
     if len(rows)!=3:raise Conflict('complete original resume monitor inventory required')
     for item in value['items'][1:]:
         unit=item['spec']['unit'];request=controller.monitor_request(value,item)
@@ -107,7 +138,7 @@ def confirmed_prefix(controller, reference):
         records[unit]=record;acks[unit]=ack
     if not tail or all(i['phase']!='confirmed' for i in value['items'][1:]):
         raise Conflict('partial confirmed service prefix and unused tail required')
-    return dict(activation=value,binding=saved,monitors=records,acknowledgements=acks)
+    return dict(activation=value,binding=saved,monitors=records,acknowledgements=acks,tail_retired=tail_retired)
 
 
 def retire_unstarted_tail(controller, reference, original):

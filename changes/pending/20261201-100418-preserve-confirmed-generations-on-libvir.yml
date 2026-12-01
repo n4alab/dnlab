@@ -1,0 +1,15 @@
+id: 20261201-100418-preserve-confirmed-generations-on-libvir
+type: bugfix
+title: Preserve confirmed generations on libvirt activation resubscription
+description: Keep the original confirmed process in the fresh systemd stream so duplicate
+  PID and invocation properties do not request another pin. Reject changed generations
+  and foreign jobs, and recover the exact archived unused tail after interruption
+  before new monitor registration.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

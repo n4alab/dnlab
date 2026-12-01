@@ -230,3 +230,27 @@ def test_wire_events_feed_activation_monitor_without_late_generation_adoption(ac
     with pytest.raises(Conflict, match='generation changed'):
         ledger.original_receipt(item, 'activation')
     assert stream.continuous is False
+
+
+@pytest.mark.parametrize('change',[None,'pid','invocation','job'])
+def test_confirmed_generation_properties_do_not_acquire_another_process(acknowledgements,change):
+    ledger,item,_,state,_,_=acknowledgements
+    request,_=ledger._request(item,'activation');unit=request['spec']['unit'];row=state['witness']['service'];queue=[]
+    class Signals:
+        owner=':1.42'
+        def subscribe(self):pass
+        def drain(self):
+            value=queue[:];queue.clear();return value
+    def no_pin(*args):pytest.fail('already confirmed process pinned a second time')
+    stream=SystemdActivationStream(Signals(),[request],pin_process=no_pin)
+    invocation=dict(pid=row['process']['pid'],invocation_id=row['unit']['invocation_id'])
+    stream.resume_confirmed(request,invocation)
+    queue.extend([dict(kind='property',unit=unit,**{k:v}) for k,v in invocation.items()])
+    assert stream.verify(stream.subscription(unit),request)
+    assert stream.read(stream.subscription(unit),after=0,limit=8)['events']==[]
+    if change:
+        event=(dict(kind='job-new',unit=unit,job_path=JOB) if change=='job' else
+               dict(kind='property',unit=unit,**({'pid':invocation['pid']+1} if change=='pid' else {'invocation_id':'f'*32})))
+        queue.append(event)
+        with pytest.raises(Conflict):stream.verify(stream.subscription(unit),request)
+        assert stream.continuous is False
