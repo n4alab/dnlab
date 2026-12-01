@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
+import json
 
 from dnlab_runtime.libvirt_activation_bus import BusStartPlan
 from dnlab_runtime.libvirt_activation_controller import ActivationController
@@ -21,11 +22,41 @@ class OriginalMonitor:
 
     def __init__(self):
         self.monitor = None
+        self.resume = None
+        self.resume_observe = None
+        self.resume_verify = None
+        self.resume_journal = None
+
+    def _saved_resume(self,reference,request):
+        if self.resume is None:return None
+        record=self.resume['monitors'].get(request['spec']['unit'])
+        if record is None:return None
+        if record['reference']!=reference:return None
+        row=self.resume_journal.db.execute('SELECT payload,fingerprint FROM libvirt_activation_event_monitors WHERE activation_id=? AND nonce=?',
+            (request['activation_id'],request['nonce'])).fetchone()
+        if (row is None or json.loads(row['payload'])!=record or fingerprint(record)!=row['fingerprint']
+                or record['request']!=request):raise Conflict('original resume monitor changed')
+        return record
 
     def verify(self, reference, request):
+        record=self._saved_resume(reference,request)
+        if record is not None:
+            if record['proof'] is not None:
+                if not callable(self.resume_verify) or self.resume_verify(record) is not True:
+                    raise Conflict('confirmed original service process pin changed')
+            elif (self.resume_journal.db.execute('SELECT 1 FROM libvirt_activation_commands WHERE activation_id=? AND nonce=?',
+                    (request['activation_id'],request['nonce'])).fetchone() is not None):
+                raise Conflict('unused resume monitor acquired a command')
+            return True
         return self.monitor is not None and self.monitor.verify(reference, request)
 
     def read_original(self, reference, request):
+        record=self._saved_resume(reference,request)
+        if record is not None:
+            if record['proof'] is None:raise Conflict('unused monitor has no original service proof')
+            service=self.resume_observe(deepcopy(request),deepcopy(record['invocation']))
+            if service!=record['proof']['service']:raise Conflict('confirmed service changed during resume')
+            return deepcopy(record['proof'])
         if self.monitor is None:
             raise Conflict('original native activation monitor unavailable')
         return self.monitor.read_original(reference, request)
@@ -43,7 +74,7 @@ def close_worker_pipes(runner):
 def open_native_activation(journal, installation, *, root, operation, window, binary,
                            reload_profile, start_profile, sources_sha256, bus_inventory,
                            read_context, source_reader, resources, inventory, virsh, files, unit_query,
-                           prestart_reference=None, predecessor_id=None, state_admission=None):
+                           prestart_reference=None, predecessor_id=None, state_admission=None, resume_reference=None):
     """Prepare and bind an activation, leaving all command releases to the caller."""
     installation = deepcopy(installation)
     bus_inventory = deepcopy(bus_inventory)
@@ -108,8 +139,16 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
             return start_runner.jobs.correlate(command, subscription, event)
 
         with journal.execution_lock:
-            reference = (controller.prepare() if predecessor_id is None
-                         else controller.prepare_successor(predecessor_id,state_admission=state_admission))
+            if resume_reference is not None and prestart_reference is not None:
+                raise Conflict('one explicit activation recovery mode required')
+            if resume_reference is not None:
+                from dnlab_runtime.libvirt_activation_prestart import confirmed_prefix,retire_unstarted_tail
+                reference=controller._reference(resume_reference)
+                resumed=confirmed_prefix(controller,resume_reference)
+            else:
+                resumed=None
+                reference = (controller.prepare() if predecessor_id is None
+                             else controller.prepare_successor(predecessor_id,state_admission=state_admission))
             if prestart_reference is not None:
                 from dnlab_runtime.libvirt_activation_prestart import retire_unused_monitors
                 retire_unused_monitors(controller, prestart_reference)
@@ -123,7 +162,7 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
                 already_registered = event_table and journal.db.execute(
                     'SELECT 1 FROM libvirt_activation_event_monitors WHERE activation_id=?',
                     (operation,)).fetchone()
-            if (already_bound or already_registered or
+            if resumed is None and (already_bound or already_registered or
                     prestart_reference is None and any(item['phase'] != 'prepared' for item in reference['items'])):
                 raise Conflict('original native activation supervisor cannot be replaced')
             requests = [controller.monitor_request(reference, item) for item in reference['items']
@@ -140,9 +179,28 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
                 command_builder=planner)
             monitor.monitor = event_monitor
             lifetime.callback(setattr, monitor, 'monitor', None)
-            references = {request['spec']['unit']: event_monitor.register(
-                request, stream.subscription(request['spec']['unit'])) for request in requests}
-            controller.bind_monitors(references, after_reload=prestart_reference is not None)
+            references={}
+            if resumed is not None:
+                observer=NativeServiceObserver(installation,unit_reader=unit_reader,processes=processes,socket_reader=socket_reader)
+                monitor.resume=resumed;monitor.resume_journal=journal;monitor.resume_observe=observer
+                monitor.resume_verify=lambda record:processes.verify(record['invocation']['process_reference'],
+                    record['request'],record['subscription'])
+                for item in reference['items'][1:]:
+                    if item['phase']!='confirmed':continue
+                    record=resumed['monitors'][item['spec']['unit']]
+                    processes.repin_confirmed(record['invocation']['process_reference'],record['request'],
+                        record['subscription'],record['proof']['service']['process'])
+                    monitor.read_original(record['reference'],record['request'])
+                    references[item['spec']['unit']]=record['reference']
+                retire_unstarted_tail(controller,resume_reference,resumed)
+                # Completed births keep their exact journal records and monitor
+                # references; only the never-started tail gets fresh subscriptions.
+                monitor.resume=dict(resumed,monitors={u:r for u,r in resumed['monitors'].items() if r['proof'] is not None})
+            references.update({request['spec']['unit']: event_monitor.register(
+                request, stream.subscription(request['spec']['unit'])) for request in requests
+                if resumed is None or resumed['monitors'][request['spec']['unit']]['proof'] is None})
+            controller.bind_monitors(references, after_reload=prestart_reference is not None,
+                after_confirmed=resumed is not None)
             if prestart_reference is not None:
                 reference=deepcopy(prestart_reference)
                 controller.recover_original(reference)

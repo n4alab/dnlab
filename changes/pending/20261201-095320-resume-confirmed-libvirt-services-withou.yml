@@ -1,0 +1,15 @@
+id: 20261201-095320-resume-confirmed-libvirt-services-withou
+type: bugfix
+title: Resume confirmed libvirt services without repeating completed starts
+description: Reobserve the exact confirmed service generation with a fresh pidfd after
+  observer loss, preserve original event and command evidence, and replace only unused
+  tail monitors before continuing activation. Refuse uncertain starts, changed process
+  identities and foreign service activity.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

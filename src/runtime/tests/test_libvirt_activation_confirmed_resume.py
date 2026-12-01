@@ -1,0 +1,86 @@
+"""Resume a confirmed prefix and never-started tail with synthetic bus only."""
+from copy import deepcopy
+import json
+
+import pytest
+
+from dnlab_runtime.libvirt_activation_prestart import confirmed_prefix,retire_unstarted_tail
+from dnlab_runtime.manifest import Conflict,canonical,fingerprint
+from tools.libvirt_native_activation import OriginalMonitor
+from test_libvirt_activation_bus_controller import bus_controller,controller,service,install,request_profile
+
+
+def interrupted(bus_controller,monkeypatch):
+    driver,reference,state,data,_=bus_controller
+    execute=driver.commands.execute
+    def fail(item,operation):
+        if item['spec']['role']=='virtlockd':raise OSError('owner lost before command creation')
+        return execute(item,operation)
+    # Reload has no role.
+    def dispatch(item,operation):
+        if item['spec'].get('role')=='virtlockd':return fail(item,operation)
+        return execute(item,operation)
+    monkeypatch.setattr(driver.commands,'execute',dispatch)
+    with pytest.raises(OSError,match='before command'):driver.apply_original(reference)
+    monkeypatch.setattr(driver.commands,'execute',execute)
+    assert state['calls']==['manager-reload','dnlab-virtlogd.service']
+    return driver,reference,state,data
+
+
+def restored_monitor(driver,original,state):
+    previous=driver.monitor
+    monitor=OriginalMonitor();monitor.monitor=previous
+    monitor.resume=original;monitor.resume_journal=driver.journal
+    monitor.resume_observe=lambda request,invocation:deepcopy(state['events'][request['spec']['unit']])
+    monitor.resume_verify=lambda record:state['events'][record['request']['spec']['unit']]['process']==record['proof']['service']['process']
+    driver.monitor=monitor;driver.acknowledgements.monitor=monitor
+    return monitor,previous
+
+
+def test_resume_preserves_confirmed_birth_and_starts_only_unused_tail(bus_controller,monkeypatch):
+    driver,reference,state,data=interrupted(bus_controller,monkeypatch)
+    original=confirmed_prefix(driver,reference)
+    confirmed=deepcopy(original['monitors']['dnlab-virtlogd.service'])
+    monitor,previous=restored_monitor(driver,original,state)
+    read=previous.read_original;verify=previous.verify
+    def no_old_read(ref,request):
+        assert request['spec']['unit']!='dnlab-virtlogd.service','lost stream reused for confirmed birth'
+        return read(ref,request)
+    def no_old_verify(ref,request):
+        assert request['spec']['unit']!='dnlab-virtlogd.service','lost stream reused for confirmed birth'
+        return verify(ref,request)
+    monkeypatch.setattr(previous,'read_original',no_old_read);monkeypatch.setattr(previous,'verify',no_old_verify)
+    retire_unstarted_tail(driver,reference,original)
+    monitor.resume=dict(original,monitors={'dnlab-virtlogd.service':confirmed})
+    bindings={'dnlab-virtlogd.service':confirmed['reference']}
+    for index,item in enumerate(reference['items'][2:]):
+        unit=item['spec']['unit'];entry=data['subscriptions'][unit]
+        entry['reference']['token']=format(index+40,'032x')
+        bindings[unit]=previous.register(entry['request'],entry['reference'])
+    driver.bind_monitors(bindings,after_confirmed=True)
+    assert driver.apply_original(reference)['phase']=='ready_empty'
+    assert state['calls']==['manager-reload',*driver.source['profile']['service_order']]
+    row=driver.journal.db.execute('SELECT payload FROM libvirt_activation_event_monitors WHERE activation_id=? AND nonce=?',
+        (reference['id'],reference['items'][1]['nonce'])).fetchone()
+    assert json.loads(row[0])==confirmed
+    assert driver.journal.db.execute('SELECT COUNT(*) FROM libvirt_activation_retired_monitors').fetchone()[0]==1
+
+
+@pytest.mark.parametrize('change',['service-replaced','tail-activity','confirmed-command-missing','checkpoint-conflict'])
+def test_resume_conflicts_preserve_original_journal_and_never_send_commands(bus_controller,monkeypatch,change):
+    driver,reference,state,data=interrupted(bus_controller,monkeypatch)
+    original=confirmed_prefix(driver,reference)
+    monitor,_=restored_monitor(driver,original,state)
+    if change=='service-replaced':state['events']['dnlab-virtlogd.service']['process']['start_ticks']+=1
+    else:
+        item=reference['items'][2 if change!='confirmed-command-missing' else 1]
+        if change=='confirmed-command-missing':
+            driver.journal.db.execute('DELETE FROM libvirt_activation_commands WHERE activation_id=? AND nonce=?',(reference['id'],item['nonce']))
+        else:
+            record=deepcopy(original['monitors'][item['spec']['unit']]);record['cursor']+=1
+            driver.journal.db.execute('UPDATE libvirt_activation_event_monitors SET payload=?,fingerprint=? WHERE activation_id=? AND nonce=?',
+                (canonical(record),fingerprint(record),reference['id'],item['nonce']))
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict):retire_unstarted_tail(driver,reference,original)
+    assert driver.journal.db.total_changes==before
+    assert state['calls']==['manager-reload','dnlab-virtlogd.service']

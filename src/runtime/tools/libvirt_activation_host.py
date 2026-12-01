@@ -74,7 +74,7 @@ def verify_recipe(recipe):
     return inputs, sha(source_inventory)
 
 
-def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None):
+def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None, resume_reference=None):
     from dnlab_runtime.libvirt_account_identity import host_query
     from dnlab_runtime.libvirt_account_runner import open_resource, source_proof
     from dnlab_runtime.libvirt_account_worker import binary_proof
@@ -197,6 +197,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
             start_profile=dict(python=binaries['python'], worker=binaries['start']),
             sources_sha256=sources_sha256, bus_inventory=bus, read_context=context, virsh=binaries['virsh'],
             **(dict(prestart_reference=prestart_reference) if prestart_reference is not None else {}),
+            **(dict(resume_reference=resume_reference) if resume_reference is not None else {}),
             **successor,
         ) as (controller, reference):
             persist('prepared.json', reference)
@@ -210,7 +211,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
         return result
 
 
-def run(recipe,*,prestart_reference=None):
+def run(recipe,*,prestart_reference=None,resume_reference=None):
     from tools.libvirt_bus_inventory_host import private_report
 
     inputs, sources = verify_recipe(recipe)
@@ -223,7 +224,7 @@ def run(recipe,*,prestart_reference=None):
         if verify_recipe(recipe) != (inputs, sources):
             raise ValueError('original activation recipe changed')
 
-    suffix='-recover-prestart' if prestart_reference is not None else ''
+    suffix='-resume-confirmed' if resume_reference is not None else '-recover-prestart' if prestart_reference is not None else ''
     with private_report(OUTPUT_PARENT, 'libvirt-activation-' + nonce[:12]+suffix) as (write, output):
         def persist(name, value):
             write(name, json.dumps(value, sort_keys=True).encode() + b'\n')
@@ -232,7 +233,8 @@ def run(recipe,*,prestart_reference=None):
                                         activation_source_sha256=sha((recipe / 'activation-source.json').read_bytes())))
         try:
             options=dict(prestart_reference=prestart_reference) if prestart_reference is not None else {}
-            activated = activate(inputs, sources, verify=verify, persist=persist,**options)
+            activated = activate(inputs, sources, verify=verify, persist=persist,
+                **(dict(resume_reference=resume_reference) if resume_reference is not None else {}),**options)
             result = dict(status='ready_empty', activation=activated)
         except Exception as error:
             result = dict(status='failed', error_type=type(error).__name__, error=str(error))

@@ -126,3 +126,26 @@ def test_process_observation_reads_original_executable_credentials_and_arguments
         with pytest.raises(Conflict, match='executable digest differs'):
             with pins.observe(reference, request):
                 pytest.fail('replacement binary observed as original')
+
+
+@pytest.mark.parametrize('change',[None,'starttime','invocation','process-details'])
+def test_repin_confirmed_uses_fresh_descriptor_and_exact_original_identity(process,change):
+    keeper,request,_,pid,target,state=process
+    binary=target/'daemon';binary.write_bytes(b'original binary');(target/'exe').symlink_to('daemon')
+    request['spec']['binary']=dict(sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    subscription=dict(request_sha256=fingerprint(request),context_sha256=fingerprint(request['context']))
+    with (target/'status').open('a') as f:f.write('Groups:\t1002 108\n')
+    (target/'cmdline').write_bytes(b'/usr/sbin/virtlogd\0')
+    with keeper() as pins:
+        original=pins.pin(request,subscription,pid,INVOCATION)
+        with pins.observe(original,request) as observed:expected=deepcopy(observed)
+    if change=='starttime':(target/'stat').write_bytes((target/'stat').read_bytes().replace(b'1234',b'1235'))
+    elif change=='invocation':(target/'environ').write_bytes(b'INVOCATION_ID=foreign\0')
+    elif change=='process-details':(target/'cmdline').write_bytes(b'/usr/sbin/virtlogd\0--foreign\0')
+    with keeper() as pins:
+        if change is not None:
+            with pytest.raises(Conflict):pins.repin_confirmed(original,request,subscription,expected)
+        else:
+            assert pins.repin_confirmed(original,request,subscription,expected)==original
+            with pins.observe(original,request) as result:assert result==expected
+            assert len(state['opened'])==2

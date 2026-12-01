@@ -145,6 +145,24 @@ class ServiceProcessPins:
         self.units.add(spec['unit'])
         return reference
 
+    def repin_confirmed(self, reference, request, subscription, expected_process):
+        """Refresh a pidfd only for an authenticated, already confirmed birth.
+
+        The caller validates the original command/event/acknowledgement records.
+        No event continuity across the lost observer is claimed. PID, invocation,
+        starttime, boot, namespaces and complete process details must still match.
+        """
+        fresh=self.pin(request,subscription,reference['pid'],reference['invocation_id'])
+        require({k:v for k,v in fresh.items() if k!='token'}
+                =={k:v for k,v in reference.items() if k!='token'},
+                'confirmed original service generation changed before repin')
+        with self.observe(fresh,request) as observed:
+            require(observed==expected_process,'confirmed original service process changed before repin')
+        live=self.live.pop(fresh['token'])
+        require(reference['token'] not in self.live,'confirmed service pin already restored')
+        self.live[reference['token']]=(deepcopy(reference),live[1],live[2])
+        return deepcopy(reference)
+
     def verify(self, reference, request, subscription):
         if reference['subscription_sha256'] != fingerprint(subscription):
             return False

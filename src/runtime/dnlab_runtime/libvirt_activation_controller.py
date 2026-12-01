@@ -75,10 +75,18 @@ class ActivationController:
                 self.acknowledgements._reference(saved['references'][item['spec']['unit']],self.monitor_request(value,item))
         return deepcopy(saved['references'])
 
-    def bind_monitors(self,references,*,after_reload=False):
+    def bind_monitors(self,references,*,after_reload=False,after_confirmed=False):
         with self.journal.execution_lock:
             value=self.driver.read(self.operation);self._bound(value)
-            if after_reload:
+            if after_confirmed:
+                tail=False
+                if value['items'][0]['phase']!='confirmed':raise Conflict('confirmed reload required for resume binding')
+                for item in value['items'][1:]:
+                    if item['phase']=='confirmed' and not tail:continue
+                    tail=True
+                    if item['phase']!='prepared' or self.commands.inspect_intent(item,self.operation) is not None:
+                        raise Conflict('confirmed prefix and unused prepared tail required')
+            elif after_reload:
                 if (any(item['phase']!='prepared' for item in value['items'][1:])
                         or self.commands.original_completion(value['items'][0],self.operation) is None):
                     raise Conflict('original reload and unrequested starts required for monitor recovery')
@@ -91,14 +99,14 @@ class ActivationController:
             for item in value['items']:
                 self._window(item)
                 if item['spec']['kind']=='start':self.acknowledgements._reference(references[item['spec']['unit']],self.monitor_request(value,item))
-            self.observe(value)
+            if not after_confirmed:self.observe(value)
             with self.journal.transaction():
                 self._bound(value)
                 for item in value['items']:
                     self._window(item)
                     if item['spec']['kind']=='start':
                         self.acknowledgements._reference(references[item['spec']['unit']],self.monitor_request(value,item))
-                self.observe(value)
+                if not after_confirmed:self.observe(value)
                 prior=self.journal.db.execute('SELECT payload,fingerprint FROM libvirt_activation_monitor_bindings WHERE activation_id=?',
                     (self.operation,)).fetchone()
                 if prior:
@@ -106,6 +114,7 @@ class ActivationController:
                         raise Conflict('original activation monitors cannot be replaced')
                 else:self.journal.db.execute('INSERT INTO libvirt_activation_monitor_bindings VALUES(?,?,?)',
                     (self.operation,canonical(saved),fingerprint(saved)))
+                if after_confirmed:self.observe(value)
             return self._monitors(value)
 
     def _window(self,item):
