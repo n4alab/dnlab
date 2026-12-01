@@ -52,6 +52,29 @@ def test_current_capabilities_admit_one_directory_and_the_original_tap_namespace
     assert taps['context_sha256'] == fingerprint(e.taps['context'])
 
 
+def test_nested_tap_checks_defer_only_global_census(host):
+    e=host;calls=[]
+    original=e.driver.verify_scope
+    def scope():calls.append(True);return original()
+    e.driver.verify_scope=scope
+    e.driver._providers=(*e.driver._providers[:-1],scope)
+    assert e.driver.local_taps(e.taps)['guest_writers_absent']
+    assert calls==[]
+    e.driver.taps(e.taps)
+    assert len(calls)==2
+
+
+@pytest.mark.parametrize('fault',['context','parent','assets','service','writer'])
+def test_nested_tap_checks_still_reject_live_resource_conflicts(host,fault):
+    e=host
+    if fault=='context':e.state['context']['namespaces']['net']['inode']+=1
+    elif fault=='parent':e.state['parent']['inode']+=1
+    elif fault=='assets':e.state['assets']=False
+    elif fault=='service':e.state['services'][UNITS[0]]['pidfd_alive']=False
+    else:e.state['writers']=[{'foreign':True}]
+    with pytest.raises(RuntimeErrorBase):e.driver.local_taps(e.taps)
+
+
 @pytest.mark.parametrize('fault', ['context','parent','scope','assets','daemon-pid',
                                   'daemon-namespace','daemon-credentials','daemon-exit','writer'])
 def test_changed_prerequisites_refuse_directory_creation(host, fault):

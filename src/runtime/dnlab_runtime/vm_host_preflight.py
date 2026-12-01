@@ -44,18 +44,22 @@ class VMHostPreflight:
         return fingerprint(dict(context=self.context, parent=self.parent, root=self.root,
             template=self.template, bundle_root=self.bundle_root, scope_sha256=self.scope_sha256))
 
-    def _scope(self):
+    def _local_scope(self):
         current = (self.read_context, self.observe_parent, self.assets, self.services, self.writers, self.verify_scope)
         require(self.definitions is self._definitions
                 and all(first is second for first, second in zip(current, self._providers))
                 and self._configuration() == self._configuration_sha256,
                 'original VM host prerequisite capabilities changed')
-        require(self.verify_scope() == self.scope_sha256 and self.read_context() == self.context,
-                'original VM gate scope or host context changed')
+        require(self.read_context() == self.context, 'original VM host context changed')
         require(self.observe_parent() == self.parent, 'original VM administrative parent changed')
 
-    def _source(self, value):
-        self._scope()
+    def _scope(self):
+        self._local_scope()
+        require(self.verify_scope() == self.scope_sha256, 'original VM gate scope changed')
+        self._local_scope()
+
+    def _source(self, value, *, local=False):
+        (self._local_scope if local else self._scope)()
         definition = self.definitions.read(value['id'])
         require(definition['birth'] == value['birth']
                 and definition['request_fingerprint'] == value['definition_sha256']
@@ -107,7 +111,18 @@ class VMHostPreflight:
         return result
 
     def taps(self, value):
-        definition = self._source(value)
+        return self._taps(value, local=False)
+
+    def local_taps(self, value):
+        """Fresh resource checks inside an already admitted TAP allocation.
+
+        No cached proof: only the unrelated global actor census is deferred
+        to the enclosing allocation's complete admission/completion checks.
+        """
+        return self._taps(value, local=True)
+
+    def _taps(self, value, *, local):
+        definition = self._source(value, local=local)
         require(value['context'] == dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net']),
                 'original VM TAP network namespace differs')
         writers = self.writers(deepcopy(value))
@@ -115,7 +130,7 @@ class VMHostPreflight:
         if writers:
             require(writers == [definition.get('boot', {}).get('process_record')],
                     'VM TAP writer is not the original QEMU generation')
-        self._scope()
+        (self._local_scope if local else self._scope)()
         require(self.definitions.read(value['id']) == definition, 'VM changed before TAP admission')
         return dict(definition_sha256=definition['request_fingerprint'], session_sha256=definition['session_sha256'],
             context_sha256=fingerprint(value['context']), session_namespace_verified=True,

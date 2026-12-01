@@ -1,0 +1,14 @@
+id: 20261201-152616-avoid-global-census-repetition-inside-vm
+type: bugfix
+title: Avoid global census repetition inside VM TAP retention
+description: Keep complete host admission at TAP allocation and completion boundaries,
+  while nested birth receipts and ownership steps refresh the original local capabilities,
+  resources, fences and writers without repeating the unrelated global actor census.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

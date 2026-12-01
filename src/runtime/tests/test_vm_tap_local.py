@@ -71,6 +71,50 @@ def test_real_provider_records_original_birth_then_retains_complete_set(local):
     assert state['actor_checks']>0
 
 
+def test_nested_retention_keeps_local_checks_without_repeating_global_admission(local):
+    driver,_,value,state,_,_,_=local
+    original=driver.preflight;calls=dict(global_=0,local=0)
+    def full(request):
+        calls['global_']+=1
+        return original(request)
+    def inside(request):
+        calls['local']+=1
+        return original(request)
+    driver.preflight=full;driver.local_preflight=inside
+    assert driver.apply(value['id'])['phase']=='retained'
+    assert calls['local']>calls['global_']>0
+    assert state['calls'].count(TUNSETIFF)==len(value['items'])
+
+
+def test_local_conflict_during_retention_refuses_next_ioctl(local):
+    driver,_,value,state,_,_,_=local
+    original=driver.preflight;seen=[]
+    def inside(request):
+        if TUNSETOWNER in state['calls']:
+            seen.append(True);state['writer']=True
+        return original(request)
+    driver.local_preflight=inside
+    with pytest.raises(RuntimeErrorBase,match='preflight changed'):
+        driver.apply(value['id'])
+    assert seen and state['calls'].count(TUNSETOWNER)==1
+    assert COMMANDS[1] not in state['calls']
+
+
+def test_global_conflict_at_completion_prevents_retained_publication(local):
+    driver,provider,value,state,_,_,_=local
+    original=driver.preflight
+    driver.local_preflight=original
+    def full(request):
+        if any(entry['retainer'] is not None and
+               entry['retainer'].read(nonce)['phase']=='retained'
+               for nonce,entry in provider.live.items()):
+            raise Conflict('foreign global actor')
+        return original(request)
+    driver.preflight=full
+    with pytest.raises(Conflict,match='foreign global actor'):driver.apply(value['id'])
+    assert driver.read(value['id'])['items'][0]['phase']=='create_requested'
+
+
 def test_lost_owner_reply_recovers_same_fd_without_another_create(local):
     driver,_,value,state,devices,_,_=local
     state['lost_change']=TUNSETOWNER

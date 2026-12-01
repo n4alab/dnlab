@@ -21,11 +21,14 @@ from .vm_template import digest, fields, require
 
 
 class VMTaps:
-    def __init__(self, definitions, *, endpoints, read_context, preflight, writers=None):
+    def __init__(self, definitions, *, endpoints, read_context, preflight, writers=None,
+                 local_preflight=None):
         require(all(callable(getattr(endpoints,name,None)) for name in ('observe','create','recover'))
             and callable(read_context) and callable(preflight), 'qualified original VM TAP providers required')
         self.definitions, self.journal = definitions, definitions.journal
         self.endpoints,self.read_context,self.preflight = endpoints,read_context,preflight
+        require(local_preflight is None or callable(local_preflight), 'qualified local TAP preflight required')
+        self.local_preflight = local_preflight
         require(writers is None or callable(writers), 'qualified VM TAP writer census required')
         self.writers = writers
         with self.journal.transaction():
@@ -138,7 +141,7 @@ class VMTaps:
             stopped_proof(self.definitions,definition)
         return writers
 
-    def _check(self, value, *, mutate, held=True):
+    def _check(self, value, *, mutate, held=True, admission=True):
         if held:self._bound(value)
         definition=self.definitions.read(value['id'])
         require(definition['request_fingerprint']==value['definition_sha256'], 'original VM TAP definition changed')
@@ -182,7 +185,8 @@ class VMTaps:
         # caller can publish a checkpoint or mutate a TAP. Repeating it before
         # the same readonly inventory adds a full census to every nested
         # retention check without protecting an intervening mutation.
-        require(self.preflight(deepcopy(value))==expected, 'VM TAP host preflight changed during observation')
+        preflight = self.preflight if admission or self.local_preflight is None else self.local_preflight
+        require(preflight(deepcopy(value))==expected, 'VM TAP host preflight changed during observation')
         require(self._writers(value,definition)==writers, 'original VM TAP writer changed during observation')
         if held:self._bound(value)
         self.definitions._fence(definition)

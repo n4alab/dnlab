@@ -127,16 +127,16 @@ class LocalTapEndpoints:
                 raise Conflict('original TAP creator lease unavailable; no adoption')
         return original
 
-    def _host(self, item, operation):
+    def _host(self, item, operation, *, admission=True):
         self._source(item,operation)
-        self.sets._check(self._set(operation),mutate=True)
+        self.sets._check(self._set(operation),mutate=True,admission=admission)
         self._source(item,operation)
 
     def _record(self, nonce, record):
         value=self._read(nonce)
         if value is None:raise Conflict('original TAP creator intent missing before open')
         item=dict(spec=deepcopy(value['spec']),phase='create_requested',proof=None);operation=value['operation_id']
-        self._host(item,operation)
+        self._host(item,operation,admission=False)
         fields(record,('phase','request','request_sha256','context','proof'),'TAP birth callback')
         require(record['request']==value['spec']['tap'] and record['context']==value['spec']['context']
             and record['request_sha256']==fingerprint(value['spec']['tap']), 'original TAP callback request differs')
@@ -148,16 +148,16 @@ class LocalTapEndpoints:
             require(record['proof']==dict(device=self.live[nonce]['device']._identity),
                 'original TAP open/request device differs')
         with self.journal.transaction():
-            self._host(item,operation)
+            self._host(item,operation,admission=False)
             if self._read(nonce)!=value:raise Conflict('original TAP creation step changed')
             value['records'].append(deepcopy(record));value['phase']=expected;self._save(value)
-        self._read(nonce);self._host(item,operation)
+        self._read(nonce);self._host(item,operation,admission=False)
 
     def _retainer(self, item, operation):
         nonce=item['spec']['tap']['nonce'];entry=self.live[nonce]
         if entry['retainer'] is None:
             def check(value):
-                self._host(item,operation);original=self._read(nonce)
+                self._host(item,operation,admission=False);original=self._read(nonce)
                 if value['birth']!=original['records'][-1]['proof']:raise Conflict('original TAP birth changed')
                 return dict(request_sha256=value['request_sha256'],lease_token=value['lease_token'],
                     original_birth_sha256=fingerprint(value['birth']),resources_verified=True,guest_writers_absent=True)
