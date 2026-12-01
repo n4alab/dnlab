@@ -21,7 +21,7 @@ def observe_service_files(files,installation):
     adapter qualifies the complete lineage and backup. Never infer a revision
     from a file name or substitute the base installation ID for its creator.
     """
-    result={};revision=installation.get('configuration_revision')
+    result={};requests=[];revision=installation.get('configuration_revision')
     for item in installation['items']:
         spec=item['spec']
         if spec['kind']!='file':continue
@@ -32,10 +32,15 @@ def observe_service_files(files,installation):
         if (item['phase']!='created' or spec!=expected or item['proof']['intent_id']!=creator
                 or item['proof']['spec_sha256']!=fingerprint(spec)):
             raise Conflict('original service file creator or specification differs')
-        proof=files.observe(deepcopy(item),creator)
+        requests.append((deepcopy(item),creator))
+    if {item['spec']['path'] for item,_ in requests}!=set(installation['profile']['files']):
+        raise Conflict('installed service file inventory incomplete')
+    batch=getattr(files,'observe_many',None)
+    proofs=batch(requests) if callable(batch) else [files.observe(item,creator) for item,creator in requests]
+    if not isinstance(proofs,list) or len(proofs)!=len(requests):raise Conflict('complete service file observation required')
+    for (item,_),proof in zip(requests,proofs):
         if proof!=item['proof']:raise Conflict('original service file birth differs')
-        result[spec['path']]=proof
-    if set(result)!=set(installation['profile']['files']):raise Conflict('installed service file inventory incomplete')
+        result[item['spec']['path']]=proof
     return result
 
 

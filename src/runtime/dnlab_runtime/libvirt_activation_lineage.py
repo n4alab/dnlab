@@ -58,7 +58,16 @@ class ActivationFiles:
                       if completed_exchange is None else None)
 
     def observe(self,item,creator):
+        return self.observe_many([(item,creator)])[0]
+
+    def observe_many(self,requests):
+        """One readonly file pass bracketed by fresh complete lineage reads."""
         source=self.lineage.read()
+        proofs=[self._observe(item,creator,source) for item,creator in requests]
+        if self.lineage.read()!=source:raise Conflict('activation file lineage changed during observation')
+        return proofs
+
+    def _observe(self,item,creator,source):
         if item not in source['items'] or item['spec']['kind']!='file':
             raise Conflict('original activation file descriptor required')
         if item['spec']['path']==UNIT:
@@ -74,5 +83,4 @@ class ActivationFiles:
             if creator!=source['id']:raise Conflict('original persistent activation file creator required')
             proof=self.lineage.view.files.observe(deepcopy(item),creator)
         if proof!=item['proof']:raise Conflict('original activation file birth differs')
-        if self.lineage.read()!=source:raise Conflict('activation file lineage changed during observation')
         return deepcopy(proof)

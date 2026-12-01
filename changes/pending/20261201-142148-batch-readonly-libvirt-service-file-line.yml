@@ -1,0 +1,15 @@
+id: 20261201-142148-batch-readonly-libvirt-service-file-line
+type: bugfix
+title: Batch readonly libvirt service file lineage observations
+description: Observe each original service file and revised-unit backup within one
+  readonly pass bracketed by fresh complete lineage checks, avoiding repeated historical
+  validation for each unchanged file. Keep per-file creator checks and mutation preflights
+  intact.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

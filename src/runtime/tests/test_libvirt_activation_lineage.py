@@ -57,3 +57,25 @@ def test_effective_source_change_cannot_be_adopted(activation_files):
     lineage,_,_,_,_,_=activation_files
     lineage.source['configuration_revision']['receipt_sha256']='0'*64
     with pytest.raises(Conflict,match='effective activation source'):lineage.read()
+
+
+
+def test_service_file_pass_brackets_all_seven_files_with_two_lineage_reads(activation_files,monkeypatch):
+    lineage,files,source,_,_,_=activation_files
+    original=lineage.read;reads=[]
+    def read():reads.append(True);return original()
+    monkeypatch.setattr(lineage,'read',read)
+    assert len(observe_service_files(files,source))==7
+    assert len(reads)==2
+
+
+def test_batch_rejects_lineage_change_after_last_physical_file(activation_files,monkeypatch):
+    lineage,files,source,_,_,_=activation_files
+    original=files._observe;seen=[]
+    def observe(item,creator,current):
+        proof=original(item,creator,current);seen.append(item['spec']['path'])
+        if len(seen)==7:lineage.source['configuration_revision']['receipt_sha256']='0'*64
+        return proof
+    monkeypatch.setattr(files,'_observe',observe)
+    with pytest.raises(Conflict,match='effective activation source'):observe_service_files(files,source)
+    assert len(seen)==7
