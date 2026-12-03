@@ -123,6 +123,35 @@ def test_complete_handoff_observation_brackets_nine_links_with_two_source_checks
     assert e.boot['starts'] == 0
 
 
+@pytest.mark.parametrize('template,instance', [(9, 9)], indirect=True)
+def test_running_handoff_observes_complete_qemu_descriptor_set_twice_per_pass(handed):
+    e = handed
+    e.driver.apply(e.operation)
+    expected = deepcopy(e.taps.read(e.operation))
+    before = e.control['reads']
+    assert e.taps.observe(e.operation) == expected
+    assert e.control['reads'] - before == 2
+    before = e.control['reads']
+    assert e.taps.observe(e.operation) == expected
+    assert e.control['reads'] - before == 2
+    assert e.boot['starts'] == e.boot['resumes'] == 1
+
+
+def test_running_handoff_rejects_descriptor_loss_after_last_link(handed, monkeypatch):
+    e = handed
+    e.driver.apply(e.operation)
+    original = e.handoff._observe_item
+    last = e.taps.read(e.operation)['items'][-1]
+    def observe(value, definition, source):
+        proof = original(value, definition, source)
+        if source == last:e.control['descriptors'] = False
+        return proof
+    monkeypatch.setattr(e.handoff, '_observe_item', observe)
+    with pytest.raises(RuntimeErrorBase, match='missing QEMU TAP FD'):
+        e.taps.observe(e.operation)
+    assert e.boot['starts'] == e.boot['resumes'] == 1
+
+
 @pytest.mark.parametrize('fault', ['actor', 'session', 'fence', 'handoff'])
 def test_complete_handoff_observation_rejects_changes_after_last_link(handed, monkeypatch, fault):
     e = handed; original = e.handoff._observe_item

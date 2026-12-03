@@ -160,16 +160,44 @@ class VMTapHandoff:
 
     def observe_item(self, source, operation):
         value = self.read(operation);definition = self._source(value)
-        return self._observe_item(value, definition, source)
+        ownership = self._ownership(value, definition)
+        result = self._observe_item(value, definition, source)
+        self._observation_end(value, definition, ownership)
+        return result
 
     def observe_many(self, sources, operation):
         """One readonly pass, bracketed by fresh session and actor checks."""
         value = self.read(operation);definition = self._source(value)
         require(sources == value['tap_set']['items'], 'complete original TAP handoff observation required')
+        ownership = self._ownership(value, definition)
         result = [self._observe_item(value, definition, source) for source in sources]
-        require(self._source(value) == definition and self.read(operation) == value,
-                'original TAP handoff changed during observation')
+        self._observation_end(value, definition, ownership)
         return result
+
+    def _observation_end(self, value, definition, ownership):
+        require(self._ownership(value, definition) == ownership and self.read(value['id']) == value,
+                'original QEMU TAP ownership changed during observation')
+        require(self._source(value) == definition and self.read(value['id']) == value,
+                'original TAP handoff changed during observation')
+
+    def _ownership(self, value, definition):
+        """Observe the whole writer/descriptor set once, not once per NIC."""
+        if definition.get('boot', {}).get('process_record') is None:
+            return None
+        writers = self.taps._writers(value['tap_set'], definition)
+        if writers:
+            proof = self._descriptors(value, definition)
+            if value['phase'] == 'acquired':
+                require(value['acquisition'] == proof, 'original QEMU TAP acquisition changed')
+            return proof
+        from .vm_shutdown import stopped_proof
+        proof = stopped_proof(self.definitions, definition)
+        require(value['phase'] == 'acquired'
+                and value['acquisition']['process_record_sha256'] ==
+                    fingerprint(definition['boot']['process_record'])
+                and value['acquisition']['context_sha256'] == fingerprint(value['tap_set']['context']),
+                'original stopped TAP acquisition receipt required')
+        return proof
 
     def _observe_item(self, value, definition, source):
         operation = value['id']
@@ -188,19 +216,6 @@ class VMTapHandoff:
                 and self.closed.get(item['nonce']) == self._closed_proof(value,item),
                 'original TAP close acknowledgement lost; no descriptor adoption')
         if definition.get('boot', {}).get('process_record') is not None:
-            writers = self.taps._writers(value['tap_set'],definition)
-            if writers:
-                proof = self._descriptors(value,definition)
-                if value['phase'] == 'acquired':
-                    require(value['acquisition'] == proof, 'original QEMU TAP acquisition changed')
-            else:
-                from .vm_shutdown import stopped_proof
-                stopped_proof(self.definitions,definition)
-                require(value['phase'] == 'acquired'
-                        and value['acquisition']['process_record_sha256'] ==
-                            fingerprint(definition['boot']['process_record'])
-                        and value['acquisition']['context_sha256'] == fingerprint(value['tap_set']['context']),
-                        'original stopped TAP acquisition receipt required')
             require(definition['boot']['phase'] not in ('resume_requested','running') or value['phase'] == 'acquired',
                     'QEMU TAP acquisition must be durable before guest resume')
         # This is the immutable retention BIRTH, not a claim that its creator

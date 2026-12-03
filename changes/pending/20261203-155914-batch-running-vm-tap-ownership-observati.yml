@@ -1,0 +1,14 @@
+id: 20261203-155914-batch-running-vm-tap-ownership-observati
+type: bugfix
+title: Batch running VM TAP ownership observations
+description: Observe the complete QEMU TAP descriptor set at the start and end of
+  each NIC pass, keeping per-interface identity checks and rejecting descriptor loss
+  at the final boundary.
+components:
+- runtime
+audience:
+- developer
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
