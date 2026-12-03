@@ -95,3 +95,49 @@ class QEMUTapDescriptors:
         check()
         return dict(process_record_sha256=self.record_sha256, context_sha256=fingerprint(scope),
                     descriptors=first, continuity_verified=True)
+
+    def reobserve_acquisition(self, acquisition, context):
+        """Read the saved queues of the same live QEMU after observer loss.
+
+        This is deliberately not a replacement for ``observe``. It proves
+        current process/descriptor agreement with the durable acquisition,
+        without claiming link-event continuity across an interrupted session.
+        It authorizes no TAP mutation, retirement or monitor reconstruction.
+        Callers must qualify a new observation interval before those actions.
+        """
+        scope = validate_context(context)
+        require(type(acquisition) is dict and set(acquisition) == {
+                    'process_record_sha256', 'context_sha256', 'descriptors', 'continuity_verified'}
+                and acquisition['continuity_verified'] is True
+                and acquisition['process_record_sha256'] == self.record_sha256
+                and acquisition['context_sha256'] == fingerprint(scope)
+                and fingerprint(self.process.record) == self.record_sha256
+                and scope == dict(boot_id=self.process.record['process']['boot_id'],
+                                  **self.process.record['namespaces']['net']),
+                'original acquired QEMU process and namespace required')
+        original = deepcopy(acquisition['descriptors'])
+        require(type(original) is list and original and all(type(item) is dict
+                and set(item) == {'name','fd','device','inode','mode','rdev','fdinfo_sha256'}
+                and type(item['name']) is str
+                and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}',item['name'])
+                and all(type(item[key]) is int and item[key] >= 0
+                        for key in ('fd','device','inode','mode','rdev'))
+                and type(item['fdinfo_sha256']) is str
+                and re.fullmatch('[0-9a-f]{64}',item['fdinfo_sha256'])
+                for item in original), 'complete original acquisition descriptors required')
+        names = sorted(item['name'] for item in original)
+        require(len(names) == len(set(names))
+                and len({item['fd'] for item in original}) == len(original),
+                'distinct original acquired queues required')
+        with self.process.capture(self.process.record['birth']):
+            for _ in range(2):
+                require(fingerprint(self.process.record) == self.record_sha256
+                        and self._snapshot(names) == original,
+                        'current QEMU queues differ from original acquisition')
+        require(fingerprint(self.process.record) == self.record_sha256,
+                'original acquired QEMU record changed')
+        return dict(kind='current-original-qemu-queues-v1',
+                    acquisition_sha256=fingerprint(acquisition),
+                    process_record_sha256=self.record_sha256,
+                    context_sha256=fingerprint(scope),descriptors=original,
+                    historical_continuity_verified=False)

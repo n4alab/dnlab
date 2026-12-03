@@ -93,3 +93,51 @@ def test_foreign_network_namespace_is_refused_before_pidfd(tap_process):
 def test_fdinfo_requires_complete_unambiguous_attached_name(raw):
     with pytest.raises(RuntimeErrorBase):
         tun_name(raw)
+
+
+def test_reobserve_acquisition_preserves_gap_and_never_uses_lost_monitor(tap_process):
+    value, scope, state, root, _ = tap_process
+    original = value.observe(['dtp-one'],scope)
+    saved = deepcopy(original)
+    state['continuous'] = False
+    checks = state['checks']
+    proof = value.reobserve_acquisition(original,scope)
+    assert proof['acquisition_sha256'] == fingerprint(original)
+    assert proof['descriptors'] == original['descriptors']
+    assert proof['historical_continuity_verified'] is False
+    assert 'continuity_verified' not in proof
+    assert original == saved and state['checks'] == checks
+    # This result cannot masquerade as an original acquisition on a retry.
+    with pytest.raises(RuntimeErrorBase):value.reobserve_acquisition(proof,scope)
+    with pytest.raises(RuntimeErrorBase,match='continuity'):value.observe(['dtp-one'],scope)
+    closed(state)
+
+
+@pytest.mark.parametrize('fault',['process','namespace','unqualified','missing','fd','detached','foreign','duplicate'])
+def test_reobserve_acquisition_refuses_different_owner_or_queue(tap_process,fault):
+    value, scope, state, root, _ = tap_process
+    acquisition = value.observe(['dtp-one'],scope)
+    path = root/'fdinfo/5'
+    if fault == 'process':acquisition['process_record_sha256'] = '0'*64
+    elif fault == 'namespace':scope['inode'] += 1
+    elif fault == 'unqualified':acquisition['continuity_verified'] = False
+    elif fault == 'missing':path.unlink()
+    elif fault == 'fd':path.rename(root/'fdinfo/6')
+    elif fault == 'duplicate':(root/'fdinfo/6').write_bytes(path.read_bytes())
+    else:path.write_bytes(path.read_bytes().replace(b'dtp-one',b'' if fault == 'detached' else b'foreign'))
+    with pytest.raises(RuntimeErrorBase):value.reobserve_acquisition(acquisition,scope)
+    closed(state)
+
+
+def test_reobserve_acquisition_rechecks_after_first_snapshot(tap_process,monkeypatch):
+    value, scope, state, root, _ = tap_process
+    acquisition = value.observe(['dtp-one'],scope)
+    snapshot = value._snapshot
+    def changed(names):
+        result = snapshot(names)
+        path=root/'fdinfo/5';path.write_bytes(path.read_bytes().replace(b'0100002',b'0104002'))
+        return result
+    monkeypatch.setattr(value,'_snapshot',changed)
+    with pytest.raises(RuntimeErrorBase,match='queues differ'):
+        value.reobserve_acquisition(acquisition,scope)
+    closed(state)

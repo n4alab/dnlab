@@ -1,0 +1,14 @@
+id: 20261203-200954-reobserve-original-qemu-queues-after-ses
+type: internal
+title: Reobserve original QEMU queues after session interruption
+description: Add a read-only comparison against the durable TAP acquisition of the
+  same live QEMU. Preserve the event observation gap explicitly and leave ordinary
+  continuity and mutation guards unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
