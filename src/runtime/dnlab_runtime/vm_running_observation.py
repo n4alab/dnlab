@@ -60,9 +60,9 @@ class VMRunningObservation:
         require(value==self.original, 'original reconciled VM generation required')
         return self.observer(deepcopy(value['boot']['reference']),deepcopy(value['boot']['process_record']))
 
-    def _instance(self, value, state):
+    def _instance(self, value, state, *, resources=True):
         require(state==1, 'reobserved VM capability is running-only')
-        self._check(value)
+        self._check(value,resources=resources)
         self._observer(value)(value['birth'])
         domain=self._domain(value)
         require(domain.state(0)[0]==1, 'original reobserved VM is no longer running')

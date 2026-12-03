@@ -131,7 +131,7 @@ class VMConsole:
             stack.callback(stream.close)
             stream.settimeout(timeout)
 
-            def verify(*, connected=True, events=True):
+            def verify(*, connected=True, events=True, resources=False):
                 with self.boot.journal.execution_lock:
                     if exit_witness is not None:
                         require(exit_witness.reference() == reference
@@ -141,12 +141,16 @@ class VMConsole:
                         raise Conflict('original console generation or directory changed')
                     require(directory_identity(fd) == parent and socket_identity(fd, path.name) == endpoint,
                             'original console endpoint replaced')
-                    if events:self.boot._instance(original, 1)
+                    # Admit the complete resource set at entry and before
+                    # exposing the stream. Individual serial reads/writes
+                    # retain fresh generation/event/process/XML/CPU checks,
+                    # rather than recensus every disk and NIC per byte.
+                    if events:self.boot._instance(original, 1, resources=resources)
                     else:
                         # Event-source verification may pump its own journal.
                         # Inside this transaction use readonly resource, process
                         # and CPU checks; run the full event check outside it.
-                        self.boot._check(original)
+                        self.boot._check(original,resources=False)
                         self.boot._observer(original)(original['birth'])
                         require(self.boot._domain(original).state(0)[0] == 1, 'original console VM stopped during publication')
                     if connected:
@@ -160,7 +164,7 @@ class VMConsole:
                     verify(events=False)
                     remember(self.boot.journal,original,directory,endpoint)
                     verify(events=False)
-            verify()
+            verify(resources=True)
             lease = ConsoleStream(stream, verify, expected_exit=exit_witness is not None)
             try:
                 yield lease

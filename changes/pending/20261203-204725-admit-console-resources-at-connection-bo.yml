@@ -1,0 +1,15 @@
+id: 20261203-204725-admit-console-resources-at-connection-bo
+type: internal
+title: Admit console resources at connection boundaries
+description: Keep complete VM resource checks before connection and stream admission.
+  During serial I/O retain fresh original generation, event source, QEMU, XML, directory,
+  socket and peer checks without repeating whole VM storage and TAP admission per
+  byte.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

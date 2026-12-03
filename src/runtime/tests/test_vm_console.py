@@ -71,6 +71,39 @@ def test_original_console_reads_and_returns_short_write_without_replay(console):
     with pytest.raises(RuntimeErrorBase,match='closed'):stream.send(b'again')
 
 
+def test_full_resources_are_admitted_at_connection_boundaries_not_per_serial_io(console,monkeypatch):
+    value,observed,_,_,_=console
+    resources=value.boot.definitions.preflight;calls=[]
+    def checked(original):calls.append(True);return resources(original)
+    monkeypatch.setattr(value.boot.definitions,'preflight',checked)
+    with value.connect() as stream:
+        assert len(calls)==2
+        stream.recv();stream.send(b'command');stream.recv()
+        assert len(calls)==2
+    with value.connect():assert len(calls)==4
+
+
+def test_resource_conflict_after_socket_connect_blocks_stream_admission(console,monkeypatch):
+    value,observed,_,_,_=console;resources=value.boot.definitions.preflight
+    def checked(original):
+        if observed['connects']:raise RuntimeError('resource changed after connect')
+        return resources(original)
+    monkeypatch.setattr(value.boot.definitions,'preflight',checked)
+    with pytest.raises(RuntimeError,match='resource changed after connect'):
+        with value.connect():pytest.fail('stream exposed before final full admission')
+    assert not observed['sends'] and observed['closed']==1
+
+
+@pytest.mark.parametrize('fault',['monitor','process'])
+def test_serial_io_rechecks_original_monitor_and_qemu_after_admission(console,fault):
+    value,observed,_,process,state=console
+    with value.connect() as stream:
+        if fault=='monitor':state['monitor_alive']=False
+        else:process['start_ticks']+=1
+        with pytest.raises(RuntimeErrorBase):stream.send(b'never delivered')
+    assert not observed['sends'] and observed['closed']==1
+
+
 @pytest.mark.parametrize('fault',['pid','uid','gid','socket','process'])
 def test_connect_rejects_peer_or_generation_change_without_guest_io(console,fault):
     value,observed,_,process,_=console

@@ -184,8 +184,8 @@ class VMBootDriver:
                     'process_record_sha256': fingerprint(boot['process_record']), 'active': True}
         require(ack == expected and self.source.verify(deepcopy(ack)) is True, 'original event activation differs')
 
-    def _instance(self, value, state):
-        self._check(value); self._activation(value)
+    def _instance(self, value, state, *, resources=True):
+        self._check(value,resources=resources); self._activation(value)
         self._observer(value)(value['birth'])
         domain = self._domain(value)
         require(domain.state(0)[0] == state, 'VM CPU state differs from original boot stage')

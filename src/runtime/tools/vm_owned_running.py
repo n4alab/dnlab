@@ -73,7 +73,6 @@ def assemble(*, definitions, native, operation, context, read_context, proc_iden
         verify_interval=endpoints.verify_interval,observer=observer)
     console=VMConsole(boot,directories,operation,pin_directory=storage.files._root)
     shutdown=OpenWrtSerialShutdown(boot,console=console,capability=shutdown_policy)
-    boot._instance(original,1)
     return SimpleNamespace(boot=boot,console=console,shutdown=shutdown,storage=storage,
         directories=directories,taps=endpoints.taps,endpoints=endpoints,writers=writers,
         original=original,operation=operation)
