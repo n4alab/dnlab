@@ -1,0 +1,75 @@
+"""Continue observation of an owned running VM after collector loss.
+
+This capability exposes only the observation interface used by console and
+ordinary shutdown. It cannot define, start, resume or recreate a collector.
+The original definition/process receipts stay immutable. The caller retains
+the new TAP subscription and qualifies all resources through the existing
+definition preflight, including the single-writer census.
+"""
+from copy import deepcopy
+
+from .manifest import fingerprint
+from .vm_boot import VMBootDriver
+from .vm_template import fields, require
+
+
+class VMRunningObservation:
+    _boot = VMBootDriver._boot
+    _process_record = VMBootDriver._process_record
+    _domain = VMBootDriver._domain
+
+    def __init__(self, definitions, original, *, interval, verify_interval, observer):
+        require(callable(verify_interval) and callable(observer),
+                'qualified current TAP interval and original process observer required')
+        fields(interval,('kind','original_sha256','taps','historical_continuity_verified'),
+               'reobserved original running VM interval')
+        require(interval['kind']=='reobserved-running-vm-v1'
+                and interval['original_sha256']==fingerprint(original)
+                and interval['historical_continuity_verified'] is False
+                and type(interval['taps']) is list and interval['taps'],
+                'explicit original running VM observation gap required')
+        self.definitions,self.journal=definitions,definitions.journal
+        self.original,self.interval=deepcopy(original),deepcopy(interval)
+        self.original_sha256,self.interval_sha256=fingerprint(original),fingerprint(interval)
+        self.verify_interval,self.observer=verify_interval,observer
+        require(original['phase']=='defined' and self._boot(original)['phase']=='running'
+                and original.get('retirement') is None, 'original durable running VM required')
+        from xml.etree import ElementTree as ET
+        nics=ET.fromstring(original['xml']).findall('devices/interface')
+        names=[nic.find('target').get('dev') for nic in nics]
+        require(len(names)==len(set(names))==len(interval['taps'])
+                and sorted(item['name'] for item in interval['taps'])==sorted(names)
+                and all(item.get('kind')=='reobserved-acquired-tap-v1'
+                        and item.get('historical_continuity_verified') is False
+                        for item in interval['taps']), 'complete reobserved original NIC set required')
+        self._current(original)
+
+    def _current(self, value):
+        require(value==self.original and fingerprint(self.original)==self.original_sha256
+                and self.definitions.read(value['birth']['creator_operation_id'])==self.original
+                and fingerprint(self.interval)==self.interval_sha256
+                and self.verify_interval(deepcopy(self.interval))==self.interval_sha256,
+                'original VM or current observation interval changed')
+
+    def _check(self, value, *, resources=True):
+        self._current(value)
+        VMBootDriver._check(self,value,resources=resources)
+        self._current(value)
+
+    def _observer(self, value):
+        require(value==self.original, 'original reconciled VM generation required')
+        return self.observer(deepcopy(value['boot']['reference']),deepcopy(value['boot']['process_record']))
+
+    def _instance(self, value, state):
+        require(state==1, 'reobserved VM capability is running-only')
+        self._check(value)
+        self._observer(value)(value['birth'])
+        domain=self._domain(value)
+        require(domain.state(0)[0]==1, 'original reobserved VM is no longer running')
+        self._current(value)
+        return domain
+
+    def _before_exit_publication(self, value):
+        # Drain the retained new interval before the shutdown SQL transaction.
+        # Its reader must use quiescent checks inside that transaction.
+        self._current(value)

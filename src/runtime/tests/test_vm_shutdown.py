@@ -99,6 +99,56 @@ def test_shutdown_publishes_original_exit_before_writer_absence_is_accepted(shut
     assert e.p.driver.definitions.read(e.p.events.operation)==e.running
 
 
+def reobserved_running(e,monkeypatch):
+    from xml.etree import ElementTree as ET
+    from dnlab_runtime.manifest import fingerprint
+    from dnlab_runtime.vm_running_observation import VMRunningObservation
+    names=[nic.find('target').get('dev') for nic in ET.fromstring(e.running['xml']).findall('devices/interface')]
+    interval=dict(kind='reobserved-running-vm-v1',original_sha256=fingerprint(e.running),
+        taps=[dict(kind='reobserved-acquired-tap-v1',name=name,historical_continuity_verified=False)
+              for name in names],historical_continuity_verified=False)
+    state=dict(current=True,reads=0,old_collector_reads=0)
+    def verify(value):
+        state['reads']+=1
+        if not state['current']:raise RuntimeError('new retained TAP interval lost')
+        assert value==interval
+        return fingerprint(value)
+    def lost(*args):
+        state['old_collector_reads']+=1
+        raise RuntimeError('historical collector unavailable')
+    monkeypatch.setattr(e.p.driver.source,'verify',lost)
+    view=VMRunningObservation(e.p.driver.definitions,e.running,interval=interval,
+        verify_interval=verify,observer=e.p.driver.observer)
+    return view,state
+
+
+def test_owned_running_vm_can_shut_down_without_recreating_lost_collector(shutdown,monkeypatch):
+    e=shutdown;view,state=reobserved_running(e,monkeypatch)
+    driver=VMShutdownDriver(view,capability=e.driver.capability)
+    assert not any(hasattr(view,name) for name in ('apply','prepare','prepare_restart','recover_creation'))
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        driver.prepare(e.operation,e.p.events.operation,witness)
+        result=driver.apply(e.operation,witness)
+    assert result['phase']=='completed' and result['proof']['reason']=='guest-shutdown'
+    assert state['old_collector_reads']==0 and state['reads']>0
+    assert driver.definitions.read(e.p.events.operation)==e.running
+    assert e.control['calls']==1
+
+
+def test_reobserved_running_vm_refuses_new_interval_loss_before_guest_action(shutdown,monkeypatch):
+    e=shutdown;view,state=reobserved_running(e,monkeypatch)
+    driver=VMShutdownDriver(view,capability=e.driver.capability)
+    state['current']=False
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        with pytest.raises(RuntimeError,match='interval lost'):
+            driver.prepare(e.operation,e.p.events.operation,witness)
+    assert e.control['calls']==0 and state['old_collector_reads']==0
+    assert driver.journal.db.execute('SELECT count(*) FROM vm_shutdown_intents').fetchone()[0]==0
+    assert driver.definitions.read(e.p.events.operation)==e.running
+
+
 @pytest.mark.parametrize('delivery',['complete','lost-reply','short','hypervisor-exit'])
 def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdown,delivery):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))

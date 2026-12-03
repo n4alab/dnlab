@@ -1,0 +1,16 @@
+id: 20261203-201956-track-a-fresh-tap-interval-for-original
+type: internal
+title: Track a fresh TAP interval for original acquired VM queues
+description: Allow a new event subscription to register an explicitly reobserved original
+  QEMU queue acquisition. Preserve the historical observation gap and reject removals
+  or replacements during and after registration without rewriting original link births.
+  Reuse console and ordinary shutdown through a running-only observation capability;
+  this capability cannot define, start, resume or recreate the lost collector.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

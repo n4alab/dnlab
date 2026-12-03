@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dnlab_runtime.manifest import RuntimeErrorBase
+from dnlab_runtime.manifest import RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_tap_link_events import TapLinkEvents, decode, HEADER, LINK
 
 
@@ -68,6 +68,69 @@ def test_original_birth_and_updates_are_recorded_before_acceptance(case):
     assert proof['continuity_verified'] and proof['cursor'] == 3
     assert state['records'][-1]['raw'] == (packet(name='other', index=111) + packet()).hex()
     assert monitor.birth('dtp-one', 110) == birth
+
+
+def acquired_link(monitor):
+    birth=dict(monitor_id='old-monitor',epoch='old-epoch',context=deepcopy(monitor.context),
+               name='dtp-one',ifindex=110,sequence=1)
+    acquisition=dict(process_record_sha256='a'*64,context_sha256=fingerprint(monitor.context),
+                     descriptors=[dict(name='dtp-one',fd=5)],continuity_verified=True)
+    proof=dict(kind='current-original-qemu-queues-v1',acquisition_sha256=fingerprint(acquisition),
+               process_record_sha256='a'*64,context_sha256=fingerprint(monitor.context),
+               descriptors=deepcopy(acquisition['descriptors']),historical_continuity_verified=False)
+    return birth,acquisition,proof
+
+
+def test_original_acquired_queue_starts_new_interval_without_rewriting_birth(case):
+    monitor,state=case;birth,acquisition,proof=acquired_link(monitor);saved=deepcopy(birth)
+    calls=[]
+    def observe():calls.append(True);return deepcopy(proof)
+    receipt=monitor.reobserve_acquired(birth,acquisition,observe_acquisition=observe)
+    assert len(calls)==2 and not monitor.births and birth==saved
+    assert receipt['monitor_id']==monitor.id and receipt['monitor_id']!=birth['monitor_id']
+    assert state['records'][-1]['phase']=='acquired_link_reobserved'
+    checked=monitor.verify_reobserved(receipt)
+    assert checked['current_continuity_verified'] and not checked['historical_continuity_verified']
+    with pytest.raises(RuntimeErrorBase,match='birth missing'):monitor.verify(birth)
+    with pytest.raises(RuntimeErrorBase,match='already registered'):
+        monitor.reobserve_acquired(birth,acquisition,observe_acquisition=observe)
+
+
+@pytest.mark.parametrize('when',['during','after'])
+def test_reobserved_interval_rejects_replacement_even_under_same_name(case,when):
+    monitor,state=case;birth,acquisition,proof=acquired_link(monitor)
+    def observe():
+        if when=='during':state['queue'].extend([packet(kind=17),packet()])
+        return deepcopy(proof)
+    if when=='during':
+        with pytest.raises(RuntimeErrorBase,match='removed, renamed or replaced'):
+            monitor.reobserve_acquired(birth,acquisition,observe_acquisition=observe)
+        assert not monitor.reobserved
+    else:
+        receipt=monitor.reobserve_acquired(birth,acquisition,observe_acquisition=observe)
+        state['queue'].extend([packet(kind=17),packet()])
+        with pytest.raises(RuntimeErrorBase,match='removed, renamed or replaced'):
+            monitor.verify_reobserved(receipt)
+
+
+def test_reobserved_interval_requires_original_queue_at_both_boundaries(case):
+    monitor,state=case;birth,acquisition,proof=acquired_link(monitor);calls=[]
+    def observe():
+        calls.append(True)
+        value=deepcopy(proof)
+        if len(calls)==2:value['process_record_sha256']='b'*64
+        return value
+    with pytest.raises(RuntimeErrorBase,match='queue acquisition differs'):
+        monitor.reobserve_acquired(birth,acquisition,observe_acquisition=observe)
+    assert not monitor.reobserved
+
+
+def test_failed_reobserved_receipt_poisoning_cannot_be_retried(case):
+    monitor,state=case;birth,acquisition,proof=acquired_link(monitor)
+    state['failure']='acquired_link_reobserved'
+    with pytest.raises(OSError,match='record failure'):
+        monitor.reobserve_acquired(birth,acquisition,observe_acquisition=lambda:proof)
+    assert monitor.poisoned and not monitor.reobserved
 
 
 @pytest.mark.parametrize('event', [packet(kind=17), packet(name='renamed'), packet(index=111),

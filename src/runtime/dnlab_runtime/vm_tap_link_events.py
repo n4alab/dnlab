@@ -74,6 +74,7 @@ class TapLinkEvents:
         self.id, self.epoch = uuid.uuid4().hex, fingerprint(runtime.check())
         self.pid, self.socket, self.identity = os.getpid(), None, None
         self.poisoned, self.opened, self.events, self.births = False, False, [], {}
+        self.reobserved = {}
 
     def _scope(self):
         current = os.stat('/proc/thread-self/ns/net')
@@ -196,6 +197,72 @@ class TapLinkEvents:
                 'original TAP removed, renamed or replaced')
         self._check()
         return dict(birth_sha256=fingerprint(birth), cursor=len(self.events), continuity_verified=True)
+
+    def reobserve_acquired(self, birth, acquisition, *, observe_acquisition):
+        """Begin a new interval for an original live QEMU's acquired queue.
+
+        The caller authenticates the historical handoff and link birth from
+        its existing journal. A fresh subscription must already be open. The
+        original QEMU must still own its complete acquired queue set, twice;
+        current kernel configuration remains the caller's separate obligation.
+        No historical event continuity or new link creation is asserted.
+        """
+        require(type(birth) is dict and set(birth) == {
+                    'monitor_id','epoch','context','name','ifindex','sequence'}
+                and birth['context'] == self.context
+                and type(birth['name']) is str and type(birth['ifindex']) is int
+                and birth['ifindex'] > 0 and type(birth['sequence']) is int
+                and birth['sequence'] > 0 and callable(observe_acquisition),
+                'original acquired TAP birth and current queue reader required')
+        require(type(acquisition) is dict and acquisition.get('continuity_verified') is True
+                and acquisition.get('context_sha256') == fingerprint(self.context)
+                and type(acquisition.get('descriptors')) is list
+                and any(item.get('name') == birth['name'] for item in acquisition['descriptors']),
+                'original acquired TAP queue missing')
+        expected = dict(kind='current-original-qemu-queues-v1',
+            acquisition_sha256=fingerprint(acquisition),
+            process_record_sha256=acquisition['process_record_sha256'],
+            context_sha256=fingerprint(self.context),
+            descriptors=deepcopy(acquisition['descriptors']),historical_continuity_verified=False)
+        key = (birth['name'],birth['ifindex'])
+        require(key not in self.reobserved, 'current TAP observation interval already registered')
+        self.drain()
+        for _ in range(2):
+            require(observe_acquisition() == expected, 'current original QEMU queue acquisition differs')
+            self.drain()
+            self._current_link_events(birth)
+        receipt = dict(kind='reobserved-acquired-tap-v1',monitor_id=self.id,epoch=self.epoch,
+            context=deepcopy(self.context),name=birth['name'],ifindex=birth['ifindex'],
+            original_birth_sha256=fingerprint(birth),acquisition_sha256=fingerprint(acquisition),
+            historical_continuity_verified=False)
+        try:
+            self.record(dict(phase='acquired_link_reobserved',receipt=deepcopy(receipt),
+                             original_birth=deepcopy(birth),queues=deepcopy(expected)))
+        except BaseException:
+            self.poisoned = True
+            raise
+        self.reobserved[key] = deepcopy(receipt)
+        return deepcopy(receipt)
+
+    def _current_link_events(self, link):
+        require(all(e['kind'] == NEWLINK and e['name'] == link['name']
+                    and e['ifindex'] == link['ifindex'] for e in self.events
+                    if e['name'] == link['name'] or e['ifindex'] == link['ifindex']),
+                'reobserved acquired TAP removed, renamed or replaced')
+        self._check()
+
+    def verify_reobserved(self, receipt, *, pump=True):
+        """Qualify only this new interval; never substitute for ``verify``."""
+        require(type(pump) is bool and type(receipt) is dict,
+                'explicit current TAP observation required')
+        if pump:self.drain()
+        else:self.quiescent()
+        key = (receipt.get('name'),receipt.get('ifindex'))
+        require(key in self.reobserved and self.reobserved[key] == receipt,
+                'original current TAP interval missing or changed')
+        self._current_link_events(receipt)
+        return dict(receipt_sha256=fingerprint(receipt),cursor=len(self.events),
+                    current_continuity_verified=True,historical_continuity_verified=False)
 
     def verify_removed(self, birth, *, pump=True):
         """Observe planned final deletion; never authorize deletion itself."""
