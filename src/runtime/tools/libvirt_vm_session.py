@@ -105,7 +105,10 @@ class NativeVMSession:
         return self.check()
 
     def proof(self):
-        self.check()
+        # This pass only reads the original directory identities. Keep the
+        # source/context check before opening paths, then observe all three
+        # daemon generations once, after those reads and before returning.
+        self._source()
         session = self.source['profile']['session']
         directories = {}
         for label, key in (('state', 'state_root'), ('runtime', 'runtime_root')):

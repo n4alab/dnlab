@@ -127,6 +127,44 @@ def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session
     assert len(calls) == 4
 
 
+def test_proof_reads_one_complete_service_batch_and_refreshes_next_call(vm_session, monkeypatch):
+    session = vm_session.construct()
+    original, calls = session.observer.unit_reader, []
+    def units():
+        calls.append(True)
+        return original()
+    monkeypatch.setattr(session.observer, 'unit_reader', units)
+    first = session.proof()
+    assert len(calls) == 2
+    assert session.proof() == first
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize('fault', ['invocation', 'socket', 'context'])
+def test_proof_rechecks_services_and_source_after_reading_directories(vm_session, monkeypatch, fault):
+    e = vm_session; session = e.construct()
+    import tools.libvirt_vm_session as module
+    original = module.entry
+    count = 0
+    @contextmanager
+    def changed(root, path):
+        nonlocal count
+        with original(root, path) as value:
+            yield value
+        count += 1
+        if count == 2:
+            if fault == 'invocation':
+                e.state['services']['dnlab-virtlockd.service']['unit']['invocation_id'] = 'f'*32
+            elif fault == 'socket':
+                e.state['services']['dnlab-libvirtd.service']['socket']['inode'] += 1
+            else:
+                e.state['source_ok'] = False
+    monkeypatch.setattr(module, 'entry', changed)
+    with pytest.raises(RuntimeErrorBase):
+        session.proof()
+    assert count == 2 and e.state['sdk'] == []
+
+
 def test_last_daemon_observation_cannot_hide_first_unit_change(vm_session, monkeypatch):
     e = vm_session; session = e.construct()
     original = session.observer.processes.observe

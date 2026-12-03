@@ -1,0 +1,15 @@
+id: 20261203-093402-avoid-duplicate-daemon-observation-withi
+type: bugfix
+title: Avoid duplicate daemon observation within native VM session proofs
+description: Keep source and context verification before readonly directory observations,
+  then perform one complete fresh daemon/process/socket check before returning each
+  VM session proof. The proof is never cached between requests and replaced generations
+  still fail before SDK access.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
