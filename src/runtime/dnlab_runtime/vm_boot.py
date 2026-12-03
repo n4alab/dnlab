@@ -107,7 +107,7 @@ class VMBootDriver:
                 self.definitions._save(operation_id, value)
             return self.definitions.read(operation_id)
 
-    def prepare_restart(self, operation_id, request_id):
+    def prepare_restart(self, operation_id, request_id, *, observation=None):
         """Prepare one next incarnation after a qualified exit, retaining disks."""
         from .vm_shutdown import stopped_proof, _read as read_shutdown
         require(isinstance(request_id,str) and re.fullmatch('[0-9a-f]{32}',request_id),
@@ -133,7 +133,10 @@ class VMBootDriver:
                     'original durable shutdown required before restart')
             self._inactive(value)
             resources=self._restart_resources(value)
-            events=self.source.restart_boundary(deepcopy(value),deepcopy(shutdown))
+            if observation is None:
+                events=self.source.restart_boundary(deepcopy(value),deepcopy(shutdown))
+            else:
+                events=self.source.reconciled_restart_boundary(deepcopy(value),deepcopy(shutdown),observation)
             self._check(value);self._inactive(value)
             fresh=self._new_boot(value)
             entry=dict(request_id=request_id,boot=deepcopy(value['boot']),shutdown_id=row['id'],
@@ -143,7 +146,11 @@ class VMBootDriver:
                 require(self.definitions.read(operation_id)==value,'VM changed before restart intent')
                 self.definitions._fence(value);self.definitions._session(value);self._inactive(value)
                 require(stopped_proof(self.definitions,value)==shutdown,'original shutdown changed before restart')
-                self.source.commit_restart(deepcopy(value),deepcopy(shutdown),deepcopy(events),fresh['source_id'])
+                if observation is None:
+                    self.source.commit_restart(deepcopy(value),deepcopy(shutdown),deepcopy(events),fresh['source_id'])
+                else:
+                    observation._current(value)
+                    self.source.commit_reconciled_restart(deepcopy(value),deepcopy(shutdown),deepcopy(events),fresh['source_id'])
                 self._commit_restart_resources(value,resources)
                 value['boot_history']=[*history,entry];value['boot']=fresh
                 self.definitions._save(operation_id,value)

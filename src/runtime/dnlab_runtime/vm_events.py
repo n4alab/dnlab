@@ -58,6 +58,41 @@ class VMEventTracker:
         self.journal.db.execute('UPDATE vm_event_streams SET payload=?,fingerprint=? WHERE id=?',
             (canonical(value), fingerprint(value), stream_id))
 
+    def reconciled_predecessors(self, stream_id, birth):
+        """Authenticate the explicit restart chain, not collector continuity."""
+        from .vm_shutdown import _read as read_shutdown
+        if self.journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vm_definition_intents'").fetchone() is None:
+            raise Conflict('VM event source cannot be implicitly replaced')
+        row=self.journal.db.execute('SELECT payload,fingerprint FROM vm_definition_intents WHERE id=?',
+                                    (birth['creator_operation_id'],)).fetchone()
+        require(row is not None,'original reconciled definition missing')
+        value=json.loads(row['payload'])
+        require(fingerprint(value)==row['fingerprint'] and value['birth']==birth
+                and value['boot']['source_id']==stream_id
+                and value['boot']['phase'] in ('arming_requested','activation_requested'),
+                'original explicit reconciled successor required')
+        history=value.get('boot_history',[])
+        reconciled=[item for item in history if item['events'].get('kind')=='reconciled-ordinary-shutdown-v1']
+        require(reconciled and reconciled[-1]['events']['new_tracker_id']==self.monitor_id
+                and reconciled[-1]['events']['historical_continuity_verified'] is False
+                and history[-1]['next_source_id']==stream_id,
+                'new collector requires explicit qualified restart lineage')
+        streams=[dict(r) for r in self.journal.db.execute('SELECT id FROM vm_event_streams WHERE domain_uuid=? ORDER BY rowid',
+                                                        (birth['uuid'],))]
+        require([r['id'] for r in streams]==[item['boot']['source_id'] for item in history],
+                'complete original reconciled event history required')
+        for index,item in enumerate(history):
+            shutdown=read_shutdown(self.journal,item['shutdown_id']);tracked=self.read(item['boot']['source_id'])
+            expected_next=history[index+1]['boot']['source_id'] if index+1<len(history) else stream_id
+            require(shutdown['phase']=='completed' and shutdown['proof']==item['shutdown']
+                    and shutdown['birth']==birth and shutdown['original']['boot']==item['boot']
+                    and shutdown['original']['request_fingerprint']==value['request_fingerprint']
+                    and tracked['birth']==birth and tracked['phase']=='stopped'
+                    and tracked['successor_source_id']==item['next_source_id']==expected_next
+                    and tracked['original']['process']==shutdown['proof']['exit']['process'],
+                    'original reconciled predecessor shutdown differs')
+        return [r['id'] for r in streams]
+
     def begin(self, stream_id, birth):
         require(isinstance(stream_id, str) and re.fullmatch(r'[0-9a-f]{32}', stream_id), 'original event source token required')
         validate_birth(birth)
@@ -77,7 +112,7 @@ class VMEventTracker:
                 if (not all(value['birth'] == birth and value['monitor_id'] == self.monitor_id
                             and value['phase'] == 'stopped' for value in previous)
                         or previous[-1].get('successor_source_id') != stream_id):
-                    raise Conflict('VM event source cannot be implicitly replaced')
+                    self.reconciled_predecessors(stream_id,birth)
             observed = self.observe(birth)
             validate_observation(observed, birth)
             require(observed['process'] is not None, 'running original QEMU process required')

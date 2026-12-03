@@ -327,7 +327,12 @@ def reobserved_endpoints(e):
     monitor,state=monitor_case.__wrapped__()
     monitor.runtime.journal=e.taps.journal
     class Queues:
-        def __init__(self, process, *, verify_links):self.process=process
+        def __init__(self, process, *, verify_links):self.process,self.verify_links=process,verify_links
+        def observe(self,names,scope):
+            assert self.verify_links(names,scope)['continuity_verified']
+            if not e.control['descriptors']:raise Conflict('original acquired queue missing')
+            return dict(process_record_sha256=fingerprint(self.process.record),context_sha256=fingerprint(scope),
+                descriptors=[dict(name=name,fd=index+50) for index,name in enumerate(names)],continuity_verified=True)
         def reobserve_acquisition(self, acquisition, scope):
             if not e.control['descriptors']:raise Conflict('original acquired queue missing')
             return dict(kind='current-original-qemu-queues-v1',

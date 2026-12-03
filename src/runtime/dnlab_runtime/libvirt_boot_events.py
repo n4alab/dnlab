@@ -90,7 +90,7 @@ class LibvirtBootEvents:
             self.feed.acknowledge(cursor)
             return cursor
 
-    def read(self, source_id):
+    def _stored_source(self, source_id):
         row=self.journal.db.execute('SELECT * FROM vm_libvirt_boot_sources WHERE id=?',(source_id,)).fetchone()
         require(row is not None, 'original boot event source missing')
         value=json.loads(row['payload'])
@@ -99,8 +99,7 @@ class LibvirtBootEvents:
         validate_birth(value['birth'])
         fields(value['initial'],('started','paused','resumed'),'original boot lifecycle sequence')
         require(value['id']==source_id and fingerprint(value)==row['fingerprint']
-                and row['domain_uuid']==value['birth']['uuid'] and value['collector_id']==self.id
-                and value['feed_id']==self.feed.id and value['epoch_sha256']==self.epoch
+                and row['domain_uuid']==value['birth']['uuid']
                 and value['phase'] in ('armed','active','stopped','recovery_required') and digest(value['request_fingerprint'])
                 and type(value['cursor']) is int and value['cursor']>=0
                 and type(value['tracker_sequence']) is int and value['tracker_sequence']>=0
@@ -111,6 +110,12 @@ class LibvirtBootEvents:
                 'complete original event activation reference required')
         require(value['phase']!='active' or value['reference_sha256'] is not None,
                 'active event source requires original paused process receipt')
+        return value
+
+    def read(self, source_id):
+        value=self._stored_source(source_id)
+        require(value['collector_id']==self.id and value['feed_id']==self.feed.id
+                and value['epoch_sha256']==self.epoch,'original boot source collector differs')
         return value
 
     def _save(self, value):
@@ -243,6 +248,73 @@ class LibvirtBootEvents:
         self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
                                 (canonical(source),fingerprint(source),source['id']))
 
+    def reconciled_restart_boundary(self, value, shutdown, observation):
+        """Begin a fresh feed after a proven ordinary exit, retaining the gap."""
+        from .vm_running_observation import VMRunningObservation
+        from .vm_shutdown import stopped_proof
+        require(isinstance(observation,VMRunningObservation)
+                and observation.definitions is self.definitions and observation.original==value,
+                'original reobserved VM capability required')
+        observation._current(value)
+        require(stopped_proof(self.definitions,value)==shutdown,'original durable ordinary shutdown required')
+        source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
+        old_armed=dict(self._armed_ack(source),collector_id=source['collector_id'])
+        old_active=dict(self._active_ack(source),collector_id=source['collector_id'])
+        require(source['birth']==value['birth'] and source['request_fingerprint']==value['request_fingerprint']
+                and source['reference_sha256']==fingerprint(value['boot']['reference'])
+                and source['process_record_sha256']==fingerprint(value['boot']['process_record'])
+                and source['phase'] in ('active','recovery_required')
+                and (source['collector_id']!=self.id or source['feed_id']!=self.feed.id)
+                and tracked['birth']==value['birth']
+                and tracked['monitor_id']!=self.tracker.monitor_id
+                and tracked['original']['process']==shutdown['exit']['process']
+                and tracked['original']['config_sha256']==fingerprint([
+                    value['boot']['reference']['persistent_sha256'],value['boot']['reference']['live_sha256']])
+                and value['boot']['source_ack']==old_armed
+                and value['boot']['activation_ack']==old_active,
+                'original lost collector lineage differs')
+        cursor=self.pump()
+        for row in self.journal.db.execute('SELECT payload,fingerprint FROM vm_libvirt_raw_events '
+                'WHERE feed_id=? AND sequence<=?',(self.feed.id,cursor)):
+            event=json.loads(row['payload'])
+            require(fingerprint(event)==row['fingerprint'],'current reconciliation event differs')
+            if event['uuid']==value['birth']['uuid']:
+                require(event['kind']=='lifecycle' and event['event'] in (5,6),
+                        'unexpected VM action in new stopped observation interval')
+        observation._current(value)
+        return dict(kind='reconciled-ordinary-shutdown-v1',feed_id=self.feed.id,collector_id=self.id,
+            epoch_sha256=self.epoch,new_tracker_id=self.tracker.monitor_id,cursor=cursor,
+            source_sha256=fingerprint(source),tracker_sha256=fingerprint(tracked),
+            shutdown_sha256=fingerprint(shutdown),interval=deepcopy(observation.interval),
+            historical_continuity_verified=False)
+
+    def commit_reconciled_restart(self, value, shutdown, boundary, next_source_id):
+        """Close old records by exit proof, never by fabricated old events."""
+        from .vm_shutdown import stopped_proof
+        require(self.journal.db.in_transaction and boundary['kind']=='reconciled-ordinary-shutdown-v1'
+                and boundary['historical_continuity_verified'] is False
+                and self._feed()['cursor']==boundary['cursor']
+                and boundary['feed_id']==self.feed.id and boundary['collector_id']==self.id
+                and boundary['epoch_sha256']==self.epoch and boundary['new_tracker_id']==self.tracker.monitor_id
+                and boundary['shutdown_sha256']==fingerprint(shutdown)
+                and stopped_proof(self.definitions,value)==shutdown,
+                'original atomic reconciled restart boundary required')
+        require(not any(event['uuid']==value['birth']['uuid']
+                for event in self.feed.read(boundary['cursor'])['events']),
+                'VM changed after reconciled stop boundary')
+        source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
+        require(fingerprint(source)==boundary['source_sha256']
+                and fingerprint(tracked)==boundary['tracker_sha256'],
+                'historical source changed before reconciled restart')
+        reason='qualified ordinary shutdown after collector loss; historical gap retained'
+        tracked.update(phase='stopped',reason=reason,successor_source_id=next_source_id,guest_readiness='unknown')
+        self.tracker._save(source['id'],tracked)
+        # Keep the old feed, epoch, monitor and cursor. Only its known exited
+        # state changes; no events from the lost interval are invented.
+        source.update(phase='stopped',reason=reason)
+        self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
+                                (canonical(source),fingerprint(source),source['id']))
+
     def arm(self, value):
         with self.journal.execution_lock:
             boot=value['boot'];require(boot['phase']=='arming_requested', 'original boot arming checkpoint required')
@@ -274,8 +346,10 @@ class LibvirtBootEvents:
             with self.journal.transaction():
                 prior=self.journal.db.execute('SELECT id FROM vm_libvirt_boot_sources WHERE domain_uuid=?',
                                              (source['birth']['uuid'],)).fetchall()
+                reconciled=any(item['events'].get('kind')=='reconciled-ordinary-shutdown-v1' for item in previous)
+                if reconciled:self.tracker.reconciled_predecessors(source['id'],source['birth'])
                 require({row['id'] for row in prior}=={item['boot']['source_id'] for item in previous}
-                        and all(self.read(row['id'])['phase']=='stopped' for row in prior)
+                        and all((self._stored_source(row['id']) if reconciled else self.read(row['id']))['phase']=='stopped' for row in prior)
                         and self.journal.db.execute('SELECT 1 FROM vm_libvirt_boot_sources WHERE id=?',
                             (source['id'],)).fetchone() is None, 'original event arming cannot be repeated')
                 self.journal.db.execute('INSERT INTO vm_libvirt_boot_sources VALUES(?,?,?,?)',

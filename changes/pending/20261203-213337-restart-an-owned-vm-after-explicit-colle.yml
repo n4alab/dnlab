@@ -1,0 +1,15 @@
+id: 20261203-213337-restart-an-owned-vm-after-explicit-colle
+type: internal
+title: Restart an owned VM after explicit collector reconciliation
+description: Require a completed ordinary shutdown and a live reobserved TAP interval
+  before preparing a fresh monitored QEMU incarnation on the same definition and overlays.
+  Preserve historical collector identifiers and gaps, retain the previous queue acquisition,
+  and reacquire only the same TAPs without creating endpoints.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

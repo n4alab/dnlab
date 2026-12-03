@@ -74,8 +74,8 @@ class VMQEMUBootFactory:
                     'qualified QEMU kernel identity required')
         self.definitions,self.source,self.runtime = definitions,source,runtime
         if handoff is not None:
-            from .vm_tap_handoff import VMTapHandoff
-            require(isinstance(handoff,VMTapHandoff) and handoff.definitions is definitions
+            from .vm_tap_handoff import VMTapHandoff, ReobservedTapEndpoints
+            require(isinstance(handoff,(VMTapHandoff,ReobservedTapEndpoints)) and handoff.definitions is definitions
                     and handoff.monitor.runtime is runtime, 'original VM TAP handoff capability required')
         self.handoff = handoff
         self.qemu,self.policy,self.verify_qemu = deepcopy(qemu),deepcopy(policy),verify_qemu
@@ -113,7 +113,7 @@ class VMQEMUBootFactory:
         if self.handoff is not None:self.handoff.prepare(operation)
         return self.driver
 
-    def restart(self, operation, request_id):
+    def restart(self, operation, request_id, *, observation=None):
         driver=self(operation)
-        driver.prepare_restart(operation,request_id)
+        driver.prepare_restart(operation,request_id,observation=observation)
         return driver.apply(operation)

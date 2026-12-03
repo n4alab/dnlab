@@ -13,7 +13,7 @@ from .qemu_process import PinnedQEMUProcess
 from .qemu_tap_descriptors import QEMUTapDescriptors
 from .vm_tap_link_events import TapLinkEvents
 from .vm_tap_local import LocalTapEndpoints
-from .vm_template import fields, require
+from .vm_template import digest, fields, require
 
 
 class HandoffTapEndpoints(LocalTapEndpoints):
@@ -73,7 +73,8 @@ class VMTapHandoff:
         row = self.journal.db.execute('SELECT * FROM vm_tap_handoffs WHERE id=?', (operation,)).fetchone()
         if row is None:raise Conflict('original TAP handoff intent missing')
         value = json.loads(row['payload'])
-        fields(value, ('id','birth','definition_sha256','tap_set','actor_sha256','monitor','phase','items','acquisition'),
+        keys=('id','birth','definition_sha256','tap_set','actor_sha256','monitor','phase','items','acquisition')
+        fields(value, keys+(('observation_interval',) if 'observation_interval' in value else ()),
                'original TAP handoff')
         require(value['id'] == operation == value['birth']['creator_operation_id']
                 and row['domain_uuid'] == value['birth']['uuid'] and fingerprint(value) == row['fingerprint']
@@ -103,6 +104,23 @@ class VMTapHandoff:
                 and (value['phase'] != 'prepared' or phases == ['held'] * len(phases))
                 and (value['phase'] == 'acquired') == (value['acquisition'] is not None),
                 'original TAP handoff order or acquisition changed')
+        if 'observation_interval' in value:
+            interval=value['observation_interval']
+            fields(interval,('kind','original_sha256','taps','historical_continuity_verified'),'reobserved TAP interval')
+            require(interval['kind']=='reobserved-running-vm-v1' and digest(interval['original_sha256'])
+                    and interval['historical_continuity_verified'] is False
+                    and type(interval['taps']) is list and len(interval['taps'])==len(value['items']),
+                    'complete explicit TAP observation interval required')
+            for receipt,item in zip(interval['taps'],value['items']):
+                fields(receipt,('kind','monitor_id','epoch','context','name','ifindex','original_birth_sha256',
+                               'acquisition_sha256','historical_continuity_verified'),'reobserved acquired TAP')
+                require(receipt['kind']=='reobserved-acquired-tap-v1'
+                        and receipt['historical_continuity_verified'] is False
+                        and receipt['context']==value['tap_set']['context']
+                        and receipt['original_birth_sha256']==fingerprint(item['link_birth'])
+                        and receipt['name']==item['link_birth']['name'] and receipt['ifindex']==item['link_birth']['ifindex']
+                        and digest(receipt['epoch']) and digest(receipt['acquisition_sha256']),
+                        'reobserved TAP lineage differs')
         return value
 
     def _closed_proof(self, value, item):
@@ -352,11 +370,12 @@ class VMTapHandoff:
 
 
 class ReobservedTapEndpoints:
-    """Readonly endpoints after loss of an already completed creator handoff.
+    """Owned endpoints after loss of an already completed creator handoff.
 
     Acquire a fresh RTNL interval while the recorded QEMU still owns all its
     original queues. Never reconstruct the lost creator, close acknowledgement
-    or monitor. This capability has no endpoint creation/recovery/retirement.
+    or monitor. A qualified restart can acquire new QEMU queues on these same
+    links. This capability has no endpoint creation/recovery/retirement.
     """
     _read = VMTapHandoff.read
     _closed_proof = VMTapHandoff._closed_proof
@@ -389,12 +408,38 @@ class ReobservedTapEndpoints:
 
     def _source(self, operation):
         require(self.original is not None and self.handoff is not None
-                and operation==self.handoff['id']
-                and self.definitions.read(operation)==self.original
-                and self._read(operation)==self.handoff,
+                and operation==self.handoff['id'],
                 'original reobserved TAP lineage changed')
+        definition=self.definitions.read(operation);value=self._read(operation)
+        if definition==self.original:
+            require(value==self.handoff,'original acquired TAP handoff changed')
+        else:
+            from .vm_shutdown import _read as read_shutdown
+            previous=self.original.get('boot_history',[]);history=definition.get('boot_history',[])
+            require(len(history)==len(previous)+1 and history[:-1]==previous,
+                    'one explicit original TAP restart boundary required')
+            entry=history[-1];restored=deepcopy(definition)
+            restored['boot']=deepcopy(entry['boot'])
+            if previous:restored['boot_history']=deepcopy(previous)
+            else:restored.pop('boot_history',None)
+            require(restored==self.original and entry['resources']==self.handoff
+                    and entry['next_source_id']==definition['boot']['source_id']
+                    and entry['events'].get('kind')=='reconciled-ordinary-shutdown-v1'
+                    and entry['events']['interval']==self.interval(),
+                    'original reconciled TAP restart intent differs')
+            shutdown=read_shutdown(self.journal,entry['shutdown_id'])
+            require(shutdown['phase']=='completed' and shutdown['original']==self.original
+                    and shutdown['proof']==entry['shutdown'], 'original TAP predecessor exit differs')
+            saved=deepcopy(value);saved.update(phase=self.handoff['phase'],acquisition=self.handoff['acquisition'])
+            saved.pop('observation_interval',None)
+            if 'observation_interval' in self.handoff:saved['observation_interval']=deepcopy(self.handoff['observation_interval'])
+            require(saved==self.handoff and value['observation_interval']==self.interval()
+                    and value['phase'] in ('released','acquired'), 'current TAP restart handoff changed')
+            if value['phase']=='acquired':
+                require(value['acquisition']['process_record_sha256']==fingerprint(definition['boot']['process_record']),
+                        'current TAP acquisition belongs to another QEMU')
         self.monitor._check()
-        return self.handoff
+        return value
 
     def register(self, operation):
         with self.journal.execution_lock:
@@ -439,8 +484,13 @@ class ReobservedTapEndpoints:
         value=self._source(operation)
         require(sources==value['tap_set']['items'],'complete original TAP set required')
         self.verify_interval(self.interval());self._links(value)
-        writers=self.taps._writers(value['tap_set'],self.original)
-        if writers:self.queues.reobserve_acquisition(value['acquisition'],self.monitor.context)
+        definition=self.definitions.read(operation)
+        writers=self.taps._writers(value['tap_set'],definition)
+        if writers:
+            if definition==self.original:self.queues.reobserve_acquisition(value['acquisition'],self.monitor.context)
+            else:
+                proof=self._descriptors(value,definition)
+                if value['phase']=='acquired':require(proof==value['acquisition'],'current acquired QEMU queues changed')
         # _writers requires the committed ordinary shutdown receipt when the
         # original QEMU has exited. The retained RTNL interval remains live.
         self._links(value);self.verify_interval(self.interval())
@@ -452,3 +502,55 @@ class ReobservedTapEndpoints:
         require(source in value['tap_set']['items'],'original TAP item required')
         all_items=self.observe_many(value['tap_set']['items'],operation)
         return all_items[value['tap_set']['items'].index(source)]
+
+    def _descriptors(self, value, definition):
+        names=sorted(item['spec']['tap']['name'] for item in value['tap_set']['items'])
+        def verify(names_requested,context):
+            require(names_requested==names and context==self.monitor.context,'current complete TAP set required')
+            self._source(value['id']);self._links(value);self.verify_interval(self.interval())
+            return dict(names=names,context_sha256=fingerprint(context),continuity_verified=True)
+        reader=self.descriptors_factory(self.process_factory(deepcopy(definition['boot']['process_record'])),verify_links=verify)
+        return reader.observe(names,self.monitor.context)
+
+    def prepare(self, operation):return self._source(operation)
+
+    def restart_boundary(self, definition):
+        from .vm_shutdown import stopped_proof
+        require(definition==self.original and self._source(self.handoff['id'])==self.handoff,
+                'original acquired TAP predecessor required')
+        stopped_proof(self.definitions,definition)
+        self.taps.observe(self.handoff['id'])
+        return deepcopy(self.handoff)
+
+    def commit_restart(self, definition, original):
+        require(self.journal.db.in_transaction and definition==self.original
+                and original==self.handoff and self._source(original['id'])==original,
+                'original atomic reobserved TAP restart required')
+        self.verify_interval(self.interval());self._links(original)
+        value=deepcopy(original);value.update(phase='released',acquisition=None,observation_interval=self.interval())
+        VMTapHandoff._save(self,value)
+
+    def release(self, operation):
+        value=self._source(operation);definition=self.definitions.read(operation)
+        require(definition!=self.original and definition['boot']['phase']=='armed'
+                and value['phase']=='released','original reconciled armed TAP release required')
+        self.taps.observe(operation)
+        return value
+
+    def acquire(self, operation):
+        value=self._source(operation);definition=self.definitions.read(operation)
+        require(definition!=self.original and definition['boot']['phase']=='monitored_paused'
+                and self.definitions.connection.lookupByUUIDString(definition['birth']['uuid']).state(0)[0]==3,
+                'original reconciled QEMU must remain monitored paused')
+        proof=self._descriptors(value,definition)
+        if value['phase']=='acquired':
+            require(value['acquisition']==proof,'current QEMU queue acquisition differs');return value
+        with self.journal.transaction():
+            require(self._source(operation)==value and self._descriptors(value,definition)==proof,
+                    'reconciled QEMU queues changed before acquisition commit')
+            value.update(phase='acquired',acquisition=proof);VMTapHandoff._save(self,value)
+        return self._source(operation)
+
+    def drain_for_exit(self, operation):
+        self.monitor.drain();value=self._source(operation)
+        self.verify_interval(self.interval());self._links(value)

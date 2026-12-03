@@ -11,7 +11,7 @@ from dnlab_runtime.qemu_process import QEMUExitWitness
 from dnlab_runtime.vm_shutdown import VMShutdownDriver
 from dnlab_runtime.vm_tap_device import TUNSETIFF
 from dnlab_runtime.vm_tap_retention import COMMANDS
-from test_vm_tap_handoff import handed, local, kernel, definition, template, instance, monitor_case
+from test_vm_tap_handoff import handed, local, kernel, definition, template, instance, monitor_case, reobserved_endpoints
 from test_vm_tap_link_events import packet
 
 
@@ -77,6 +77,51 @@ def test_original_shutdown_publishes_without_observing_dead_qemu_fds(stopped):
     assert s.driver.apply(s.id) == result and s.state['calls'] == 1
     assert all(device._fd is None for device in e.devices)
     assert e.handoff.read(e.operation)['phase'] == 'acquired'
+
+
+def test_reobserved_interval_retains_same_taps_across_qualified_restart(stopped):
+    from dnlab_runtime.vm_running_observation import VMRunningObservation
+    s=stopped;e=s.e;definitions=e.driver.definitions
+    current,monitor,_=reobserved_endpoints(e)
+    current.taps.writers=e.taps.writers
+    interval=current.register(e.operation)
+    def resources(value):
+        current.taps.observe(e.operation)
+        return dict(request_fingerprint=value['request_fingerprint'],session_sha256=value['session_sha256'],
+                    assets_verified=True,overlays_verified=True,endpoints_verified=True)
+    definitions.preflight=resources
+    view=VMRunningObservation(definitions,s.running,interval=interval,
+        verify_interval=current.verify_interval,observer=e.driver.observer)
+    shutdown=VMShutdownDriver(view,capability=s.driver.capability)
+    shutdown.prepare(s.id,e.operation,s.witness)
+    assert shutdown.apply(s.id,s.witness)['phase']=='completed'
+    old=definitions.read(e.operation);boundary=current.restart_boundary(old)
+    taps=deepcopy(current.taps.read(e.operation));ioctls=e.state['calls'][:]
+    value=deepcopy(old);value['boot']=e.driver._new_boot(old)
+    value['boot_history']=[dict(request_id='f'*32,boot=deepcopy(old['boot']),shutdown_id=s.id,
+        shutdown=shutdown.read(s.id)['proof'],events=dict(kind='reconciled-ordinary-shutdown-v1',interval=interval),
+        resources=deepcopy(boundary),next_source_id=value['boot']['source_id'])]
+    with definitions.journal.transaction():
+        current.commit_restart(old,boundary)
+        definitions._save(e.operation,value)
+    assert current._read(e.operation)['phase']=='released'
+    assert current.taps.observe(e.operation)==taps
+    record=deepcopy(old['boot']['process_record']);record['process']['pid']+=1;record['process']['start_ticks']+=1
+    reference=deepcopy(old['boot']['reference']);reference['process_sha256']=fingerprint(record['process'])
+    value['boot'].update(phase='monitored_paused',reference=reference,process_record=record)
+    with definitions.journal.transaction():definitions._save(e.operation,value)
+    e.boot['cpu']=3;s.state['exited']=False;e.control['descriptors']=True
+    definitions.connection.lookupByUUIDString(value['birth']['uuid']).active=1
+    current.taps.writers=lambda value:[deepcopy(record)]
+    acquired=current.acquire(e.operation)
+    assert acquired['phase']=='acquired' and acquired['items']==boundary['items']
+    assert acquired['acquisition']['process_record_sha256']==fingerprint(record)
+    assert acquired['observation_interval']==interval
+    assert current.taps.observe(e.operation)==taps
+    assert definitions.read(e.operation)['boot_history'][0]['resources']==boundary
+    assert e.state['calls']==ioctls
+    assert e.boot['starts']==e.boot['resumes']==1  # test acknowledges a new paused process, never creates a TAP
+    monitor.close()
 
 
 def test_next_boot_acquires_same_taps_without_reopening_creator_fds(stopped):
