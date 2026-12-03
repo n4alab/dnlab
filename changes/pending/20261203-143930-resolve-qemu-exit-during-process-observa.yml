@@ -1,0 +1,14 @@
+id: 20261203-143930-resolve-qemu-exit-during-process-observa
+type: bugfix
+title: Resolve QEMU exit during process observation
+description: Recheck the original pinned pidfd when QEMU exits between polling and
+  procfs observation, without treating missing process data or descriptor errors as
+  exit evidence.
+components:
+- runtime
+audience:
+- developer
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

@@ -154,6 +154,31 @@ def test_original_exit_witness_is_acquired_live_and_retired_without_signals(proc
     with pytest.raises(RuntimeErrorBase,match='retired'):witness.exited()
 
 
+@pytest.mark.parametrize('error',[Conflict('original live QEMU stat differs'),FileNotFoundError('stat')])
+def test_exit_during_live_observation_is_resolved_only_by_original_pidfd(process,error):
+    provider,record,state,_,_,_,_=process
+    with provider.exit_witness(record['birth']) as witness:
+        reference=witness.reference()
+        def exit_during_read():
+            state['events']=[(state['fds'][-1],select.POLLIN)]
+            raise error
+        witness._verify=exit_during_read
+        assert witness.exited()==dict(reference=reference,process=record['process'],exited=True)
+    closed(state)
+
+
+@pytest.mark.parametrize('events',[[],[(999,select.POLLIN)],[(999,select.POLLERR)]])
+def test_failed_live_observation_without_original_pidfd_exit_is_not_exit(process,events):
+    provider,record,state,_,_,_,_=process
+    with provider.exit_witness(record['birth']) as witness:
+        def failed_read():
+            state['events']=events
+            raise Conflict('synthetic identity conflict')
+        witness._verify=failed_read
+        with pytest.raises(Conflict):witness.exited()
+    closed(state)
+
+
 @pytest.mark.parametrize('event',[select.POLLERR,select.POLLNVAL,select.POLLHUP,
                                   select.POLLIN|select.POLLERR])
 def test_pidfd_errors_do_not_authorize_shutdown_completion(process,event):

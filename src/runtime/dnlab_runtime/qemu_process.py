@@ -116,8 +116,17 @@ class QEMUExitWitness:
         self._context()
         events = self._poll.poll(0)
         if not events:
-            self.verify_live()
-            return None
+            try:
+                self.verify_live()
+            except (Conflict, FileNotFoundError):
+                # Exit may become observable between poll and procfs reads.
+                # Only this same pinned pidfd can resolve that race; a missing
+                # or zombie proc entry alone is never evidence of exit.
+                events = self._poll.poll(0)
+                if not events:
+                    raise
+            else:
+                return None
         valid = (len(events) == 1 and events[0][0] == self._fd
                  and events[0][1] & select.POLLIN
                  and not events[0][1] & ~(select.POLLIN | select.POLLHUP))
