@@ -1,0 +1,14 @@
+id: 20261203-210009-bracket-readonly-vm-resource-checks-with
+type: internal
+title: Bracket readonly VM resource checks with complete writer censuses
+description: Reuse the verified writer set only inside one locked readonly resource
+  pass. Run complete process, service and inventory censuses at both boundaries, reject
+  generation or final writer changes, and discard the scoped proof on every exit.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

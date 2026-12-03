@@ -5,7 +5,7 @@ must come from original qualified service receipts; QEMU references come only
 from this journal's boot receipts. This is not a scan for arbitrary host file
 descriptors: exclusive runtime/storage ownership remains a separate preflight.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import os
 
@@ -83,6 +83,7 @@ class SessionWriterCensus:
         self.inventory,self.services,self.observe_services = inventory,deepcopy(services),observe_services
         self.services_sha256 = fingerprint(services)
         self.observer = observer or self._observer
+        self._layout = None
         require(callable(self.observer), 'original QEMU observer factory required')
         self._services()
 
@@ -137,12 +138,40 @@ class SessionWriterCensus:
         require(domain.state(0)[0] == 5 and self.definitions._ack(value, domain) == value['ack'],
                 'uncertain QEMU creation requires original boot recovery')
 
+    @contextmanager
+    def observe_layout(self, definition):
+        """Bracket one readonly resource pass with two complete censuses.
+
+        Nested disk/TAP observers see the same writer set under the execution
+        lock. Every definition remains bound; final process/service/inventory
+        checks must succeed before the caller can use the admission result.
+        No receipt survives this call, including an exceptional exit.
+        """
+        with self.journal.execution_lock:
+            operation=definition['birth']['creator_operation_id']
+            before=self._definitions()
+            require(self._layout is None and before.get(operation)==definition,
+                    'one original readonly writer observation pass required')
+            source=dict(id=operation,birth=deepcopy(definition['birth']),
+                        definition_sha256=definition['request_fingerprint'])
+            writers=self(source)
+            require(self._definitions()==before,'VM changed before readonly writer pass')
+            self._layout=dict(operation=operation,definitions=before,writers=deepcopy(writers))
+            try:yield
+            finally:self._layout=None
+            require(self(source)==writers and self._definitions()==before,
+                    'original writers changed during readonly resource pass')
+
     def __call__(self, storage):
         with self.journal.execution_lock:
             values = self._definitions();operation = storage['id']
             require(operation in values and storage['birth']==values[operation]['birth']
                     and storage['definition_sha256']==values[operation]['request_fingerprint'],
                     'original VM owner required for writer census')
+            if self._layout is not None:
+                require(operation==self._layout['operation'] and values==self._layout['definitions'],
+                        'original readonly writer pass generation changed')
+                return deepcopy(self._layout['writers'])
             # Reuse only this call's verified boot binding. Both process
             # inventories/services remain fresh, followed by a final session check.
             session_proof = self.definitions._session(values[operation])

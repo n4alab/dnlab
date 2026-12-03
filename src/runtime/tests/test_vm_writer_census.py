@@ -117,6 +117,39 @@ def test_no_guest_writer_with_only_original_daemons(census):
     assert driver.journal.db.total_changes==before
 
 
+def test_readonly_resource_pass_brackets_nested_readers_with_two_full_censuses(census,monkeypatch):
+    driver,storage,state,boot,definitions=census
+    writer=boot();original=definitions.read(storage['id']);calls=[];inventory=driver.inventory
+    def counted():calls.append(True);return inventory()
+    monkeypatch.setattr(driver,'inventory',counted)
+    before=definitions.journal.db.total_changes
+    with driver.observe_layout(original):
+        for _ in range(10):assert driver(storage)==[writer]
+        assert len(calls)==2
+    assert len(calls)==4 and definitions.journal.db.total_changes==before
+    assert driver(storage)==[writer] and len(calls)==6
+    assert driver._layout is None
+
+
+def test_foreign_writer_at_end_of_readonly_pass_refuses_admission(census):
+    driver,storage,state,boot,definitions=census
+    boot();original=definitions.read(storage['id']);before=definitions.journal.db.total_changes
+    with pytest.raises(TemplateError,match='unqualified process'):
+        with driver.observe_layout(original):
+            driver(storage)
+            state['rows'].append(dict(pid=9999,uids=[1001]*4,gids=[1001]*4,groups=[]))
+    assert driver._layout is None and definitions.journal.db.total_changes==before
+
+
+def test_readonly_pass_exception_cannot_leave_writer_receipt_cached(census):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
+    with pytest.raises(ValueError,match='consumer failed'):
+        with driver.observe_layout(original):
+            assert driver(storage)==[]
+            raise ValueError('consumer failed')
+    assert driver._layout is None and driver(storage)==[]
+
+
 @pytest.mark.parametrize('native_inventory', [False, True])
 def test_census_reuses_entry_proof_but_rechecks_each_call(census, monkeypatch, native_inventory):
     driver, storage, state, _, definitions = census
