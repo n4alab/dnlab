@@ -1,0 +1,15 @@
+id: 20261203-203024-reconnect-owned-running-vm-resources-for
+type: internal
+title: Reconnect owned running VM resources for ordinary shutdown
+description: Wire existing directory, overlay, writer census, console and shutdown
+  controllers to a fresh observation interval of an original completed TAP handoff.
+  Preserve original receipts and deny endpoint creation, formatter execution and provisioning
+  through this observer.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

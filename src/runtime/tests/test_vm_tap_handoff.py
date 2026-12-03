@@ -320,3 +320,55 @@ def test_management_fence_after_prepare_blocks_creator_close(handed):
     with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
     assert all(device._fd is not None for device in e.devices)
     assert not e.handoff.closed and e.boot['starts'] == e.boot['resumes'] == 0
+
+
+def reobserved_endpoints(e):
+    from dnlab_runtime.vm_tap_handoff import ReobservedTapEndpoints
+    monitor,state=monitor_case.__wrapped__()
+    monitor.runtime.journal=e.taps.journal
+    class Queues:
+        def __init__(self, process, *, verify_links):self.process=process
+        def reobserve_acquisition(self, acquisition, scope):
+            if not e.control['descriptors']:raise Conflict('original acquired queue missing')
+            return dict(kind='current-original-qemu-queues-v1',
+                acquisition_sha256=fingerprint(acquisition),
+                process_record_sha256=fingerprint(self.process.record),
+                context_sha256=fingerprint(scope),descriptors=deepcopy(acquisition['descriptors']),
+                historical_continuity_verified=False)
+    result=ReobservedTapEndpoints(e.taps.definitions,monitor=monitor,
+        inventory=e.taps.endpoints.inventory,read_context=e.taps.read_context,
+        preflight=e.taps.preflight,writers=e.taps.writers,
+        process_factory=lambda record:SimpleNamespace(record=record),descriptors_factory=Queues)
+    return result,monitor,state
+
+
+def test_reobserve_original_complete_handoff_without_lost_actor_or_monitor(handed,monkeypatch):
+    e=handed;e.driver.apply(e.operation)
+    handoff=deepcopy(e.handoff.read(e.operation));taps=deepcopy(e.taps.read(e.operation))
+    current,monitor,state=reobserved_endpoints(e)
+    def lost(*args):raise AssertionError('old creator/monitor must not be used')
+    monkeypatch.setattr(e.handoff.monitor,'_check',lost)
+    monkeypatch.setattr(e.handoff.endpoints,'_actor',lost)
+    interval=current.register(e.operation)
+    assert current.taps.observe(e.operation)==taps
+    assert not interval['historical_continuity_verified'] and len(interval['taps'])==len(taps['items'])
+    assert all(item['monitor_id']==monitor.id for item in interval['taps'])
+    assert e.handoff.read(e.operation)==handoff and not monitor.births
+    assert e.boot['starts']==e.boot['resumes']==1
+    for action in (current.create,current.recover):
+        with pytest.raises(Conflict):action()
+    monitor.close()
+
+
+@pytest.mark.parametrize('fault',['queue','link','replacement'])
+def test_reobserved_endpoint_refuses_changed_owned_resource(handed,fault):
+    e=handed;e.driver.apply(e.operation)
+    current,monitor,state=reobserved_endpoints(e);current.register(e.operation)
+    item=e.taps.read(e.operation)['items'][0]['spec']['tap']
+    if fault=='queue':e.control['descriptors']=False
+    elif fault=='link':e.state['links'][item['name']]['address']='02:00:00:00:00:ab'
+    else:state['queue'].extend([packet(kind=17,name=item['name'],index=item['ifindex']),
+                               packet(name=item['name'],index=item['ifindex'])])
+    with pytest.raises(RuntimeErrorBase):current.taps.observe(e.operation)
+    assert e.boot['starts']==e.boot['resumes']==1
+    monitor.close()

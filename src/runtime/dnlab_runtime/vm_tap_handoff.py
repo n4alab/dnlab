@@ -349,3 +349,106 @@ class VMTapHandoff:
                         'original QEMU must remain paused before acquisition commit')
                 value.update(phase='acquired',acquisition=proof);self._save(value)
             return self.read(operation)
+
+
+class ReobservedTapEndpoints:
+    """Readonly endpoints after loss of an already completed creator handoff.
+
+    Acquire a fresh RTNL interval while the recorded QEMU still owns all its
+    original queues. Never reconstruct the lost creator, close acknowledgement
+    or monitor. This capability has no endpoint creation/recovery/retirement.
+    """
+    _read = VMTapHandoff.read
+    _closed_proof = VMTapHandoff._closed_proof
+
+    def __init__(self, definitions, *, monitor, inventory, read_context, preflight,
+                 writers, process_factory=PinnedQEMUProcess, descriptors_factory=QEMUTapDescriptors):
+        from .vm_taps import VMTaps
+        require(isinstance(monitor,TapLinkEvents) and monitor.runtime.journal is definitions.journal
+                and monitor.socket is not None and callable(inventory)
+                and callable(process_factory) and callable(descriptors_factory),
+                'new retained TAP subscription and original process readers required')
+        self.definitions,self.journal,self.monitor=definitions,definitions.journal,monitor
+        self.inventory,self.process_factory,self.descriptors_factory=inventory,process_factory,descriptors_factory
+        self.taps=VMTaps(definitions,endpoints=self,read_context=read_context,preflight=preflight,writers=writers)
+        self.original=None;self.handoff=None;self.receipts=[];self.queues=None
+
+    @staticmethod
+    def create(*args):raise Conflict('reobserved TAP capability cannot create endpoints')
+
+    @staticmethod
+    def recover(*args):raise Conflict('reobserved TAP capability cannot recover creator commands')
+
+    def _links(self, value):
+        rows=self.inventory()
+        require(type(rows) is list,'complete current TAP inventory required')
+        for item in value['tap_set']['items']:
+            tap=item['spec']['tap'];expected=item['proof']['retention']['retained_proof']['link']
+            found=[row for row in rows if row['ifname']==tap['name'] or row['ifindex']==tap['ifindex']]
+            require(found==[expected], 'original acquired TAP kernel configuration changed')
+
+    def _source(self, operation):
+        require(self.original is not None and self.handoff is not None
+                and operation==self.handoff['id']
+                and self.definitions.read(operation)==self.original
+                and self._read(operation)==self.handoff,
+                'original reobserved TAP lineage changed')
+        self.monitor._check()
+        return self.handoff
+
+    def register(self, operation):
+        with self.journal.execution_lock:
+            require(self.original is None, 'reobserved TAP capability cannot be registered twice')
+            value=self._read(operation);definition=self.definitions.read(operation)
+            require(value['phase']=='acquired' and definition['boot']['phase']=='running'
+                    and all(item['phase']=='released' for item in value['items'])
+                    and value['acquisition']['process_record_sha256']==fingerprint(definition['boot']['process_record'])
+                    and value['tap_set']['context']==self.monitor.context,
+                    'complete original running QEMU handoff required')
+            self.definitions._fence(definition);self.definitions._session(definition)
+            self._links(value)
+            # The ordinary continuity callback must never be used to claim
+            # the lost monitor. Only explicit acquired-queue observation runs.
+            def lost(*args):raise Conflict('historical TAP event continuity unavailable')
+            self.queues=self.descriptors_factory(
+                self.process_factory(deepcopy(definition['boot']['process_record'])),verify_links=lost)
+            def observe():
+                self._links(value)
+                return self.queues.reobserve_acquisition(value['acquisition'],self.monitor.context)
+            receipts=[self.monitor.reobserve_acquired(item['link_birth'],value['acquisition'],
+                       observe_acquisition=observe) for item in value['items']]
+            require(self._read(operation)==value and self.definitions.read(operation)==definition,
+                    'original TAP acquisition changed during reobservation')
+            self.original,self.handoff,self.receipts=deepcopy(definition),deepcopy(value),receipts
+            self._links(value);self.verify_interval(self.interval())
+            return self.interval()
+
+    def interval(self):
+        require(self.original is not None and self.receipts,'current TAP interval not registered')
+        return dict(kind='reobserved-running-vm-v1',original_sha256=fingerprint(self.original),
+                    taps=deepcopy(self.receipts),historical_continuity_verified=False)
+
+    def verify_interval(self, interval):
+        require(interval==self.interval(),'original current TAP interval differs')
+        self._source(self.handoff['id'])
+        for receipt in self.receipts:
+            self.monitor.verify_reobserved(receipt,pump=not self.journal.db.in_transaction)
+        return fingerprint(interval)
+
+    def observe_many(self, sources, operation):
+        value=self._source(operation)
+        require(sources==value['tap_set']['items'],'complete original TAP set required')
+        self.verify_interval(self.interval());self._links(value)
+        writers=self.taps._writers(value['tap_set'],self.original)
+        if writers:self.queues.reobserve_acquisition(value['acquisition'],self.monitor.context)
+        # _writers requires the committed ordinary shutdown receipt when the
+        # original QEMU has exited. The retained RTNL interval remains live.
+        self._links(value);self.verify_interval(self.interval())
+        self._source(operation)
+        return [deepcopy(item['proof']) for item in sources]
+
+    def observe(self, source, operation):
+        value=self._source(operation)
+        require(source in value['tap_set']['items'],'original TAP item required')
+        all_items=self.observe_many(value['tap_set']['items'],operation)
+        return all_items[value['tap_set']['items'].index(source)]
