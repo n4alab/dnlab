@@ -172,8 +172,16 @@ class VMTaps:
         observation=(observe_layout([item['spec']['tap'] for item in items])
                      if items and callable(observe_layout) else nullcontext())
         with observation:
-            for item in items:
-                observed=self.endpoints.observe(deepcopy(item),value['id'])
+            observe_many=getattr(self.endpoints,'observe_many',None)
+            observed_items=observe_many(deepcopy(items),value['id']) if callable(observe_many) else NotImplemented
+            if observed_items is NotImplemented:
+                # Preserve the first-conflict boundary of individual observers.
+                pairs=((item,self.endpoints.observe(deepcopy(item),value['id'])) for item in items)
+            else:
+                require(type(observed_items) is list and len(observed_items)==len(items),
+                        'complete original VM TAP endpoint observations required')
+                pairs=zip(items,observed_items)
+            for item, observed in pairs:
                 if item['phase']=='prepared' and observed is not None:raise Conflict('VM TAP identity occupied; no adoption')
                 if item['phase']=='retained' and observed!=item['proof']:
                     raise Conflict('original retained VM TAP missing or replaced')

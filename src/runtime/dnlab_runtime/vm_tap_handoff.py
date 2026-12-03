@@ -39,6 +39,12 @@ class HandoffTapEndpoints(LocalTapEndpoints):
                     'explicit TAP handoff required before original VM start')
         return super().observe(item, operation)
 
+    def observe_many(self, items, operation):
+        self.monitor._check()
+        if self.handoff is not None and self.handoff.exists(operation):
+            return self.handoff.observe_many(items, operation)
+        return NotImplemented
+
     def retirement_lease(self, item, operation, *, preflight):
         require(self.handoff is None or not self.handoff.exists(operation),
                 'handed-off TAP requires its separate qualified retirement')
@@ -154,6 +160,19 @@ class VMTapHandoff:
 
     def observe_item(self, source, operation):
         value = self.read(operation);definition = self._source(value)
+        return self._observe_item(value, definition, source)
+
+    def observe_many(self, sources, operation):
+        """One readonly pass, bracketed by fresh session and actor checks."""
+        value = self.read(operation);definition = self._source(value)
+        require(sources == value['tap_set']['items'], 'complete original TAP handoff observation required')
+        result = [self._observe_item(value, definition, source) for source in sources]
+        require(self._source(value) == definition and self.read(operation) == value,
+                'original TAP handoff changed during observation')
+        return result
+
+    def _observe_item(self, value, definition, source):
+        operation = value['id']
         matches = [(item, original) for item, original in zip(value['items'],value['tap_set']['items'])
                    if original == source]
         require(len(matches) == 1, 'original TAP handoff item required')

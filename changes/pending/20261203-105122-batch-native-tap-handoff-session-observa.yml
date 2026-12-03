@@ -1,0 +1,16 @@
+id: 20261203-105122-batch-native-tap-handoff-session-observa
+type: bugfix
+title: Batch native TAP handoff session observations
+description: Observe the complete retained TAP set within fresh session and actor
+  checks before and after each readonly pass, instead of repeating the same session
+  proof for every interface. Preserve per-link kernel and descriptor checks, writer
+  fences, original close acknowledgements and recovery behavior. Do not cache proofs
+  between calls.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

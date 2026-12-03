@@ -232,6 +232,15 @@ def test_host_writer_appearing_during_inventory_invalidates_preflight(taps,monke
     assert state['creates']==[] and driver.read(value['id'])==value
 
 
+@pytest.mark.parametrize('result', [None, []])
+def test_incomplete_endpoint_batch_cannot_authorize_creation(taps,monkeypatch,result):
+    driver,value,state,_,_,_,_=taps
+    monkeypatch.setattr(driver.endpoints,'observe_many',lambda *args:result,raising=False)
+    with pytest.raises(RuntimeErrorBase,match='complete original VM TAP endpoint observations'):
+        driver._check(value,mutate=True)
+    assert state['creates']==[] and driver.read(value['id'])==value
+
+
 def test_running_original_qemu_can_observe_retained_taps_with_writer_proof(taps,definition,monkeypatch):
     driver,value,state,_,definitions,_,_=taps
     retained=driver.apply(value['id'])

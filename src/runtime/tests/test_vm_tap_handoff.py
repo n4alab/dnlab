@@ -8,9 +8,29 @@ from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_qemu_boot_factory import _QualifiedBoot
 from dnlab_runtime.vm_tap_device import TUNSETIFF
 from dnlab_runtime.vm_tap_handoff import HandoffTapEndpoints, VMTapHandoff
-from test_vm_tap_local import local, kernel, definition, template, instance
+from test_vm_tap_local import local, kernel, definition
+from test_vm_template import template as template_fixture, instance as instance_fixture
 from test_vm_tap_link_events import case as monitor_case, packet
 from test_vm_boot import boot as boot_fixture
+
+
+@pytest.fixture
+def template(request):
+    value = template_fixture.__wrapped__()
+    for index in range(2, getattr(request, 'param', 2)):
+        value['hardware']['nics'].append(dict(id='p'+str(index), model='e1000',
+            guest_name='GigabitEthernet0/'+str(index), role='data',
+            address=dict(bus=0, slot=5+index, function=0)))
+    return value
+
+
+@pytest.fixture
+def instance(request):
+    value = instance_fixture.__wrapped__()
+    for index in range(2, getattr(request, 'param', 2)):
+        value['interfaces']['p'+str(index)] = dict(tap='dt-port'+str(index),
+            mac='02:00:00:00:00:'+format(index+1, '02x'), mtu=1500, link_state='down')
+    return value
 
 
 @pytest.fixture
@@ -84,6 +104,69 @@ def test_real_boot_closes_original_creators_then_acquires_before_resume(handed):
     assert e.driver.apply(e.operation) == result
     assert e.boot['starts'] == e.boot['resumes'] == 1
     assert e.state['calls'].count(TUNSETIFF) == len(e.devices)
+
+
+@pytest.mark.parametrize('template,instance', [(9, 9)], indirect=True)
+def test_complete_handoff_observation_brackets_nine_links_with_two_source_checks(handed, monkeypatch):
+    e = handed; original = e.handoff._source; calls = []
+    def source(value):
+        calls.append(True)
+        return original(value)
+    monkeypatch.setattr(e.handoff, '_source', source)
+    expected = deepcopy(e.taps.read(e.operation))
+    assert len(expected['items']) == 9
+    assert e.taps.observe(e.operation) == expected
+    assert len(calls) == 2
+    assert e.taps.observe(e.operation) == expected
+    assert len(calls) == 4
+    assert all(device._fd is not None for device in e.devices)
+    assert e.boot['starts'] == 0
+
+
+@pytest.mark.parametrize('fault', ['actor', 'session', 'fence', 'handoff'])
+def test_complete_handoff_observation_rejects_changes_after_last_link(handed, monkeypatch, fault):
+    e = handed; original = e.handoff._observe_item
+    last = e.taps.read(e.operation)['items'][-1]
+    def observe(value, definition, source):
+        proof = original(value, definition, source)
+        if source == last:
+            if fault == 'actor':
+                e.state['actor_alive'] = False
+            elif fault == 'session':
+                changed = e.taps.definitions.session.proof()
+                changed['daemon']['start_ticks'] += 1
+                monkeypatch.setattr(e.taps.definitions.session, 'observe', lambda: changed)
+            elif fault == 'fence':
+                from test_vm_definition_fences import install_fence
+                with e.handoff.journal.transaction():install_fence(e.handoff.journal, 'held')
+            else:
+                changed = e.handoff.read(e.operation)
+                changed['phase'] = 'releasing'; changed['items'][0]['phase'] = 'close_requested'
+                with e.handoff.journal.transaction():e.handoff._save(changed)
+        return proof
+    monkeypatch.setattr(e.handoff, '_observe_item', observe)
+    with pytest.raises(RuntimeErrorBase):e.taps.observe(e.operation)
+    assert all(device._fd is not None for device in e.devices)
+    assert not e.handoff.closed and e.boot['starts'] == e.boot['resumes'] == 0
+
+
+def test_handoff_batch_requires_the_complete_original_interface_order(handed):
+    e = handed; items = e.taps.read(e.operation)['items']
+    for changed in (items[:-1], list(reversed(items))):
+        with pytest.raises(RuntimeErrorBase, match='complete original TAP handoff'):
+            e.handoff.endpoints.observe_many(changed, e.operation)
+    assert all(device._fd is not None for device in e.devices)
+
+
+def test_before_handoff_the_first_conflict_prevents_later_descriptor_reads(handed):
+    e = handed;items = e.taps.read(e.operation)['items']
+    e.handoff.journal.db.execute('DELETE FROM vm_tap_handoffs')
+    e.handoff.journal.db.execute('DELETE FROM vm_tap_creators WHERE id=?',
+                                (items[0]['spec']['tap']['nonce'],))
+    before = e.state['calls'][:]
+    with pytest.raises(RuntimeErrorBase):e.taps.observe(e.operation)
+    assert e.state['calls'] == before
+    assert all(device._fd is not None for device in e.devices)
 
 
 def test_missing_qemu_acquisition_keeps_guest_paused(handed):
