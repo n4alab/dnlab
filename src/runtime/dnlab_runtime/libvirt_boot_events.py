@@ -317,16 +317,19 @@ class LibvirtBootEvents:
         self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
                                 (canonical(source),fingerprint(source),source['id']))
 
-    def host_restore_boundary(self, value, observation):
+    def host_restore_boundary(self, value, observation, *, prepared=None):
         """New observation interval after host shutdown, never guest-stop proof."""
         source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
         current=self.definitions.session.proof()
-        require(self.definitions.read(value['birth']['creator_operation_id'])==value
+        require(self.definitions.read(value['birth']['creator_operation_id'])==(value if prepared is None else prepared)
                 and source['birth']==value['birth'] and tracked['birth']==value['birth']
                 and source['request_fingerprint']==value['request_fingerprint']
                 and source['reference_sha256']==fingerprint(value['boot']['reference'])
                 and source['process_record_sha256']==fingerprint(value['boot']['process_record'])
-                and source['phase'] in ('active','recovery_required')
+                and ((prepared is None and source['phase'] in ('active','recovery_required'))
+                     or (prepared is not None and source['phase']=='stopped' and tracked['phase']=='stopped'
+                         and tracked['successor_source_id']==prepared['boot']['source_id']
+                         and prepared['host_restore']['original']==value))
                 and source['collector_id']!=self.id and source['feed_id']!=self.feed.id
                 and tracked['monitor_id']!=self.tracker.monitor_id
                 and tracked['original']['process']==value['boot']['process_record']['process']

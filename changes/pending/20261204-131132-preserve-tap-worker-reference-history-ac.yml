@@ -1,0 +1,15 @@
+id: 20261204-131132-preserve-tap-worker-reference-history-ac
+type: bugfix
+title: Preserve TAP worker reference history across explicit VM host restore
+description: Archive the original TAP runtime command with the host-ended endpoint
+  records and refresh a lost pre-start observation only when no creator or boot monitor
+  was released. Preserve the prepared source, disk and request identities and retain
+  superseded intervals as history.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

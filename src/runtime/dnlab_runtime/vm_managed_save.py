@@ -118,7 +118,93 @@ def _tap_history(definitions, original):
                 'original TAP retention history differs')
         retained.append(row)
     result['vm_tap_retention_intents']=retained
+    result['vm_runtime_references']=_original_tap_reference(definitions,original,result)
     return result
+
+
+def _original_tap_reference(definitions, original, history):
+    from .libvirt_account_commands import reference_proof
+    operation=original['birth']['creator_operation_id']
+    rows=[dict(row) for row in definitions.journal.db.execute(
+        'SELECT * FROM vm_runtime_references WHERE operation_id=?',(operation,))]
+    require(len(rows)==1,'original TAP runtime reference missing')
+    row=rows[0];value=json.loads(row['payload'])
+    actor=json.loads(history['vm_tap_actors'][0]['payload'])
+    reference_proof(value['reference'],value['command'])
+    require(fingerprint(value)==row['fingerprint'] and value['id']==row['id']==value['reference']['token']
+            and value['birth']==original['birth'] and row['domain_uuid']==original['birth']['uuid']
+            and value['command']==actor['command'] and value['reference']==actor['reference']
+            and value['command']['operation_id']==operation
+            and value['reference']['process_record']['boot_id']==original['boot']['process_record']['process']['boot_id'],
+            'original historical TAP runtime reference differs')
+    return rows
+
+
+def reobserve_prepared_restore(driver, operation, *, observe):
+    """Refresh a lost collector only before any new TAP creator or VM start.
+
+    The VM/source ID, saved RAM and prepared endpoint requests stay fixed.
+    Superseded empty observation intervals are retained inside the boundary;
+    no old event feed, runtime reference or worker is adopted.
+    """
+    definitions=driver.definitions;journal=definitions.journal
+    require(callable(observe),'live original managed-restore observer required')
+    with journal.execution_lock:
+        value=definitions.read(operation);boot=driver._boot(value)
+        recovery=value.get('host_restore')
+        require(recovery is not None and boot['phase']=='prepared' and boot['source_ack'] is None
+                and recovery['next_source_id']==boot['source_id'],
+                'only an unarmed original host restore can be reobserved')
+        definitions._fence(value);definitions._session(value);driver._inactive(value)
+        row=journal.db.execute('SELECT payload,fingerprint FROM vm_tap_intents WHERE id=?',(operation,)).fetchone()
+        require(row is not None,'original prepared replacement TAP set required')
+        taps=json.loads(row['payload'])
+        require(fingerprint(taps)==row['fingerprint'] and taps['birth']==value['birth']
+                and taps['phase']=='prepared' and all(item['phase']=='prepared' and item['proof'] is None
+                                                       for item in taps['items']),
+                'TAP creation already requested; original worker recovery required')
+        def untouched():
+            for table,column,key in (('vm_tap_actors','id',operation),('vm_tap_handoffs','id',operation),
+                    ('vm_tap_creators','operation_id',operation),
+                    ('vm_libvirt_boot_sources','id',boot['source_id']),('vm_event_streams','id',boot['source_id'])):
+                require(journal.db.execute(f'SELECT 1 FROM {table} WHERE {column}=?',(key,)).fetchone() is None,
+                        'original restore already released a creator or boot monitor')
+            require(journal.db.execute('SELECT fingerprint FROM vm_tap_intents WHERE id=?',
+                                        (operation,)).fetchone()[0]==row['fingerprint'],
+                    'original prepared replacement TAP set changed')
+        untouched()
+        require(observe(deepcopy(recovery['original']))==recovery['observation'],
+                'original host restore resources changed during reobservation')
+        references=list(journal.db.execute('SELECT id FROM vm_runtime_references WHERE operation_id=?',(operation,)))
+        old_reference=(_original_tap_reference(definitions,recovery['original'],recovery['tap_history'])
+                       if references else [])
+        boundary=driver.source.host_restore_boundary(deepcopy(recovery['original']),
+                    deepcopy(recovery['observation']),prepared=deepcopy(value))
+        if recovery['events']['feed_id']==boundary['feed_id']:
+            require(recovery['events']==boundary,'original prepared restore interval changed')
+            return value
+        boundary['previous_boundary']=deepcopy(recovery['events'])
+        updated=deepcopy(value);updated['host_restore']['events']=deepcopy(boundary)
+        require(updated['boot_history'][-1]['next_source_id']==boot['source_id'],
+                'original prepared restore predecessor changed')
+        updated['boot_history'][-1]['events']=deepcopy(boundary)
+        if old_reference:
+            require('vm_runtime_references' not in recovery['tap_history'],
+                    'historical TAP reference already archived; no replacement adoption')
+            updated['host_restore']['tap_history']['vm_runtime_references']=old_reference
+        host_restore_binding(updated)
+        with journal.transaction():
+            require(definitions.read(operation)==value,'original restore changed before observation refresh')
+            untouched();definitions._fence(value);definitions._session(value);driver._inactive(value)
+            require(observe(deepcopy(recovery['original']))==recovery['observation'],
+                    'original restore resources changed at observation commit')
+            untouched();definitions._fence(value)
+            if old_reference:
+                require(_original_tap_reference(definitions,recovery['original'],recovery['tap_history'])==old_reference,
+                        'historical runtime reference changed during observation refresh')
+                journal.db.execute('DELETE FROM vm_runtime_references WHERE id=?',(old_reference[0]['id'],))
+            definitions._save(operation,updated)
+        return definitions.read(operation)
 
 
 def prepare_host_restore(driver, operation, request_id, *, previous_session, observe):

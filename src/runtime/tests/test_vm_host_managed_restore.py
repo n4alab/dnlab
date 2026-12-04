@@ -38,10 +38,20 @@ def interrupted(event_boot, monkeypatch):
         journal.db.execute(f'CREATE TABLE {table} (id TEXT PRIMARY KEY,domain_uuid TEXT,payload TEXT,fingerprint TEXT)')
         value=taps if table=='vm_tap_intents' else dict(id=e.operation,birth=original['birth'])
         if table=='vm_tap_handoffs':value['tap_set']=deepcopy(taps)
-        if table=='vm_tap_actors':value['command']=dict(birth=original['birth'],operation_id=e.operation)
+        if table=='vm_tap_actors':
+            value['command']=dict(birth=original['birth'],operation_id=e.operation)
+            value['reference']=dict(token='9'*32,command_sha256=fingerprint(value['command']),
+                process_record=dict(boot_id=previous['daemon']['boot_id'],pid=321,start_ticks=111,uid=0,gid=0,
+                                    executable_sha256='1'*64,namespace_sha256='2'*64))
+            actor=deepcopy(value)
         journal.db.execute(f'INSERT INTO {table} VALUES(?,?,?,?)',
             (e.operation,original['birth']['uuid'],canonical(value),fingerprint(value)))
     journal.db.execute('CREATE TABLE vm_tap_ifindices (ifindex INTEGER PRIMARY KEY,operation_id TEXT,interface_name TEXT)')
+    journal.db.execute('CREATE TABLE vm_runtime_references (id TEXT PRIMARY KEY,operation_id TEXT UNIQUE,domain_uuid TEXT UNIQUE,payload TEXT,fingerprint TEXT)')
+    reference=dict(id=actor['reference']['token'],birth=original['birth'],epoch_id='a'*32,epoch_sha256='b'*64,
+                   command=actor['command'],reference=actor['reference'])
+    journal.db.execute('INSERT INTO vm_runtime_references VALUES(?,?,?,?,?)',
+        (reference['id'],e.operation,original['birth']['uuid'],canonical(reference),fingerprint(reference)))
     journal.db.execute('CREATE TABLE vm_tap_creators (id TEXT PRIMARY KEY,operation_id TEXT,payload TEXT,fingerprint TEXT)')
     journal.db.execute('CREATE TABLE vm_tap_retention_intents (id TEXT PRIMARY KEY,nonce TEXT,payload TEXT,fingerprint TEXT)')
     for index,name in enumerate(names):
@@ -135,6 +145,12 @@ def test_persistent_directory_observation_uses_new_context_only_for_exact_origin
 
 def test_new_tap_intent_uses_same_nic_names_with_fresh_nonce_and_ifindex(interrupted):
     e=interrupted;value=prepare(e)
+    prepared,requests=prepare_new_taps(e,value)
+    assert prepared['phase']=='prepared' and [item['spec']['tap'] for item in prepared['items']]==requests
+    assert e.driver.definitions.read(e.e.operation)==value
+
+
+def prepare_new_taps(e,value):
     context=dict(boot_id=e.context['boot_id'],**e.context['namespaces']['net'])
     def preflight(source):
         return dict(definition_sha256=source['definition_sha256'],session_sha256=value['session_sha256'],
@@ -144,30 +160,78 @@ def test_new_tap_intent_uses_same_nic_names_with_fresh_nonce_and_ifindex(interru
     requests=[dict(name=name,ifindex=index+501,nonce=f'{index+50:032x}',vnet_header=True)
               for index,name in enumerate(e.observed['taps_absent'])]
     prepared=taps.prepare(e.e.operation,context,requests)
-    assert prepared['phase']=='prepared' and [item['spec']['tap'] for item in prepared['items']]==requests
-    assert e.driver.definitions.read(e.e.operation)==value
+    return prepared,requests
+
+
+@pytest.mark.parametrize('fault',[None,'creator','creating','resources'])
+def test_unarmed_restore_refreshes_only_lost_interval_and_archives_original_reference(interrupted,monkeypatch,fault):
+    from dnlab_runtime.vm_managed_save import reobserve_prepared_restore
+    e=interrupted;value=prepare(e);prepare_new_taps(e,value)
+    # Reproduce the operational predecessor that had not archived this row.
+    original_reference=value['host_restore']['tap_history'].pop('vm_runtime_references')[0]
+    with e.driver.journal.transaction():
+        e.driver.definitions._save(e.e.operation,value)
+        e.driver.journal.db.execute('INSERT INTO vm_runtime_references VALUES(?,?,?,?,?)',
+            tuple(original_reference[k] for k in ('id','operation_id','domain_uuid','payload','fingerprint')))
+    feed=type(e.feed)();feed.id='c'*32;feed.queue=[];feed.sequence=0;feed.acknowledged=0
+    source=LibvirtBootEvents(e.driver.definitions,feed,runtime=SimpleNamespace(check=lambda:dict(epoch='third-epoch')),
+        observer=e.driver.observer,clock=lambda:e.e.control['clock'],pause=e.source.pause,timeout=.03)
+    driver=VMBootDriver(e.driver.definitions,source=source,capture_started=e.driver.capture_started,
+                       observer=e.driver.observer,managed_save_observer=e.driver.managed_save_observer)
+    db=driver.journal.db
+    if fault=='creator':
+        actor=json.loads(value['host_restore']['tap_history']['vm_tap_actors'][0]['payload'])
+        db.execute('INSERT INTO vm_tap_actors VALUES(?,?,?,?)',
+            (e.e.operation,value['birth']['uuid'],canonical(actor),fingerprint(actor)))
+    if fault=='creating':
+        row=db.execute('SELECT payload FROM vm_tap_intents WHERE id=?',(e.e.operation,)).fetchone()
+        taps=json.loads(row['payload']);taps['phase']='creating';taps['items'][0]['phase']='create_requested'
+        db.execute('UPDATE vm_tap_intents SET payload=?,fingerprint=? WHERE id=?',
+                   (canonical(taps),fingerprint(taps),e.e.operation))
+    observation=deepcopy(e.observed)
+    if fault=='resources':observation['writers_absent']=False
+    if fault:
+        with pytest.raises(RuntimeErrorBase):
+            reobserve_prepared_restore(driver,e.e.operation,observe=lambda value:deepcopy(observation))
+        assert driver.definitions.read(e.e.operation)==value
+        assert db.execute('SELECT 1 FROM vm_runtime_references').fetchone() is not None
+        return
+    result=reobserve_prepared_restore(driver,e.e.operation,observe=lambda value:deepcopy(observation))
+    assert result['boot']==value['boot'] and result['ack']==value['ack']
+    assert result['host_restore']['events']['feed_id']==feed.id
+    assert result['host_restore']['events']['previous_boundary']==value['host_restore']['events']
+    assert result['host_restore']['tap_history']['vm_runtime_references']==[original_reference]
+    assert result['boot_history'][-1]['events']==result['host_restore']['events']
+    assert db.execute('SELECT 1 FROM vm_runtime_references').fetchone() is None
+    assert e.e.state['starts']==e.e.state['resumes']==1
+    result=run_restore(e,driver,source,feed,monkeypatch)
+    assert result['boot']['phase']=='running' and result['boot']['source_id']==value['boot']['source_id']
 
 
 def test_restored_boot_uses_new_collector_without_inventing_guest_stop(interrupted,monkeypatch):
     e=interrupted;value=prepare(e);state=e.e.state
     old_source=e.source._stored_source(e.original['boot']['source_id'])
     assert old_source['phase']=='stopped' and 'no ordinary guest shutdown' in old_source['reason']
-    state['tracker']=e.source.tracker
-    e.e.process.update(boot_id=CURRENT_BOOT,start_ticks=5679)
-    def start(self, flags):
-        assert flags==1;self.active=1;state.update(cpu=3,starts=state['starts']+1,managed_save=0)
-        e.feed.emit(2,2);e.feed.emit(3,0);return 0
-    def resume(self):
-        state.update(cpu=1,resumes=state['resumes']+1);e.feed.emit(4,0);return 0
-    monkeypatch.setattr(type(e.domain),'createWithFlags',start)
-    monkeypatch.setattr(type(e.domain),'resume',resume)
-    capture=e.driver.capture_started
-    def captured(value,domain):
-        e.source.creation_request(value,domain)
-        return capture(value,domain)
-    e.driver.capture_started=captured
-    result=e.driver.apply(e.e.operation)
+    result=run_restore(e,e.driver,e.source,e.feed,monkeypatch)
     assert result['boot']['phase']=='running' and result['boot']['source_id']==value['boot']['source_id']
     assert e.source.tracker.read(result['boot']['source_id'])['monitor_id']==e.source.tracker.monitor_id
     assert result['host_restore']['original']==e.original and result['boot_history'][-1]['shutdown_id'] is None
     assert state['starts']==state['resumes']==2
+
+
+def run_restore(e,driver,source,feed,monkeypatch):
+    state=e.e.state;state['tracker']=source.tracker
+    e.e.process.update(boot_id=CURRENT_BOOT,start_ticks=5679)
+    def start(self, flags):
+        assert flags==1;self.active=1;state.update(cpu=3,starts=state['starts']+1,managed_save=0)
+        feed.emit(2,2);feed.emit(3,0);return 0
+    def resume(self):
+        state.update(cpu=1,resumes=state['resumes']+1);feed.emit(4,0);return 0
+    monkeypatch.setattr(type(e.domain),'createWithFlags',start)
+    monkeypatch.setattr(type(e.domain),'resume',resume)
+    capture=driver.capture_started
+    def captured(value,domain):
+        source.creation_request(value,domain)
+        return capture(value,domain)
+    driver.capture_started=captured
+    return driver.apply(e.e.operation)
