@@ -114,6 +114,22 @@ def test_original_services_and_proof_are_available_without_opening_sdk(vm_sessio
     assert session.services()['dnlab-libvirtd.service']['pid'] != 1
 
 
+def test_completed_receipt_is_derived_once_but_digest_and_live_services_stay_fresh(vm_session,monkeypatch):
+    import tools.libvirt_vm_session as module
+    original=module.validate_ready;calls=[]
+    def validate(value):calls.append(fingerprint(value));return original(value)
+    monkeypatch.setattr(module,'validate_ready',validate)
+    session=vm_session.construct()
+    session.proof();session.check();session.services()
+    assert calls==[session.activation_sha256]
+    vm_session.state['services']['dnlab-libvirtd.service']['process']['start_ticks']+=1
+    with pytest.raises(RuntimeErrorBase):session.check()
+    vm_session.state['services']['dnlab-libvirtd.service']['process']['start_ticks']-=1
+    vm_session.state['activation']['phase']='failed'
+    with pytest.raises(RuntimeErrorBase,match='activation changed'):session.check()
+    assert calls==[session.activation_sha256]
+
+
 def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session, monkeypatch):
     session = vm_session.construct()
     original, calls = session.observer.unit_reader, []

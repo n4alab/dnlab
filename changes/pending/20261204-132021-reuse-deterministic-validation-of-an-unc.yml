@@ -1,0 +1,14 @@
+id: 20261204-132021-reuse-deterministic-validation-of-an-unc
+type: bugfix
+title: Reuse deterministic validation of an unchanged completed libvirt activation
+description: Derive the completed activation schema and inventory once for its exact
+  digest while rechecking the full receipt digest and all live service, process, socket
+  and configuration observations on each session check.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

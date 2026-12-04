@@ -28,6 +28,7 @@ class NativeVMSession:
                 and callable(socket_reader) and callable(getattr(socket_reader, 'pin', None)),
                 'original dedicated service and source observation providers required')
         self.activation_id, self.activation_sha256 = activation_id, activation_sha256
+        self._validated_activation = None
         self.read_activation, self.verify_source = read_activation, verify_source
         self.root, self.pins, self.sockets = root, pins, socket_reader
         info = os.fstat(root)
@@ -59,8 +60,15 @@ class NativeVMSession:
 
     def _activation(self):
         value = self.read_activation(self.activation_id)
-        require(fingerprint(value) == self.activation_sha256
-                and value['id'] == self.activation_id and value['phase'] in ('ready_empty','ready_owned')
+        observed = fingerprint(value)
+        require(observed == self.activation_sha256 and value['id'] == self.activation_id,
+                'original completed dedicated activation changed')
+        # This completed receipt is immutable data. Recheck its entire digest
+        # on every read, but derive its deterministic schema/inventory only
+        # once for these exact bytes. Live units, processes, sockets, files and
+        # context remain freshly observed by check()/proof() on every call.
+        if self._validated_activation == observed:return value
+        require(value['phase'] in ('ready_empty','ready_owned')
                 and value['installation_sha256'] == fingerprint(value['installation']),
                 'original completed dedicated activation changed')
         expected = steps(value['installation']['profile'])
@@ -70,6 +78,7 @@ class NativeVMSession:
                     'all original dedicated start receipts required')
             SessionActivation._receipt(value, item, item['proof'])
         validate_ready(value)
+        self._validated_activation = observed
         return value
 
     def _source(self):
