@@ -30,7 +30,7 @@ def safe_path(value):
 
 def render_profile(session, *, libvirt_version, account_name, group_name, kvm_gid,
                    binaries, config_root='/etc/dnlab/libvirt', layout_version=1, driver_config_root=None,
-                   activation_policy=None):
+                   activation_policy=None, host_shutdown_policy=None):
     session = DedicatedSession(session, lambda: None).profile
     require(all(isinstance(name, str) and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name)
                 and name != 'root' for name in (account_name, group_name)), 'dedicated account names required')
@@ -51,6 +51,10 @@ def render_profile(session, *, libvirt_version, account_name, group_name, kvm_gi
             'explicit supported service activation policy required')
     require(activation_policy is None or layout_version == 2,
             'explicit activation policy requires version 2 layout')
+    require(host_shutdown_policy in (None,'managed-save-explicit-resume-v1'),
+            'explicit supported host shutdown policy required')
+    require(host_shutdown_policy is None or layout_version==2,
+            'host shutdown policy requires private mutable driver layout')
     driver_base = config
     if layout_version == 1:
         require(driver_config_root is None, 'historical layout cannot acquire new driver paths')
@@ -96,7 +100,13 @@ def render_profile(session, *, libvirt_version, account_name, group_name, kvm_gi
         add('/etc/systemd/system/dnlab-' + role + '.service', '\n'.join(unit))
     add(config + '/libvirtd.conf', '# dNLab dedicated non-root session\n'
         'listen_tcp = 0\nlisten_tls = 0\nunix_sock_rw_perms = "0700"\nauth_unix_rw = "none"\n')
-    add(driver_base + '/qemu.conf', '# Dedicated session: disks remain owned by runtime operations.\nlock_manager = "lockd"\n')
+    driver_content='# Dedicated session: disks remain owned by runtime operations.\nlock_manager = "lockd"\n'
+    if host_shutdown_policy is not None:
+        driver_content+=('auto_shutdown_try_save = "persistent"\n'
+                         'auto_shutdown_try_shutdown = "all"\n'
+                         'auto_shutdown_poweroff = "none"\n'
+                         'auto_shutdown_restore = 0\n')
+    add(driver_base + '/qemu.conf',driver_content)
     for role in ('virtlogd', 'virtlockd'):
         add(config + '/' + role + '.conf', '# dNLab private ' + role + ': use qualified package defaults.\n')
 
@@ -134,6 +144,7 @@ def render_profile(session, *, libvirt_version, account_name, group_name, kvm_gi
     if layout_version == 2:
         result['driver_layout'] = {'config_base': driver_base, 'qemu_config': driver_base + '/qemu.conf',
                                    'mutable_root': driver_base + '/qemu'}
+    if host_shutdown_policy is not None:result['host_shutdown_policy']=host_shutdown_policy
     if activation_policy is not None:result['activation_policy'] = activation_policy
     return {**result, 'profile_sha256': fingerprint(result)}
 

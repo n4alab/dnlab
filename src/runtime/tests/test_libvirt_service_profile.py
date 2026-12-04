@@ -194,3 +194,25 @@ def test_version2_without_activation_policy_preserves_original_bytes(request_pro
 @pytest.mark.parametrize('policy',['unknown',False,1])
 def test_unknown_activation_policy_is_rejected(request_profile,policy):
     with pytest.raises(TemplateError):render_profile(**dict(request_profile,activation_policy=policy))
+
+
+
+def test_expected_host_shutdown_saves_vm_without_implicit_restore_or_force(request_profile):
+    old=render_profile(**request_profile)
+    request=dict(request_profile,host_shutdown_policy='managed-save-explicit-resume-v1')
+    current=render_profile(**request)
+    assert current['host_shutdown_policy']=='managed-save-explicit-resume-v1'
+    path=current['driver_layout']['qemu_config']
+    content=current['files'][path]['content']
+    assert 'auto_shutdown_try_save = "persistent"' in content
+    assert 'auto_shutdown_try_shutdown = "all"' in content
+    assert 'auto_shutdown_poweroff = "none"' in content
+    assert 'auto_shutdown_restore = 0' in content
+    assert {p for p in old['files'] if old['files'][p]!=current['files'][p]}=={path}
+    assert 'host_shutdown_policy' not in old
+    assert render_profile(**request_profile)==old
+
+
+def test_host_shutdown_policy_rejects_unknown_mode(request_profile):
+    with pytest.raises(TemplateError,match='host shutdown policy'):
+        render_profile(**dict(request_profile,host_shutdown_policy='automatic-restart'))

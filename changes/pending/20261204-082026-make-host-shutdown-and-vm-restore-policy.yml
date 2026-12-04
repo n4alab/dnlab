@@ -1,0 +1,15 @@
+id: 20261204-082026-make-host-shutdown-and-vm-restore-policy
+type: bugfix
+title: Make host shutdown and VM restore policy explicit
+description: Provide an explicit dedicated-session policy that preserves VM managed-save
+  state during host shutdown, permits ordinary shutdown fallback, disables forced
+  poweroff fallback and prevents implicit restore on daemon startup. Preserve historical
+  rendered profiles until an explicit configuration revision is applied.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
