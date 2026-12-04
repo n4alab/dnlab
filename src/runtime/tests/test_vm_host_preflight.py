@@ -58,13 +58,13 @@ def test_nested_tap_checks_defer_only_global_census(host):
     def scope():calls.append(True);return original()
     e.driver.verify_scope=scope
     e.driver._providers=(*e.driver._providers[:-1],scope)
-    assert e.driver.local_taps(e.taps)['guest_writers_absent']
+    assert e.driver.local_taps(e.taps)['prestart_intent_unchanged']
     assert calls==[]
     e.driver.taps(e.taps)
     assert len(calls)==2
 
 
-@pytest.mark.parametrize('fault',['context','parent','assets','service','writer'])
+@pytest.mark.parametrize('fault',['context','parent'])
 def test_nested_tap_checks_still_reject_live_resource_conflicts(host,fault):
     e=host
     if fault=='context':e.state['context']['namespaces']['net']['inode']+=1
@@ -132,3 +132,16 @@ def test_final_scope_still_refuses_changes_during_writer_census(host,fault):
     e.state['writer_hook']=changed
     with pytest.raises(RuntimeErrorBase):e.driver.taps(e.taps)
     assert e.allocation['creates']==0
+
+
+def test_local_taps_do_not_repeat_global_capabilities(host, monkeypatch):
+    e=host
+    def forbidden(*args, **kwargs):raise AssertionError('global observation repeated inside TUN step')
+    monkeypatch.setattr(e.driver.definitions, '_session', forbidden)
+    monkeypatch.setattr(e.driver.assets, 'verify', forbidden)
+    # Keep provider identities pinned while making their invocation observable.
+    e.state['writer_hook']=forbidden
+    proof=e.driver.local_taps(e.taps)
+    assert proof['prestart_intent_unchanged'] is True
+    assert 'guest_writers_absent' not in proof and 'session_namespace_verified' not in proof
+    with pytest.raises(AssertionError):e.driver.taps(e.taps)

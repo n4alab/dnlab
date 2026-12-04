@@ -114,12 +114,28 @@ class VMHostPreflight:
         return self._taps(value, local=False)
 
     def local_taps(self, value):
-        """Fresh resource checks inside an already admitted TAP allocation.
+        """Fresh prestart intent/context checks inside an admitted allocation.
 
-        No cached proof: only the unrelated global actor census is deferred
-        to the enclosing allocation's complete admission/completion checks.
+        No global census is claimed here. Full services, assets and writer
+        observations bracket allocation and precede boot.
         """
-        return self._taps(value, local=True)
+        from .vm_taps import prestart_intent
+        self._local_scope()
+        definition=self.definitions.read(value['id'])
+        require(definition['birth']==value['birth']
+                and definition['request_fingerprint']==value['definition_sha256']
+                and value['birth']['creator_operation_id']==value['id']
+                and value['birth']['host_id']==self.context['host_id']
+                and value['birth']['template_sha256']==template_digest(self.template),
+                'original VM prerequisite owner or template differs')
+        self.definitions._fence(definition)
+        prestart_intent(definition)
+        require(value['context']==dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net']),
+                'original VM TAP network namespace differs')
+        self._local_scope()
+        require(self.definitions.read(value['id'])==definition, 'VM changed before local TAP admission')
+        return dict(definition_sha256=definition['request_fingerprint'],session_sha256=definition['session_sha256'],
+            context_sha256=fingerprint(value['context']),prestart_intent_unchanged=True)
 
     def _taps(self, value, *, local):
         definition = self._source(value, local=local)

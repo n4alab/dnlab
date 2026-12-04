@@ -1,0 +1,15 @@
+id: 20261204-135610-limit-nested-vm-tap-checks-to-the-origin
+type: bugfix
+title: Limit nested VM TAP checks to the original prestart allocation
+description: Avoid repeating whole-host session, template and writer admission inside
+  each TUN retention step. Keep fresh worker, kernel endpoint, namespace, fence and
+  reservation checks; retain full admission at allocation completion and before VM
+  boot.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

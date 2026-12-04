@@ -79,7 +79,8 @@ def test_nested_retention_keeps_local_checks_without_repeating_global_admission(
         return original(request)
     def inside(request):
         calls['local']+=1
-        return original(request)
+        result=original(request)
+        return {key:result[key] for key in ('definition_sha256','session_sha256','context_sha256')} | dict(prestart_intent_unchanged=True)
     driver.preflight=full;driver.local_preflight=inside
     assert driver.apply(value['id'])['phase']=='retained'
     assert calls['local']>calls['global_']>0
@@ -91,8 +92,10 @@ def test_local_conflict_during_retention_refuses_next_ioctl(local):
     original=driver.preflight;seen=[]
     def inside(request):
         if TUNSETOWNER in state['calls']:
-            seen.append(True);state['writer']=True
-        return original(request)
+            seen.append(True)
+            raise Conflict('local preflight changed')
+        result=original(request)
+        return {key:result[key] for key in ('definition_sha256','session_sha256','context_sha256')} | dict(prestart_intent_unchanged=True)
     driver.local_preflight=inside
     with pytest.raises(RuntimeErrorBase,match='preflight changed'):
         driver.apply(value['id'])
@@ -103,7 +106,7 @@ def test_local_conflict_during_retention_refuses_next_ioctl(local):
 def test_global_conflict_at_completion_prevents_retained_publication(local):
     driver,provider,value,state,_,_,_=local
     original=driver.preflight
-    driver.local_preflight=original
+    driver.local_preflight=lambda request: {key:original(request)[key] for key in ('definition_sha256','session_sha256','context_sha256')} | dict(prestart_intent_unchanged=True)
     def full(request):
         if any(entry['retainer'] is not None and
                entry['retainer'].read(nonce)['phase']=='retained'
@@ -296,3 +299,38 @@ def test_provider_and_kernel_protocol_use_pinned_numeric_inventory(local,monkeyp
     for item in retained['items']:
         data=item['proof']['retention']['retained_proof']['link']['linkinfo']['info_data']
         assert data['user']==item['spec']['uid'] and data['group']==item['spec']['gid']
+
+
+@pytest.mark.parametrize('fault', ['actor', 'namespace', 'reservation', 'boot'])
+def test_scoped_inner_checks_refuse_changes_before_next_ioctl(local, monkeypatch, fault):
+    driver,provider,value,state,_,_,_=local
+    original=driver.preflight
+    def inside(request):
+        if TUNSETOWNER in state['calls']:
+            if fault=='actor':state['actor_alive']=False
+            elif fault=='namespace':state['scope']['inode']+=1
+            elif fault=='reservation':
+                driver.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(value['id'],))
+            else:
+                current=driver.definitions.read(value['id'])
+                current['boot']={'phase':'requested'}
+                monkeypatch.setattr(driver.definitions,'read',lambda operation:deepcopy(current))
+        result=original(request)
+        return {key:result[key] for key in ('definition_sha256','session_sha256','context_sha256')} | dict(prestart_intent_unchanged=True)
+    driver.local_preflight=inside
+    with pytest.raises(RuntimeErrorBase):driver.apply(value['id'])
+    assert state['calls'].count(TUNSETOWNER)==1 and COMMANDS[1] not in state['calls']
+
+
+def test_scoped_check_defers_full_session_and_inventory_until_admission(local,monkeypatch):
+    driver,provider,value,state,_,_,_=local
+    result=driver.preflight(value)
+    driver.local_preflight=lambda request: {key:result[key] for key in ('definition_sha256','session_sha256','context_sha256')} | dict(prestart_intent_unchanged=True)
+    def forbidden(*args,**kwargs):raise AssertionError('full admission repeated')
+    monkeypatch.setattr(driver.definitions,'_session',forbidden)
+    monkeypatch.setattr(driver,'_writers',forbidden)
+    monkeypatch.setattr(provider,'observe',forbidden)
+    with driver.journal.execution_lock:
+        driver._check(driver.read(value['id']),mutate=True,admission=False)
+        with pytest.raises(AssertionError,match='full admission repeated'):
+            driver._check(driver.read(value['id']),mutate=True)

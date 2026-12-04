@@ -20,6 +20,21 @@ from .vm_tap_retention import PERSIST, ownership, request_part, signature
 from .vm_template import digest, fields, require
 
 
+def prestart_intent(definition):
+    """The exclusive allocation lock must still precede any guest start."""
+    restore = definition.get('host_restore')
+    if restore is None:
+        require(definition['phase']=='prepared' and definition.get('creation_ack') is None
+                and definition.get('boot') is None, 'VM TAP allocation requires original uncreated definition')
+    else:
+        boot = definition.get('boot') or {}
+        require(definition['phase']=='defined' and boot.get('phase')=='prepared'
+                and boot.get('source_id')==restore['next_source_id']
+                and boot.get('managed_save')==restore['observation']['managed_save']
+                and boot.get('source_ack') is None and boot.get('process_record') is None,
+                'TAP reallocation requires original pending host restore')
+
+
 class VMTaps:
     def __init__(self, definitions, *, endpoints, read_context, preflight, writers=None,
                  local_preflight=None):
@@ -147,6 +162,29 @@ class VMTaps:
         require(definition['request_fingerprint']==value['definition_sha256'], 'original VM TAP definition changed')
         self.definitions._fence(definition)
         available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
+        if not admission and self.local_preflight is not None:
+            # Nested TUN steps run under the allocation's execution lock. The
+            # endpoint provider separately checks its original worker, FD and
+            # kernel birth around each ioctl. Full host/session/writer admission
+            # remains at create, completion and boot boundaries.
+            require(mutate and held, 'local TAP check requires held allocation')
+            prestart_intent(definition)
+            verify_tap_reservations(self.journal,value['birth'],definition['xml'])
+            claims={(row['ifindex'],row['interface_name']) for row in self.journal.db.execute(
+                'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(value['id'],))}
+            require(claims=={(item['spec']['tap']['ifindex'],item['spec']['tap']['name'])
+                            for item in value['items']}, 'original VM TAP ifindex reservations changed')
+            require(self.read_context()==value['context'], 'original VM TAP namespace changed')
+            expected=dict(definition_sha256=value['definition_sha256'],
+                session_sha256=definition['session_sha256'],context_sha256=fingerprint(value['context']),
+                prestart_intent_unchanged=True)
+            require(self.local_preflight(deepcopy(value))==expected,
+                    'VM TAP host preflight changed during observation')
+            self._bound(value)
+            require(self.definitions.read(value['id'])==definition, 'VM changed during local TAP check')
+            self.definitions._fence(definition)
+            require(self.read_context()==value['context'], 'original VM TAP namespace changed')
+            return
         self.definitions._session(definition)
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         if mutate:
