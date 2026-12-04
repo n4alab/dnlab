@@ -216,3 +216,30 @@ def test_account_command_helper_uses_runner_original_exit_without_second_release
     assert result==helper.completion(request)
     assert result['identity']==request['expected'] and len(state['spawns'])==1
     assert len(state['process'].stdin.getvalue().splitlines())==2
+
+
+
+def test_host_resource_allows_unrelated_ancestor_writes(tmp_path):
+    from dnlab_runtime.libvirt_account_runner import open_resource
+    parent=tmp_path/'mutable-output';parent.mkdir();source=parent/'worker.py';source.write_bytes(b'original')
+    with open_resource(str(source)) as fd:
+        (parent/'receipt.json').write_text('{}')
+        assert __import__('os').pread(fd,8,0)==b'original'
+    assert source.read_bytes()==b'original'
+
+
+def test_host_resource_refuses_replaced_ancestor_with_matching_file_bytes(tmp_path):
+    from dnlab_runtime.libvirt_account_runner import open_resource
+    parent=tmp_path/'original';parent.mkdir();source=parent/'worker.py';source.write_bytes(b'original')
+    with pytest.raises(Conflict,match='ancestor replaced'):
+        with open_resource(str(source)):
+            parent.rename(tmp_path/'preserved')
+            parent.mkdir();source.write_bytes(b'original')
+    assert source.read_bytes()==(tmp_path/'preserved/worker.py').read_bytes()==b'original'
+
+
+def test_host_resource_still_refuses_resource_content_change(tmp_path):
+    from dnlab_runtime.libvirt_account_runner import open_resource
+    source=tmp_path/'worker.py';source.write_bytes(b'original')
+    with pytest.raises(Conflict,match='resource changed'):
+        with open_resource(str(source)):source.write_bytes(b'changed')

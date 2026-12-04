@@ -1,0 +1,14 @@
+id: 20261204-085627-pin-host-resource-identity-without-requi
+type: bugfix
+title: Pin host resource identity without requiring immutable ancestor contents
+description: Keep ancestor device/inode/ownership/mode and full resource metadata
+  protections while allowing unrelated writes in host or evidence directories. Preserve
+  immutable template bundle checks and existing file hash verification before execution.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

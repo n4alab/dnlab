@@ -4,7 +4,7 @@ The observer is mandatory: it must capture/verify the original local process,
 its namespace and its exit. Production use is disabled until that observer and
 worker/interpreter/config profiles are qualified. Tests inject a fake spawner.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 import hashlib
 import json
@@ -18,17 +18,42 @@ import uuid
 from .libvirt_account_commands import reference_proof
 from .libvirt_account_worker import ENVIRONMENT,MAX_FRAME,binary_proof,validate_command
 from .manifest import Conflict,canonical,fingerprint
-from .vm_bundle import pinned_file
+from .vm_bundle import metadata
 
 
 @contextmanager
 def open_resource(path):
-    if not isinstance(path,str) or not path.startswith('/') or '..' in path.split('/'):
+    """Pin host resources, allowing unrelated writes in ancestor directories.
+
+    Bundle directory contents are immutable; host/evidence directories are
+    not. Ancestor inode, ownership and mode remain fixed, while the actual
+    resource retains the complete byte-metadata guard and caller hash checks.
+    """
+    if (not isinstance(path,str) or not path.startswith('/') or '..' in path.split('/')
+            or '\0' in path or not path.strip('/')):
         raise Conflict('absolute qualified worker resource required')
-    root=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
-    try:
-        with pinned_file(root,path.lstrip('/')) as (fd,_):yield fd
-    finally:os.close(root)
+    def directory(info):return (info.st_dev,info.st_ino,info.st_mode,info.st_uid,info.st_gid)
+    with ExitStack() as stack:
+        parent=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+        stack.callback(os.close,parent)
+        parts=[part for part in path.split('/') if part];guards=[]
+        for part in parts[:-1]:
+            fd=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+            stack.callback(os.close,fd);before=directory(os.fstat(fd))
+            if before!=directory(os.stat(part,dir_fd=parent,follow_symlinks=False)):
+                raise Conflict('host resource directory path changed')
+            guards.append((parent,part,fd,before));parent=fd
+        fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=parent)
+        stack.callback(os.close,fd);info=os.fstat(fd);before=metadata(info)
+        if (not stat.S_ISREG(info.st_mode)
+                or before!=metadata(os.stat(parts[-1],dir_fd=parent,follow_symlinks=False))):
+            raise Conflict('original regular host resource required')
+        yield fd
+        if before!=metadata(os.fstat(fd)) or before!=metadata(os.stat(parts[-1],dir_fd=parent,follow_symlinks=False)):
+            raise Conflict('original host resource changed during use')
+        for ancestor,part,pin,original in reversed(guards):
+            if original!=directory(os.fstat(pin)) or original!=directory(os.stat(part,dir_fd=ancestor,follow_symlinks=False)):
+                raise Conflict('host resource ancestor replaced or permissions changed')
 
 
 def source_proof(fd,expected):
