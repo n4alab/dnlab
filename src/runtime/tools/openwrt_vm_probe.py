@@ -13,6 +13,23 @@ from dnlab_runtime.vm_template import fields, require
 from dnlab_runtime.vm_shutdown import VMShutdownDriver
 
 
+def primary_prompt(text):
+    return re.search(r'root@[^\s:]+:[^\r\n]*#\s*$',text) is not None
+
+
+def await_primary_prompt(stream, *, timeout=15, clock=time.monotonic):
+    """Activate this serial connection before submitting a shutdown command."""
+    require(stream.send(b'\n')==1, 'console activation delivery uncertain')
+    output=bytearray();deadline=clock()+timeout
+    while clock()<deadline:
+        block=stream.recv(65536)
+        require(type(block) is bytes and block, 'console closed before primary shell prompt')
+        output.extend(block)
+        require(len(output)<=1024*1024, 'bounded primary shell prompt required')
+        if primary_prompt(output.decode(errors='replace').replace('\r','')):return
+    require(False, 'primary shell prompt not observed before shutdown')
+
+
 class OpenWrtSerialShutdown(VMShutdownDriver):
     """One explicit sync/poweroff over the original qualified serial console.
 
@@ -38,6 +55,7 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
                 and domain.name()==original['ack']['name'] and domain.isPersistent()==1,
                 'original OpenWrt shutdown console/domain differs')
         with self.console.connect(timeout=5,exit_witness=witness) as stream:
+            await_primary_prompt(stream)
             require(stream.send_final(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
         return 0
 
@@ -91,7 +109,7 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
             output.extend(block)
             require(len(output) <= 1024 * 1024, 'OpenWrt console output exceeds bound')
             text = output.decode('utf-8', errors='replace').replace('\r', '')
-            if not sent and re.search(r'root@[^\s:]+:[^\r\n]*#\s*$', text):
+            if not sent and primary_prompt(text):
                 record(dict(phase='command_requested', nonce=nonce))
                 response_start = len(output)
                 # A short send is an uncertain result, never a replay request.
@@ -100,7 +118,11 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
             if sent:
                 # A partial final line is not a malformed guest response.
                 response = output[response_start:].decode('utf-8', errors='replace').replace('\r', '')
-                lines = response.split('\n')[:-1]
+                # printk may appear between uname, boot ID and nonce. Keep the
+                # raw transcript, but exclude only recognizable kernel log lines
+                # from the framed response. Unknown/malformed values still fail.
+                lines = [line for line in response.split('\n')[:-1]
+                         if re.fullmatch(r'\[\s*[0-9]+\.[0-9]+\] .*',line) is None]
                 matches = [index for index, line in enumerate(lines) if line == marker]
                 require(len(matches) <= 1, 'ambiguous OpenWrt probe response')
                 required = 2 if persistent is None else 3
@@ -118,6 +140,9 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
                         # disk/domain and a new boot before claiming survival
                         # across stop/start. This is one shell observation.
                         result['persistence'] = dict(persistent, verified=True)
+                    # Do not close a serial transaction while its command is
+                    # still producing output or the shell is at continuation >.
+                    if not primary_prompt(response):continue
                     record(dict(phase='observed', result=result, console=text))
                     return result
     except BaseException as error:

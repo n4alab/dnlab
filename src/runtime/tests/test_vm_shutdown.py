@@ -155,6 +155,10 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
     from openwrt_vm_probe import OpenWrtSerialShutdown
     e=shutdown;sent=[]
     class Stream:
+        def send(self,data):
+            assert data==b'\n';return len(data)
+        def recv(self,size):
+            assert size==65536;return b'root@OpenWrt:/# '
         def send_final(self,data):
             assert data==b'\nsync && /sbin/poweroff\n'
             assert driver.read(e.operation)['phase']=='requested'

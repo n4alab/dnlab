@@ -54,7 +54,7 @@ def test_terminal_echo_alone_cannot_certify_the_guest():
 def test_partial_boot_id_waits_for_the_rest_of_the_same_response():
     serial = Serial([b'root@OpenWrt:/# ',
         ('__DNLAB_VM_' + NONCE + '__\n6.12.1\n' + BOOT[:16]).encode(),
-        (BOOT[16:] + '\n').encode()])
+        (BOOT[16:] + '\nroot@OpenWrt:/# ').encode()])
     assert observe_shell(serial, NONCE, record=lambda row: None)['guest_boot_id'] == BOOT
     assert len(serial.sent) == 2
 
@@ -96,7 +96,7 @@ def test_persistent_nonce_is_observed_after_guest_boot_response(mode):
     disk_nonce = 'b' * 32
     serial = Serial([b'root@OpenWrt:/# ',
         ('__DNLAB_VM_' + NONCE + '__\n6.12.1\n' + BOOT + '\n' + disk_nonce[:9]).encode(),
-        (disk_nonce[9:] + '\n').encode()])
+        (disk_nonce[9:] + '\nroot@OpenWrt:/# ').encode()])
     records = []
     proof = observe_shell(serial, NONCE, record=records.append,
                           persistence=dict(mode=mode, nonce=disk_nonce))
@@ -138,3 +138,22 @@ def test_persistence_input_cannot_inject_guest_commands():
         observe_shell(serial, NONCE, record=lambda value: None,
                       persistence=dict(mode='read', nonce='x; poweroff'))
     assert serial.sent == []
+
+
+
+def test_kernel_log_interleaving_and_primary_prompt_do_not_spoof_guest_values():
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n[    6.455757] kmodloader: loading modules\n'+BOOT+'\n').encode(),
+        b'root@OpenWrt:/# '])
+    records=[]
+    proof=observe_shell(serial,NONCE,record=records.append)
+    assert proof['guest_boot_id']==BOOT and not serial.blocks
+    assert 'kmodloader' in records[-1]['console']
+
+
+def test_shutdown_activation_refuses_a_continuation_prompt_without_poweroff():
+    from openwrt_vm_probe import await_primary_prompt
+    serial=Serial([b'> ',b''])
+    with pytest.raises(TemplateError,match='primary shell prompt'):
+        await_primary_prompt(serial)
+    assert serial.sent==[b'\n']

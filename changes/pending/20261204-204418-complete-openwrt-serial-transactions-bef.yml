@@ -1,0 +1,15 @@
+id: 20261204-204418-complete-openwrt-serial-transactions-bef
+type: bugfix
+title: Complete OpenWrt serial transactions before readiness and shutdown
+description: Preserve raw console output while tolerating recognizable interleaved
+  kernel log lines in framed readiness responses. Require the primary shell prompt
+  before declaring the probe complete and before sending one ordinary poweroff on
+  its actual serial connection; continuation prompts cannot authorize shutdown.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
