@@ -55,6 +55,8 @@ def kernel(monkeypatch):
                 state['links'][spec['name']]=dict(ifname=spec['name'],ifindex=999,foreign=True)
             return arg
         if command==tap.TUNSETIFF:
+            if record['index']==0:
+                record['index']=max([12000,*[link['ifindex'] for link in state['links'].values()]])+1
             name,flags=tap.IFREQ.unpack(arg);name=name.split(b'\0')[0].decode()
             assert flags&tap.IFF_TUN_EXCL
             if name in state['links']:raise OSError(errno.EBUSY,'exclusive name occupied')
@@ -169,3 +171,15 @@ def test_leader_context_cannot_hide_foreign_current_thread_namespace(kernel,monk
     with pytest.raises(Conflict,match='thread belongs'):
         with device():pytest.fail('device opened in another thread namespace')
     assert state['fds']=={} and state['calls']==[]
+
+
+def test_kernel_assigned_index_is_observed_without_changing_original_request(kernel):
+    spec,_,state,factory=kernel;spec['ifindex']=None
+    with factory() as device:
+        proof=device.create()
+        assert proof['link']['ifindex']==12001 and device.spec['ifindex'] is None
+        assert tap.TUNSETIFINDEX not in state['calls']
+        assert device.capture()==proof
+        state['links'][spec['name']]['ifindex']+=1
+        with pytest.raises(RuntimeErrorBase):device.capture()
+    assert state['links']=={}

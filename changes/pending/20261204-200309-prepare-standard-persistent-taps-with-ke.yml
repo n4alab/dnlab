@@ -1,0 +1,15 @@
+id: 20261204-200309-prepare-standard-persistent-taps-with-ke
+type: change
+title: Prepare standard persistent TAPs with kernel assigned indices
+description: Allow the kernel to assign TAP indices, record the actual index in the
+  original birth receipt, and persist explicit dedicated ownership in a single batch
+  that closes its creator FD before libvirt attachment. Preserve exclusive creation,
+  namespace checks, original errno and pending state on uncertain persistence callbacks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

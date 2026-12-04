@@ -9,6 +9,7 @@ from dnlab_runtime.vm_tap_retention import (
     RetainedTapDevice, TapRetention, COMMANDS, TUNSETPERSIST, ownership,
 )
 from test_vm_tap_device import kernel
+from dnlab_runtime.vm_tap_device import TUNSETIFF
 
 
 @pytest.fixture
@@ -184,3 +185,25 @@ def test_numeric_and_consistent_ownership_evidence_required(retained,data):
     _,_,birth,_,_,_=retained
     proof=deepcopy(birth);proof['link']['linkinfo']['info_data'].update(data)
     with pytest.raises(RuntimeErrorBase):ownership(proof)
+
+
+def test_standard_persistent_batch_closes_creator_before_libvirt_attach(kernel):
+    spec,_,state,factory=kernel;spec['ifindex']=None
+    with factory(RetainedTapDevice) as device:
+        device.create();proof=device.persist_for_libvirt(uid=1001,gid=1002)
+        assert device._fd is None and not state['fds']
+        assert ownership(proof)==[1001,1002,1] and proof['link']['ifindex']==12001
+        assert [c for c in state['calls'] if c in COMMANDS]==list(COMMANDS)
+        assert [v['phase'] for v in state['records']][-2:]==['persistent_requested','persistent']
+    assert state['links'][spec['name']]['linkinfo']['info_data']['persist']
+
+
+@pytest.mark.parametrize('phase',['persistent_requested','persistent'])
+def test_uncertain_standard_batch_never_recreates_or_discards_persistent_tap(kernel,phase):
+    spec,_,state,factory=kernel;spec['ifindex']=None;state['fail_record']=phase
+    with pytest.raises(OSError):
+        with factory(RetainedTapDevice) as device:
+            device.create();device.persist_for_libvirt(uid=1001,gid=1002)
+    assert not state['fds']
+    assert bool(state['links']) is (phase=='persistent')
+    assert state['calls'].count(TUNSETIFF)==1

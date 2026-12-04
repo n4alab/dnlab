@@ -17,6 +17,31 @@ COMMANDS = (TUNSETOWNER,TUNSETGROUP,TUNSETPERSIST)
 
 
 class RetainedTapDevice(EphemeralTap):
+    def persist_for_libvirt(self, *, uid, gid):
+        """One exclusive creation batch, then close the single-queue creator.
+
+        The caller holds its journal/execution lock and admits the batch before
+        entry. Creation/ready callbacks must be durable. An uncertain callback
+        leaves ownership recorded and pending; it never authorizes another
+        create or adoption. No creator FD or event collector survives this call.
+        """
+        require(all(type(value) is int and 0<value<2**32-1 for value in (uid,gid)),
+                'explicit dedicated non-root TAP owner/group required')
+        require(self._birth_proof is not None and self.capture()==self._birth_proof
+                and ownership(self._birth_proof)==[-1,-1,0],
+                'original exclusive unconfigured TAP birth required')
+        self._record('persistent_requested',dict(uid=uid,gid=gid,
+                     birth_sha256=fingerprint(self._birth_proof)))
+        self._change(TUNSETOWNER,uid)
+        self._change(TUNSETGROUP,gid)
+        self._change(TUNSETPERSIST,1)
+        proof=self.capture()
+        require(signature(proof)==signature(self._birth_proof) and ownership(proof)==[uid,gid,1],
+                'original persistent TAP ownership differs')
+        self._record('persistent',proof)
+        self.close()
+        return proof
+
     def _accepted_flags(self):
         base = super()._accepted_flags()
         return base | {value | PERSIST for value in base}

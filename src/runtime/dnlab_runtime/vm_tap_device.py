@@ -3,7 +3,8 @@
 This primitive never persists a TAP, sets an owner, attaches a bridge, changes
 addresses/routes, or hands its FD to QEMU. Closing the original FD disposes only
 its ephemeral device. A persistent VM endpoint needs separate journal/worker,
-configuration, handoff and cleanup protocols before using this primitive.
+configuration and cleanup before use. An unspecified ifindex lets the kernel
+allocate it; the actual index belongs to the birth receipt, not the request.
 
 UAPI reference: Linux v6.12 include/uapi/linux/if_tun.h and drivers/net/tun.c.
 """
@@ -32,7 +33,7 @@ def request(value):
     require(isinstance(value['nonce'], str) and re.fullmatch('[0-9a-f]{32}', value['nonce'])
         and isinstance(value['name'], str) and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}', value['name'])
         and not value['name'].startswith(('vnet','vif','macvtap','macvlan'))
-        and type(value['ifindex']) is int and 0 < value['ifindex'] < 2**31
+        and (value['ifindex'] is None or type(value['ifindex']) is int and 0 < value['ifindex'] < 2**31)
         and type(value['vnet_header']) is bool, 'explicit exclusive TAP identity required')
     return deepcopy(value)
 
@@ -53,6 +54,7 @@ class EphemeralTap:
         self.read_context, self.inventory, self.record, self.ioctl = read_context, inventory, record, ioctl
         self._fd, self._entered, self._requested, self._identity = None, False, False, None
         self._lease_token, self._birth_proof = uuid.uuid4().hex, None
+        self._assigned_ifindex = self.spec['ifindex']
 
     def _scope(self):
         if self.read_context() != self.context:raise Conflict('original TAP namespace changed')
@@ -90,7 +92,7 @@ class EphemeralTap:
         self._scope();links = self.inventory();self._scope()
         require(type(links) is list and all(type(link) is dict and type(link.get('ifindex')) is int
             and isinstance(link.get('ifname'),str) for link in links), 'complete typed TAP link inventory required')
-        return [link for link in links if link['ifname'] == self.spec['name'] or link['ifindex'] == self.spec['ifindex']]
+        return [link for link in links if link['ifname'] == self.spec['name'] or link['ifindex'] == self._assigned_ifindex]
 
     def _iff(self):
         self._scope();self._device()
@@ -116,7 +118,8 @@ class EphemeralTap:
         flags = self._iff();matches = self._links()
         require(len(matches) == 1, 'original TAP link is missing or ambiguous')
         link = matches[0]
-        require(link['ifname'] == self.spec['name'] and link['ifindex'] == self.spec['ifindex']
+        require(type(self._assigned_ifindex) is int and self._assigned_ifindex > 0
+            and link['ifname'] == self.spec['name'] and link['ifindex'] == self._assigned_ifindex
             and link.get('linkinfo',{}).get('info_kind') == 'tun'
             and link.get('ifalias','') in ('',None) and link.get('master') in (None,0)
             and type(link.get('mtu')) is int and 68 <= link['mtu'] <= 65535
@@ -139,10 +142,18 @@ class EphemeralTap:
         self._record('create_requested',dict(device=self._identity))
         self._scope();self._device()
         if self._links():raise Conflict('TAP identity occupied after creation checkpoint')
-        self.ioctl(self._fd,TUNSETIFINDEX,struct.pack('=I',self.spec['ifindex']))
+        if self.spec['ifindex'] is not None:
+            self.ioctl(self._fd,TUNSETIFINDEX,struct.pack('=I',self.spec['ifindex']))
         self._scope();self._device()
         # No fallback attaches an existing device: the kernel checks EXCL.
         self.ioctl(self._fd,TUNSETIFF,IFREQ.pack(self.spec['name'].encode('ascii'),flags | IFF_TUN_EXCL))
+        if self._assigned_ifindex is None:
+            self._iff()
+            matches=self._links()
+            require(len(matches)==1 and matches[0]['ifname']==self.spec['name']
+                    and type(matches[0]['ifindex']) is int and matches[0]['ifindex']>0,
+                    'kernel-assigned original TAP index required')
+            self._assigned_ifindex=matches[0]['ifindex']
         proof = self.capture();self._record('created',proof);self._birth_proof = deepcopy(proof)
         return proof
 
