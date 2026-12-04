@@ -375,9 +375,12 @@ class ReobservedTapEndpoints:
     Acquire a fresh RTNL interval while the recorded QEMU still owns all its
     original queues. Never reconstruct the lost creator, close acknowledgement
     or monitor. A qualified restart can acquire new QEMU queues on these same
-    links. This capability has no endpoint creation/recovery/retirement.
+    links. It cannot create endpoints or recover lost creator commands;
+    retirement uses separate new cleanup handles after qualified domain exit.
     """
     _read = VMTapHandoff.read
+    read = VMTapHandoff.read
+    _creator_read = LocalTapEndpoints._read
     _closed_proof = VMTapHandoff._closed_proof
 
     def __init__(self, definitions, *, monitor, inventory, read_context, preflight,
@@ -388,6 +391,7 @@ class ReobservedTapEndpoints:
                 and callable(process_factory) and callable(descriptors_factory),
                 'new retained TAP subscription and original process readers required')
         self.definitions,self.journal,self.monitor=definitions,definitions.journal,monitor
+        self.endpoints=self
         self.inventory,self.process_factory,self.descriptors_factory=inventory,process_factory,descriptors_factory
         self.taps=VMTaps(definitions,endpoints=self,read_context=read_context,preflight=preflight,writers=writers)
         self.original=None;self.handoff=None;self.receipts=[];self.queues=None
@@ -411,6 +415,12 @@ class ReobservedTapEndpoints:
                 and operation==self.handoff['id'],
                 'original reobserved TAP lineage changed')
         definition=self.definitions.read(operation);value=self._read(operation)
+        if definition.get('retirement') is not None:
+            from .vm_definition_retirement import StoppedDefinitionRetirement, stopped_retirement_lineage
+            reader=StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement);reader.journal=self.journal
+            retirement=reader.read(definition['retirement']['id'])
+            stopped_retirement_lineage(self.definitions,definition,retirement['definition'],retirement['shutdown'])
+            definition=retirement['definition']
         if definition==self.original:
             require(value==self.handoff,'original acquired TAP handoff changed')
         else:
@@ -440,6 +450,34 @@ class ReobservedTapEndpoints:
                         'current TAP acquisition belongs to another QEMU')
         self.monitor._check()
         return value
+
+    def _actor(self, operation):
+        """The current cleanup actor, never the missing creator's identity."""
+        self._source(operation)
+        return deepcopy(self.monitor.runtime.check())
+
+    def creator(self, item, operation):
+        value=self._source(operation)
+        require(item in value['tap_set']['items'],'original TAP item required')
+        original=self._creator_read(item['spec']['tap']['nonce'])
+        row=self.journal.db.execute('SELECT payload,fingerprint FROM vm_tap_actors WHERE id=?',(operation,)).fetchone()
+        require(row is not None and original is not None,'original TAP creator history required')
+        actor=json.loads(row['payload'])
+        require(fingerprint(actor)==row['fingerprint']==value['actor_sha256']
+                and actor['id']==operation and actor['birth']==value['birth']
+                and original['birth']==value['birth'] and original['operation_id']==operation
+                and original['spec']==item['spec'] and original['proof']==item['proof']
+                and original['phase']=='retained'
+                and original['worker_reference_sha256']==fingerprint(actor['reference']),
+                'original historical TAP creator differs')
+        return original
+
+    def link_observation(self, nonce):
+        matches=[receipt for receipt in self.receipts
+                 if any(item['nonce']==nonce and item['link_birth']['name']==receipt['name']
+                        and item['link_birth']['ifindex']==receipt['ifindex'] for item in self.handoff['items'])]
+        require(len(matches)==1,'original reobserved TAP interval required')
+        return deepcopy(matches[0])
 
     def register(self, operation):
         with self.journal.execution_lock:

@@ -1,0 +1,15 @@
+id: 20261204-074708-retire-owned-vm-taps-through-a-reobserve
+type: bugfix
+title: Retire owned VM TAPs through a reobserved interval
+description: Preserve original TAP creator and handoff history while qualifying new
+  cleanup handles after an explicitly reconciled ordinary VM shutdown. Record removal
+  in the retained current event interval and reject lost monitoring or remaining-resource
+  conflicts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

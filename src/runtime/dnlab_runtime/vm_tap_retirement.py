@@ -18,7 +18,8 @@ from .vm_template import fields, require
 
 class VMTapRetirement:
     def __init__(self, taps, retirement, *, preflight):
-        require(isinstance(taps,VMTaps) and isinstance(taps.endpoints,LocalTapEndpoints)
+        from .vm_tap_handoff import ReobservedTapEndpoints
+        require(isinstance(taps,VMTaps) and isinstance(taps.endpoints,(LocalTapEndpoints,ReobservedTapEndpoints))
                 and isinstance(retirement,UnstartedDefinitionRetirement)
                 and taps.definitions is retirement.definitions and callable(preflight),
                 'original TAP actor, definition retirement and remaining-resource observer required')

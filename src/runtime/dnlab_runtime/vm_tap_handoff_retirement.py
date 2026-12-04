@@ -9,7 +9,7 @@ from copy import deepcopy
 from .manifest import canonical, fingerprint, identifier
 from .vm_definition_retirement import StoppedDefinitionRetirement
 from .vm_tap_cleanup_handle import TapCleanupHandle
-from .vm_tap_handoff import VMTapHandoff
+from .vm_tap_handoff import ReobservedTapEndpoints, VMTapHandoff
 from .vm_tap_retirement import VMTapRetirement
 from .vm_template import fields, require
 
@@ -45,9 +45,12 @@ class _CleanupLease:
 
 
 class VMTapHandoffRetirement(VMTapRetirement):
-    def __init__(self, handoff, retirement, *, preflight):
-        require(isinstance(handoff,VMTapHandoff) and isinstance(retirement,StoppedDefinitionRetirement)
+    def __init__(self, handoff, retirement, *, preflight, device_factory=None):
+        require(isinstance(handoff,(VMTapHandoff,ReobservedTapEndpoints)) and isinstance(retirement,StoppedDefinitionRetirement)
                 and handoff.definitions is retirement.definitions, 'original handoff and stopped retirement required')
+        require(not isinstance(handoff,ReobservedTapEndpoints) or callable(device_factory),
+                'explicit new cleanup device factory required for reobserved TAPs')
+        self.device_factory = device_factory if device_factory is not None else handoff.endpoints.device_factory
         self.handoff,self.handles,self.current = handoff,{},{}
         super().__init__(handoff.taps,retirement,preflight=preflight)
 
@@ -55,7 +58,12 @@ class VMTapHandoffRetirement(VMTapRetirement):
         value = super().read(operation)
         for child in value['items']:
             creator = child['creator']
-            fields(creator,('original','handoff','cleanup'),'transferred TAP retirement child')
+            names=('original','handoff','cleanup')
+            if isinstance(self.handoff,ReobservedTapEndpoints):names+=('observation',)
+            fields(creator,names,'transferred TAP retirement child')
+            if 'observation' in creator:
+                require(creator['observation']==self.handoff.link_observation(child['nonce']),
+                        'original current TAP cleanup interval changed')
             fields(creator['cleanup'],('lease_token','records'),'original cleanup handle history')
             history = creator['cleanup']['records'];phases = [r.get('phase') for r in history]
             require(phases == list(RECORDS[:len(phases)]) and len(phases) <= len(RECORDS)
@@ -85,13 +93,27 @@ class VMTapHandoffRetirement(VMTapRetirement):
         require(self.handoff.taps is self.taps and self.handoff.endpoints is self.endpoints,
                 'original transferred TAP controllers changed')
         handoff = self.handoff.read(value['tap_set']['id'])
-        self.handoff._source(handoff)
+        self.handoff._source(handoff['id'] if isinstance(self.handoff,ReobservedTapEndpoints) else handoff)
         require(handoff['phase'] == 'acquired' and all(i['phase'] == 'released' for i in handoff['items']),
                 'complete original QEMU TAP acquisition required for stopped retirement')
         for item,child in zip(value['tap_set']['items'],value['items']):
             require(child['creator']['handoff'] == handoff
-                    and self.endpoints._source(item,value['tap_set']['id']) == child['creator']['original'],
+                    and self._creator(item,value['tap_set']['id']) == child['creator']['original'],
                     'original TAP creator or handoff receipt changed')
+
+    def _creator(self, item, operation):
+        if isinstance(self.handoff,ReobservedTapEndpoints):return self.handoff.creator(item,operation)
+        return self.endpoints._source(item,operation)
+
+    @staticmethod
+    def _link_birth(child):
+        if 'observation' in child['creator']:return child['creator']['observation']
+        return next(i['link_birth'] for i in child['creator']['handoff']['items'] if i['nonce']==child['nonce'])
+
+    def _removed(self, child, *, pump):
+        monitor=self.handoff.monitor;anchor=self._link_birth(child)
+        observe=monitor.verify_removed_reobserved if 'observation' in child['creator'] else monitor.verify_removed
+        return observe(anchor,pump=pump)
 
     def _check(self, value, *, held=True):
         self.current[value['id']] = value
@@ -117,13 +139,13 @@ class VMTapHandoffRetirement(VMTapRetirement):
         key = (value['id'],child['nonce'])
         if key not in self.handles:
             require(not child['creator']['cleanup']['records'], 'original live cleanup handle lost; no reopen')
-            link_birth = next(i['link_birth'] for i in child['creator']['handoff']['items'] if i['nonce'] == child['nonce'])
+            link_birth = self._link_birth(child)
             def record(receipt):self._record(key[0],key[1],receipt)
             def preflight():
                 current = self.current[key[0]];self._check(current)
                 return dict(retirement_sha256=fingerprint(current['retirement']),tap_birth_sha256=fingerprint(link_birth),
                             writers_absent=True,remaining_resources_verified=True)
-            device = self.endpoints.device_factory(deepcopy(item['spec']['tap']),deepcopy(item['spec']['context']),record)
+            device = self.device_factory(deepcopy(item['spec']['tap']),deepcopy(item['spec']['context']),record)
             handle = TapCleanupHandle(device,self.handoff.monitor,link_birth,item['proof']['retention']['retained_proof'],
                 retirement_sha256=fingerprint(value['retirement']),preflight=preflight,record=record)
             self.handles[key] = _CleanupLease(self,value['id'],child['nonce'],handle)
@@ -133,11 +155,13 @@ class VMTapHandoffRetirement(VMTapRetirement):
         pump = not self.journal.db.in_transaction
         for item,child in zip(value['tap_set']['items'],value['items']):
             creator = child['creator']
-            link_birth = next(i['link_birth'] for i in creator['handoff']['items'] if i['nonce'] == child['nonce'])
+            link_birth = self._link_birth(child)
             if child['phase'] == 'absent':
-                removal = self.handoff.monitor.verify_removed(link_birth,pump=pump)
-                original_device = self.endpoints.live[child['nonce']]['device']
-                require(not original_device._links() and child['proof'] == dict(
+                removal = self._removed(child,pump=pump)
+                rows=self.endpoints.inventory()
+                require(type(rows) is list,'complete TAP inventory required after cleanup')
+                occupied=[row for row in rows if row['ifname']==link_birth['name'] or row['ifindex']==link_birth['ifindex']]
+                require(not occupied and child['proof'] == dict(
                     tap_birth_sha256=fingerprint(link_birth),retirement_sha256=fingerprint(value['retirement']),
                     close=dict(lease_token=creator['cleanup']['lease_token'],original_cleanup_fd_closed=True),
                     removal=removal,absence_verified=True), 'original transferred TAP absence receipt changed')
@@ -154,7 +178,21 @@ class VMTapHandoffRetirement(VMTapRetirement):
             else:
                 require(child['phase'] in ('prepared','releasing'), 'original cleanup handle acknowledgement missing')
                 source = next(i for i in creator['handoff']['items'] if i['nonce'] == child['nonce'])
-                self.handoff._link(creator['handoff'],source,item)
+                if 'observation' in creator:
+                    self.handoff.monitor.verify_reobserved(link_birth,pump=pump)
+                    rows=self.endpoints.inventory();tap=item['spec']['tap']
+                    require(type(rows) is list and [row for row in rows
+                            if row['ifname']==tap['name'] or row['ifindex']==tap['ifindex']]
+                            ==[item['proof']['retention']['retained_proof']['link']],
+                            'original reobserved TAP kernel configuration changed before cleanup')
+                else:self.handoff._link(creator['handoff'],source,item)
+
+    def _child_creator(self, item, operation, handoff):
+        value=dict(original=self._creator(item,operation),handoff=deepcopy(handoff),
+                   cleanup=dict(lease_token=None,records=[]))
+        if isinstance(self.handoff,ReobservedTapEndpoints):
+            value['observation']=self.handoff.link_observation(item['spec']['tap']['nonce'])
+        return value
 
     def prepare(self, operation, definition_id, retirement_id):
         identifier(operation,'TAP retirement operation_id')
@@ -169,8 +207,7 @@ class VMTapHandoffRetirement(VMTapRetirement):
             taps = self.taps.read(definition_id);handoff = self.handoff.read(definition_id)
             value = dict(id=operation,birth=deepcopy(taps['birth']),definition=self.definitions.read(definition_id),
                 tap_set=taps,retirement=self.retirement.read(retirement_id),actor=self.endpoints._actor(definition_id),
-                items=[dict(nonce=i['spec']['tap']['nonce'],creator=dict(original=self.endpoints._source(i,definition_id),
-                    handoff=deepcopy(handoff),cleanup=dict(lease_token=None,records=[])),phase='prepared',proof=None)
+                items=[dict(nonce=i['spec']['tap']['nonce'],creator=self._child_creator(i,definition_id,handoff),phase='prepared',proof=None)
                     for i in taps['items']],phase='prepared',proof=None)
             self._check(value,held=False)
             with self.journal.transaction():

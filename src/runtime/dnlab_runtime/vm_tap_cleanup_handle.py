@@ -29,14 +29,20 @@ class TapCleanupHandle:
         self.requested,self.unpersist_requested,self.unpersisted,self.close_requested = False,False,False,False
         self.acquisition,self.close_ack = None,None
 
+    def _verify_link(self, *, pump=True, removed=False):
+        if self.birth.get('kind')=='reobserved-acquired-tap-v1':
+            observe=self.monitor.verify_removed_reobserved if removed else self.monitor.verify_reobserved
+        else:observe=self.monitor.verify_removed if removed else self.monitor.verify
+        return observe(self.birth,pump=pump)
+
     def _source(self):
-        self.monitor.verify(self.birth)
+        self._verify_link()
         expected = dict(retirement_sha256=self.retirement, tap_birth_sha256=fingerprint(self.birth),
                         writers_absent=True, remaining_resources_verified=True)
         require(self.preflight() == expected, 'qualified retired domain, writer absence and remaining resources required')
 
     def _capture(self, *, allow_unpersisted=False, pump=True):
-        self.monitor.verify(self.birth,pump=pump)
+        self._verify_link(pump=pump)
         proof = self.device.capture()
         wanted = ownership(self.retained)
         actual = ownership(proof)
@@ -106,7 +112,7 @@ class TapCleanupHandle:
     def absence(self, *, pump=True):
         require(self.close_requested and self.close_ack is not None and self.device._fd is None,
                 'original cleanup close acknowledgement required')
-        proof = self.monitor.verify_removed(self.birth,pump=pump)
+        proof = self._verify_link(pump=pump,removed=True)
         require(not self.device._links(), 'original cleanup TAP name or ifindex reoccupied')
         return dict(tap_birth_sha256=fingerprint(self.birth),retirement_sha256=self.retirement,
                     close=deepcopy(self.close_ack),removal=proof,absence_verified=True)

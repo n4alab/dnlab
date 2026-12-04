@@ -14,7 +14,29 @@ from test_vm_tap_link_events import packet
 
 @pytest.fixture
 def cleanup(stopped, monkeypatch):
+    yield from cleanup_case(stopped,monkeypatch)
+
+
+def cleanup_case(stopped, monkeypatch, *, reobserved=False):
     s = stopped;e = s.e;definitions = e.handoff.definitions
+    factory = e.handoff.endpoints.device_factory
+    events=e.events
+    if reobserved:
+        from test_vm_tap_handoff import reobserved_endpoints
+        from dnlab_runtime.vm_running_observation import VMRunningObservation
+        from dnlab_runtime.vm_shutdown import VMShutdownDriver
+        current,monitor,events=reobserved_endpoints(e)
+        current.taps.writers=e.taps.writers
+        interval=current.register(e.operation)
+        def resources(value):
+            current.taps.observe(e.operation)
+            return dict(request_fingerprint=value['request_fingerprint'],session_sha256=value['session_sha256'],
+                        assets_verified=True,overlays_verified=True,endpoints_verified=True)
+        definitions.preflight=resources
+        view=VMRunningObservation(definitions,s.running,interval=interval,
+            verify_interval=current.verify_interval,observer=e.driver.observer)
+        s.driver=VMShutdownDriver(view,capability=s.driver.capability)
+        e.handoff=current
     s.driver.prepare(s.id,e.operation,s.witness);shutdown = s.driver.apply(s.id,s.witness)
     domain = definitions.connection.lookupByUUIDString(s.running['birth']['uuid'])
     domain.autostart = lambda:0;domain.hasManagedSaveImage = lambda flags:0
@@ -42,7 +64,6 @@ def cleanup(stopped, monkeypatch):
     def remaining(value):
         return dict(definition_sha256=value['definition']['request_fingerprint'],retirement_sha256=fingerprint(receipt),
                     storage_verified=control['storage'],directory_verified=control['directory'])
-    factory = e.handoff.endpoints.device_factory
     def device_factory(spec,context,record):
         device = factory(spec,context,record);ioctl = device.ioctl;close = device.close
         def attach(fd,command,value=None):
@@ -56,13 +77,15 @@ def cleanup(stopped, monkeypatch):
         def closed():
             existed = spec['name'] in e.state['links'];close()
             if existed and spec['name'] not in e.state['links']:
-                e.events['queue'].append(packet(kind=17,name=spec['name'],index=spec['ifindex']))
+                events['queue'].append(packet(kind=17,name=spec['name'],index=spec['ifindex']))
         device.ioctl,device.close = attach,closed
         return device
-    e.handoff.endpoints.device_factory = device_factory
-    def make():return VMTapHandoffRetirement(e.handoff,retire,preflight=remaining)
+    if not reobserved:e.handoff.endpoints.device_factory = device_factory
+    def make():return VMTapHandoffRetirement(e.handoff,retire,preflight=remaining,
+        **(dict(device_factory=device_factory) if reobserved else {}))
     driver = make();driver.prepare('remove-transferred',e.operation,'retire-original')
     yield driver,s,control,make
+    if reobserved:monitor.close()
 
 
 def test_whole_set_cleanup_preserves_original_births_and_handoff(cleanup):
@@ -161,3 +184,36 @@ def test_old_retirement_cannot_interpret_transferred_cleanup_mode(cleanup):
     before = e.state['calls'][:]
     with pytest.raises(RuntimeErrorBase,match='creator changed'):old.apply('remove-transferred')
     assert e.state['calls'] == before
+
+
+@pytest.fixture
+def current_cleanup(stopped,monkeypatch):
+    yield from cleanup_case(stopped,monkeypatch,reobserved=True)
+
+
+def test_reobserved_cleanup_preserves_history_and_uses_current_removal(current_cleanup):
+    driver,s,control,make=current_cleanup;e=s.e
+    handoff=deepcopy(e.handoff.read(e.operation));taps=deepcopy(e.handoff.taps.read(e.operation))
+    creators=[deepcopy(e.handoff.creator(item,e.operation)) for item in taps['items']]
+    result=driver.apply('remove-transferred')
+    assert result['phase']=='removed' and not e.state['links']
+    assert e.handoff.read(e.operation)==handoff and e.handoff.taps.read(e.operation)==taps
+    assert [e.handoff.creator(item,e.operation) for item in taps['items']]==creators
+    assert all(child['proof']['removal']['historical_continuity_verified'] is False for child in result['items'])
+    assert make().apply('remove-transferred')==result
+    assert s.state['calls']==1
+
+
+def test_reobserved_cleanup_lost_interval_blocks_all_commands(current_cleanup):
+    driver,s,_,_=current_cleanup
+    driver.handoff.monitor.poisoned=True
+    before=s.e.state['calls'][:]
+    with pytest.raises(RuntimeErrorBase):driver.apply('remove-transferred')
+    assert s.e.state['calls']==before
+
+
+def test_reobserved_cleanup_disk_conflict_blocks_all_commands(current_cleanup):
+    driver,s,control,_=current_cleanup;control['storage']=False
+    before=s.e.state['calls'][:]
+    with pytest.raises(RuntimeErrorBase):driver.apply('remove-transferred')
+    assert s.e.state['calls']==before

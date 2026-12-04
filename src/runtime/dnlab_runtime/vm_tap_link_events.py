@@ -264,6 +264,25 @@ class TapLinkEvents:
         return dict(receipt_sha256=fingerprint(receipt),cursor=len(self.events),
                     current_continuity_verified=True,historical_continuity_verified=False)
 
+    def verify_removed_reobserved(self, receipt, *, pump=True):
+        """Observe planned removal in the retained new interval only."""
+        require(type(pump) is bool and type(receipt) is dict,'explicit current TAP removal observation required')
+        if pump:self.drain()
+        else:self.quiescent()
+        key=(receipt.get('name'),receipt.get('ifindex'))
+        require(key in self.reobserved and self.reobserved[key]==receipt,
+                'original current TAP interval missing or changed')
+        relevant=[(index+1,event) for index,event in enumerate(self.events)
+                  if event['name']==receipt['name'] or event['ifindex']==receipt['ifindex']]
+        require(relevant and relevant[-1][1]['kind']==DELLINK
+                and all(event['name']==receipt['name'] and event['ifindex']==receipt['ifindex']
+                        and event['kind']==(DELLINK if index==relevant[-1][0] else NEWLINK)
+                        for index,event in relevant),
+                'reobserved TAP removal missing or followed by replacement')
+        self._check()
+        return dict(birth_sha256=fingerprint(receipt),removal_sequence=relevant[-1][0],
+                    original_removal_verified=True,historical_continuity_verified=False)
+
     def verify_removed(self, birth, *, pump=True):
         """Observe planned final deletion; never authorize deletion itself."""
         require(type(pump) is bool, 'explicit TAP event consumption mode required')
