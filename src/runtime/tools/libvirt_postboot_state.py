@@ -143,10 +143,10 @@ class PostBootOwnedState(PostBootEmptyState):
 
     This is service-start admission, never VM start or a replacement for lost
     process/TAP observations. The journal's original definition and overlay
-    references stay unchanged. Autostart links, saved RAM and foreign domains
-    remain forbidden.
+    references stay unchanged. Saved RAM needs its explicit original proof;
+    autostart links and foreign domains remain forbidden.
     """
-    def __init__(self,root,installation,predecessor,*,originals,source_reader,approved=None):
+    def __init__(self,root,installation,predecessor,*,originals,source_reader,approved=None,managed_saves=None):
         from dnlab_runtime.vm_definition import creation_acknowledgement
         if not callable(source_reader) or type(originals) is not list or not originals:
             raise Conflict('explicit original persisted VM definitions required')
@@ -162,13 +162,19 @@ class PostBootOwnedState(PostBootEmptyState):
                     or operation in operations or birth['uuid'] in uuids or name+'.xml' in self.owned):
                 raise Conflict('distinct original owned VM definitions required')
             operations.add(operation);uuids.add(birth['uuid']);self.owned[name+'.xml']=original
+        self.managed_saves=deepcopy(managed_saves or {});self.save_cache={}
+        allowed={'save/'+name.removesuffix('.xml')+'.save' for name in self.owned}
+        if (type(self.managed_saves) is not dict or set(self.managed_saves)-allowed):
+            raise Conflict('only explicit original managed-save files admitted')
         self.mutable=installation['profile']['driver_layout']['mutable_root']
         self.trees[self.mutable][''].add('autostart')
         self.trees[self.mutable]['autostart']=set()
         self.binding.update(kind='postboot-owned-state-v1',definitions_sha256=fingerprint(self.originals))
+        if self.managed_saves:self.binding['managed_saves_sha256']=fingerprint(self.managed_saves)
         self.approved=deepcopy(approved)
-        if approved is not None and (set(approved)!={'binding','trees','definitions'} or approved['binding']!=self.binding
-                or approved['definitions']!=self.originals):
+        keys={'binding','trees','definitions'}|({'managed_saves'} if self.managed_saves else set())
+        if approved is not None and (set(approved)!=keys or approved['binding']!=self.binding
+                or approved['definitions']!=self.originals or approved.get('managed_saves',{})!=self.managed_saves):
             raise Conflict('original owned postboot state admission differs')
         self._sources()
 
@@ -180,10 +186,35 @@ class PostBootOwnedState(PostBootEmptyState):
         self._sources();result=super().capture();self._sources()
         for name in self.owned:
             if name not in result['trees'][self.mutable]:raise Conflict('original persisted VM definition missing')
+        if any(name not in result['trees'][self.mutable] for name in self.managed_saves):
+            raise Conflict('original preserved managed-save missing')
         result['definitions']=deepcopy(self.originals)
+        if self.managed_saves:result['managed_saves']=deepcopy(self.managed_saves)
         return result
 
     def _owned_file(self,path,parent,name):
+        if path==self.mutable and name in self.managed_saves:
+            from dnlab_runtime.vm_managed_save import observe
+            self._sources();wanted=self.managed_saves[name]
+            original=self.owned[name.removeprefix('save/').removesuffix('.save')+'.xml']
+            fd=os.open(name.rsplit('/',1)[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+            try:
+                info=os.fstat(fd)
+                if (list(metadata(info))!=wanted['metadata']
+                        or wanted['definition_sha256']!=fingerprint(original)):
+                    raise Conflict('original preserved managed-save identity changed')
+                # Reuse only bytes already verified on this observer and exact
+                # inode metadata; no RAM hash cache survives this capability.
+                if name not in self.save_cache:
+                    actual=observe(fd,original,uid=self.session['uid'],gid=self.session['gid'],
+                                   max_bytes=wanted['metadata'][5])
+                    if actual!=wanted:raise Conflict('original preserved managed-save proof differs')
+                    self.save_cache[name]=deepcopy(actual)
+                if (metadata(os.fstat(fd))!=metadata(info) or
+                        metadata(os.stat(name.rsplit('/',1)[1],dir_fd=parent,follow_symlinks=False))!=metadata(info)):
+                    raise Conflict('original preserved managed-save changed during observation')
+            finally:os.close(fd)
+            self._sources();return deepcopy(self.save_cache[name])
         if path!=self.mutable or name not in self.owned:return None
         from dnlab_runtime.libvirt_observer import xml_fingerprint
         original=self.owned[name];self._sources()

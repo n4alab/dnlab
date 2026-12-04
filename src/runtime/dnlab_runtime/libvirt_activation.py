@@ -32,7 +32,9 @@ def owned_domains(admission):
     definitions=admission.get('definitions')
     if type(definitions) is not list or not 0<len(definitions)<=100:
         raise Conflict('bounded original owned definitions required')
-    domains=[];operations=set()
+    domains=[];operations=set();saves=admission.get('managed_saves',{})
+    if type(saves) is not dict:raise Conflict('explicit preserved managed-save map required')
+    matched=set()
     for value in definitions:
         ack=creation_acknowledgement(value);operation=value['birth']['creator_operation_id']
         if (value.get('phase')!='defined' or value.get('retirement') is not None
@@ -41,6 +43,15 @@ def owned_domains(admission):
         operations.add(operation)
         domains.append(dict(uuid=ack['uuid'],name=ack['name'],persistent_sha256=ack['persistent_sha256'],
                             inactive=True,autostart=0))
+        key='save/'+ack['name']+'.save'
+        if key in saves:
+            saved=saves[key];matched.add(key)
+            if (saved.get('definition_sha256')!=fingerprint(value) or saved.get('version')!=2
+                    or saved.get('restoration_verified') is not False or saved.get('payload_executed') is not False
+                    or not isinstance(saved.get('sha256'),str) or len(saved['sha256'])!=64):
+                raise Conflict('original preserved managed-save admission differs')
+            domains[-1]['managed_save_sha256']=saved['sha256']
+    if matched!=set(saves):raise Conflict('foreign preserved managed-save refused')
     if len({d['uuid'] for d in domains})!=len(domains) or len({d['name'] for d in domains})!=len(domains):
         raise Conflict('distinct original owned domain identities required')
     return sorted(domains,key=lambda d:d['uuid'])
@@ -59,7 +70,10 @@ def validate_ready(value):
         admission=value['state_admission'];prior=value.get('predecessor',{})
         binding=dict(kind='postboot-owned-state-v1',installation_sha256=value['installation_sha256'],
             predecessor_sha256=prior.get('sha256'),definitions_sha256=fingerprint(admission['definitions']))
-        if (set(admission)!={'binding','trees','definitions'} or admission['binding']!=binding
+        keys={'binding','trees','definitions'}
+        if admission.get('managed_saves'):
+            keys.add('managed_saves');binding['managed_saves_sha256']=fingerprint(admission['managed_saves'])
+        if (set(admission)!=keys or admission['binding']!=binding
                 or not prior.get('id') or not isinstance(admission['trees'],dict) or not admission['trees']):
             raise Conflict('original owned activation admission differs')
     if (value['phase']!=('ready_owned' if owned else 'ready_empty') or value.get(field)!=expected
@@ -182,6 +196,8 @@ class SessionActivation:
             if any(value['birth']['host_id']!=installation['profile']['session']['host_id']
                    for value in proof['definitions']):raise Conflict('owned domain host differs')
             binding.update(kind='postboot-owned-state-v1',definitions_sha256=fingerprint(proof['definitions']))
+            if proof.get('managed_saves'):
+                keys.add('managed_saves');binding['managed_saves_sha256']=fingerprint(proof['managed_saves'])
         if (set(proof)!=keys or proof['binding']!=binding
                 or not isinstance(proof['trees'],dict) or not proof['trees']):
             raise Conflict('original postboot empty-state admission differs')

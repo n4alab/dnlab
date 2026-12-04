@@ -105,5 +105,13 @@ class OwnedSessionInventory(EmptySessionInventory):
                     raise Conflict('bounded original domain XML required')
                 if xml_fingerprint(xml.decode('utf-8'),original['birth'])!=original['creation_ack']['persistent_sha256']:
                     raise Conflict('original inactive domain XML changed')
+                key='save/'+original['creation_ack']['name']+'.save'
+                saved=self.admission.get('managed_saves',{}).get(key)
+                if saved is not None:
+                    from dnlab_runtime.vm_managed_save import saved_configuration
+                    xml=query(['managedsave-dumpxml',original['birth']['uuid']])
+                    if (not isinstance(xml,bytes) or not 0<len(xml)<=1024*1024
+                            or saved_configuration(xml.decode('utf-8'),original)!=saved['configuration_sha256']):
+                        raise Conflict('original managed-save XML differs in daemon inventory')
         self._sources()
         return deepcopy(self.expected)

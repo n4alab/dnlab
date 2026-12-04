@@ -132,7 +132,8 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
             from tools.libvirt_postboot_state import PostBootEmptyState,PostBootOwnedState
             if owned:
                 initial_state=PostBootOwnedState(root,installation,controller.driver.read(predecessor_id),
-                    originals=state_admission['definitions'],source_reader=owned_definition_reader,approved=state_admission)
+                    originals=state_admission['definitions'],source_reader=owned_definition_reader,approved=state_admission,
+                    managed_saves=state_admission.get('managed_saves'))
             else:
                 initial_state=PostBootEmptyState(root,installation,controller.driver.read(predecessor_id),approved=state_admission)
             if state_admission is None:raise Conflict('approved postboot state required before native preparation')

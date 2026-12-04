@@ -1,0 +1,15 @@
+id: 20261204-083429-preserve-and-qualify-managed-save-state
+type: bugfix
+title: Preserve and qualify managed-save state after development host shutdown
+description: Authenticate original managed-save header, ownership, configuration and
+  bytes without executing RAM; retain explicit saved-state proofs during dedicated-session
+  activation. Provide a durable one-shot-autostart disarm operation that preserves
+  the VM, disk and RAM and refuses marker replacement before unlink.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

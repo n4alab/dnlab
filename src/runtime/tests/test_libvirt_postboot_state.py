@@ -45,8 +45,8 @@ def tree(activation, tmp_path):
     cache.chmod(0o600)
     root = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     def observer(approved=None):return PostBootEmptyState(root, source, previous, approved=approved)
-    observer.owned=lambda originals,reader,approved=None:PostBootOwnedState(
-        root,source,previous,originals=originals,source_reader=reader,approved=approved)
+    observer.owned=lambda originals,reader,approved=None,**options:PostBootOwnedState(
+        root,source,previous,originals=originals,source_reader=reader,approved=approved,**options)
     try:yield observer, mutable, cache, dict.fromkeys(profile['service_order']), source
     finally:os.close(root)
 
@@ -123,7 +123,7 @@ def owned(tree,template,instance):
     def reader(operation):
         assert operation==birth['creator_operation_id']
         return deepcopy(current)
-    def make(approved=None):return observer.owned([original],reader,approved)
+    def make(approved=None,**options):return observer.owned([original],reader,approved,**options)
     return make,path,current,receipts,mutable
 
 
