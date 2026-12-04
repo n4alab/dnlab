@@ -1,0 +1,16 @@
+id: 20261204-080034-prepare-postboot-admission-of-owned-pers
+type: change
+title: Prepare postboot admission of owned persistent VM definitions
+description: Add a bounded service-start observation for original journal-authenticated
+  VM XML after an expected host restart. Preserve the empty-session path and reject
+  foreign domains, autostart links, changed ownership, saved state and changed original
+  definitions. Native activation and VM postboot continuation remain separate integration
+  work.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

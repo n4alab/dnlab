@@ -7,7 +7,8 @@ import pytest
 from dnlab_runtime.manifest import Conflict, fingerprint
 from test_libvirt_activation import activation
 from test_libvirt_install import request_profile
-from tools.libvirt_postboot_state import PostBootEmptyState
+from tools.libvirt_postboot_state import PostBootEmptyState, PostBootOwnedState
+from test_vm_template import template, instance
 from tools.libvirt_service_generation import directory_identity
 
 
@@ -44,6 +45,8 @@ def tree(activation, tmp_path):
     cache.chmod(0o600)
     root = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     def observer(approved=None):return PostBootEmptyState(root, source, previous, approved=approved)
+    observer.owned=lambda originals,reader,approved=None:PostBootOwnedState(
+        root,source,previous,originals=originals,source_reader=reader,approved=approved)
     try:yield observer, mutable, cache, dict.fromkeys(profile['service_order']), source
     finally:os.close(root)
 
@@ -97,3 +100,46 @@ def test_approved_tree_still_rejects_runtime_domain_state(tree):
         os.mkdir('qemu', dir_fd=fd)
         with pytest.raises(Conflict, match='pre-existing libvirt state'):observer(approved)(receipts)
     finally:os.close(fd)
+
+
+@pytest.fixture
+def owned(tree,template,instance):
+    from dnlab_runtime.libvirt_xml import render_domain
+    from dnlab_runtime.libvirt_observer import xml_fingerprint
+    from dnlab_runtime.vm_template import template_digest
+    observer,mutable,_,receipts,source=tree
+    instance=deepcopy(instance);instance['domain']['host_id']='master'
+    xml=render_domain(template,**instance)
+    birth={key:instance['domain'][key] for key in ('uuid','lab_id','node_id','host_id','generation','creator_operation_id','nonce')}
+    birth['template_sha256']=template_digest(template)
+    original=dict(birth=birth,xml=xml,phase='defined',session_sha256='a'*64,request_fingerprint='b'*64)
+    original['creation_ack']=dict(uuid=birth['uuid'],name=instance['domain']['name'],xml=xml,
+        persistent_sha256=xml_fingerprint(xml,birth),request_fingerprint='b'*64,session_sha256='a'*64)
+    path=mutable/(instance['domain']['name']+'.xml');path.write_text(xml);path.chmod(0o600)
+    (mutable/'autostart').mkdir(mode=0o700)
+    current=deepcopy(original)
+    def reader(operation):
+        assert operation==birth['creator_operation_id']
+        return deepcopy(current)
+    def make(approved=None):return observer.owned([original],reader,approved)
+    return make,path,current,receipts,mutable
+
+
+def test_owned_domain_survives_postboot_service_admission_without_execution(owned):
+    make,path,current,receipts,_=owned
+    approved=make().capture();before=path.read_bytes()
+    make(approved)(receipts)
+    assert approved['binding']['kind']=='postboot-owned-state-v1'
+    assert path.read_bytes()==before
+
+
+@pytest.mark.parametrize('change',['xml','journal','autostart','foreign','missing'])
+def test_owned_postboot_refuses_changed_or_unowned_state(owned,change):
+    make,path,current,receipts,mutable=owned
+    approved=make().capture()
+    if change=='xml':path.write_text(path.read_text().replace('</domain>','<description>changed</description></domain>'))
+    elif change=='journal':current['request_fingerprint']='c'*64
+    elif change=='autostart':(mutable/'autostart'/path.name).symlink_to(path)
+    elif change=='foreign':(mutable/'foreign.xml').write_text('<domain/>')
+    else:path.unlink()
+    with pytest.raises((Conflict,OSError)):make(approved)(receipts)

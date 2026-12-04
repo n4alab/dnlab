@@ -43,6 +43,9 @@ class PostBootEmptyState(InitialSessionState):
         if approved is not None and (set(approved) != {'binding', 'trees'} or approved['binding'] != self.binding):
             raise Conflict('original postboot empty-state admission differs')
 
+    def _owned_file(self, path, parent, name):
+        return None
+
     def _tree(self, path, layout):
         result = {}
         uid, gid = self.session['uid'], self.session['gid']
@@ -59,6 +62,10 @@ class PostBootEmptyState(InitialSessionState):
             allowed = layout[relative]
             for name in names:
                 child = name if not relative else relative + '/' + name
+                owned=self._owned_file(path,fd,child)
+                if owned is not None:
+                    result[child]=owned
+                    continue
                 if allowed is None:
                     if not re.fullmatch('[0-9a-f]{64}\\.xml', name):
                         raise Conflict('unexpected postboot capability cache entry')
@@ -129,3 +136,69 @@ class PostBootEmptyState(InitialSessionState):
             return {path:self._inspect(path, required, helpers if path == self.runtime else {})
                     for path,required in self.contents.items() if path not in self.trees}
         if read() != read():raise Conflict('postboot initial state changed during preflight')
+
+
+class PostBootOwnedState(PostBootEmptyState):
+    """Admit only authenticated persistent domains before daemon reactivation.
+
+    This is service-start admission, never VM start or a replacement for lost
+    process/TAP observations. The journal's original definition and overlay
+    references stay unchanged. Autostart links, saved RAM and foreign domains
+    remain forbidden.
+    """
+    def __init__(self,root,installation,predecessor,*,originals,source_reader,approved=None):
+        from dnlab_runtime.vm_definition import creation_acknowledgement
+        if not callable(source_reader) or type(originals) is not list or not originals:
+            raise Conflict('explicit original persisted VM definitions required')
+        super().__init__(root,installation,predecessor)
+        self.source_reader=source_reader;self.originals=deepcopy(originals);self.owned={}
+        operations=set();uuids=set()
+        for original in self.originals:
+            ack=creation_acknowledgement(original);birth=original['birth']
+            operation=birth['creator_operation_id'];name=ack['name']
+            if (original['phase']!='defined' or original.get('retirement') is not None
+                    or birth['host_id']!=self.session['host_id']
+                    or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',name)
+                    or operation in operations or birth['uuid'] in uuids or name+'.xml' in self.owned):
+                raise Conflict('distinct original owned VM definitions required')
+            operations.add(operation);uuids.add(birth['uuid']);self.owned[name+'.xml']=original
+        self.mutable=installation['profile']['driver_layout']['mutable_root']
+        self.trees[self.mutable][''].add('autostart')
+        self.trees[self.mutable]['autostart']=set()
+        self.binding.update(kind='postboot-owned-state-v1',definitions_sha256=fingerprint(self.originals))
+        self.approved=deepcopy(approved)
+        if approved is not None and (set(approved)!={'binding','trees'} or approved['binding']!=self.binding):
+            raise Conflict('original owned postboot state admission differs')
+        self._sources()
+
+    def _sources(self):
+        if any(self.source_reader(value['birth']['creator_operation_id'])!=value for value in self.originals):
+            raise Conflict('original owned VM journal definition changed')
+
+    def capture(self):
+        self._sources();result=super().capture();self._sources()
+        for name in self.owned:
+            if name not in result['trees'][self.mutable]:raise Conflict('original persisted VM definition missing')
+        return result
+
+    def _owned_file(self,path,parent,name):
+        if path!=self.mutable or name not in self.owned:return None
+        from dnlab_runtime.libvirt_observer import xml_fingerprint
+        original=self.owned[name];self._sources()
+        fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+        try:
+            info=os.fstat(fd)
+            if (info.st_mode!=stat.S_IFREG|0o600 or info.st_nlink!=1
+                    or (info.st_uid,info.st_gid)!=(self.session['uid'],self.session['gid'])
+                    or info.st_dev!=self.identities[path]['device'] or not 0<info.st_size<=1024*1024):
+                raise Conflict('bounded original private domain configuration required')
+            raw=os.read(fd,1024*1024+1)
+            if (len(raw)!=info.st_size or metadata(os.fstat(fd))!=metadata(info)
+                    or metadata(os.stat(name,dir_fd=parent,follow_symlinks=False))!=metadata(info)):
+                raise Conflict('original persistent domain changed during read')
+        finally:os.close(fd)
+        if xml_fingerprint(raw.decode('utf-8'),original['birth'])!=original['creation_ack']['persistent_sha256']:
+            raise Conflict('original persisted domain XML differs')
+        self._sources()
+        return dict(metadata=list(metadata(info)),sha256=hashlib.sha256(raw).hexdigest(),
+                    definition_sha256=fingerprint(original))
