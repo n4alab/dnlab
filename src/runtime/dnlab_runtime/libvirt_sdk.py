@@ -38,6 +38,26 @@ class Domain:
     def isActive(self):return self._call('isActive')
     def isPersistent(self):return self._call('isPersistent')
 
+    def inactive_definition(self):
+        """One fixed readonly definition snapshot, bracketed by live guards.
+
+        Do not recapture the complete dedicated-session proof for each field
+        of this single observation. No receipt is reused by another call.
+        """
+        require(self._raw is not None, 'original libvirt domain handle expired')
+        connection=self._connection;connection._check()
+        require(self._raw.UUIDString()==self._uuid,'original libvirt domain UUID differs')
+        try:
+            value=dict(uuid=self._raw.UUIDString(),name=self._raw.name(),
+                       persistent=self._raw.isPersistent(),active=self._raw.isActive(),xml=self._raw.XMLDesc(2))
+        except Exception as error:
+            try:connection._check()
+            except Exception:raise Conflict('libvirt session changed during failed snapshot') from error
+            raise
+        connection._check()
+        require(self._raw.UUIDString()==self._uuid,'original libvirt domain UUID changed during snapshot')
+        return value
+
     def XMLDesc(self, flags=0):
         require(type(flags) is int and flags in (0, 2), 'qualified VM XML flags required')
         return self._call('XMLDesc', flags)

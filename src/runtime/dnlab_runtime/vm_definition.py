@@ -146,10 +146,17 @@ class VMDefinitionDriver:
 
     def _ack(self, value, domain):
         name = ET.fromstring(value['xml']).findtext('name')
-        if (domain.UUIDString() != value['birth']['uuid'] or domain.name() != name
-                or domain.isPersistent() != 1 or domain.isActive() != 0):
+        snapshot=getattr(domain,'inactive_definition',None)
+        if callable(snapshot):
+            observed=snapshot()
+            fields(observed,('uuid','name','persistent','active','xml'),'inactive VM definition snapshot')
+        else:
+            observed=dict(uuid=domain.UUIDString(),name=domain.name(),persistent=domain.isPersistent(),
+                          active=domain.isActive(),xml=domain.XMLDesc(2))
+        if (observed['uuid'] != value['birth']['uuid'] or observed['name'] != name
+                or observed['persistent'] != 1 or observed['active'] != 0):
             raise Conflict('original inactive VM definition differs')
-        xml = domain.XMLDesc(2)
+        xml = observed['xml']
         actual = xml_fingerprint(xml, value['birth'])
         if definition_fingerprint(xml, value['birth']) != definition_fingerprint(value['xml'], value['birth']):
             raise Conflict('libvirt definition normalization is not qualified')

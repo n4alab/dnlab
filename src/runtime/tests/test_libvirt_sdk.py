@@ -98,6 +98,31 @@ def test_write_connection_defines_once_and_starts_paused(case):
     assert [call[0] for call in case.calls] == ['open', 'define', 'start', 'resume', 'close']
 
 
+@pytest.mark.parametrize('fault',[None,'session','uuid'])
+def test_inactive_snapshot_brackets_all_readonly_fields_with_fresh_guards(case,monkeypatch,fault):
+    monkeypatch.setattr(case.domain,'isPersistent',lambda:1,raising=False)
+    monkeypatch.setattr(case.domain,'isActive',lambda:0,raising=False)
+    def xml(flags):
+        assert flags==2
+        if fault=='session':case.proof['daemon']['pid']+=1
+        if fault=='uuid':case.domain.uuid='00000000-0000-4000-8000-000000000002'
+        return XML
+    monkeypatch.setattr(case.domain,'XMLDesc',xml,raising=False)
+    with case.connect() as connection:
+        domain=connection.lookupByUUIDString(UUID);check=connection._check;calls=[]
+        def guarded():calls.append(True);return check()
+        monkeypatch.setattr(connection,'_check',guarded)
+        if fault:
+            with pytest.raises(RuntimeErrorBase):domain.inactive_definition()
+            # Closing the original raw handle remains possible after refusal.
+            if fault=='session':case.proof['daemon']['pid']-=1
+        else:
+            assert domain.inactive_definition()==dict(uuid=UUID,name='sample',persistent=1,active=0,xml=XML)
+            assert len(calls)==2
+            domain.inactive_definition()
+            assert len(calls)==4
+
+
 @pytest.mark.parametrize('action', ['define', 'start', 'resume', 'undefine', 'shutdown', 'stop'])
 def test_readonly_mutation_rejected_before_sdk(case, action):
     with case.connect() as connection:

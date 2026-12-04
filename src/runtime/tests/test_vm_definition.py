@@ -105,6 +105,18 @@ def test_definition_records_original_ack_once_and_does_not_boot(definition):
     assert driver.prepare('first-define',birth,xml)==value
 
 
+def test_definition_ack_uses_one_fixed_snapshot_when_supported(definition,monkeypatch):
+    driver,birth,xml,state,_,_=definition;value=driver.apply(birth['creator_operation_id'])
+    domain=state['domains'][birth['uuid']];calls=[]
+    def snapshot():
+        calls.append(True)
+        return dict(uuid=birth['uuid'],name=value['ack']['name'],persistent=1,active=0,xml=xml)
+    monkeypatch.setattr(domain,'inactive_definition',snapshot,raising=False)
+    def redundant(*args):raise AssertionError('field repeated outside snapshot')
+    for name in ('UUIDString','name','isPersistent','isActive','XMLDesc'):monkeypatch.setattr(domain,name,redundant)
+    assert driver._ack(value,domain)==value['ack'] and calls==[True]
+
+
 def test_libvirt_root_interleave_reordering_keeps_original_definition(definition,monkeypatch):
     driver,birth,_,state,_,domain_type=definition
     def formatted(self,flags):

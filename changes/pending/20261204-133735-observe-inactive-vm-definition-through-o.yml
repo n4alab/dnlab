@@ -1,0 +1,15 @@
+id: 20261204-133735-observe-inactive-vm-definition-through-o
+type: bugfix
+title: Observe inactive VM definition through one guarded SDK snapshot
+description: Read the fixed UUID, name, persistence, activity and inactive XML fields
+  under one pair of fresh session guards instead of recapturing the entire session
+  for each getter. Keep UUID and transport checks before and after each snapshot and
+  reject changed sessions.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
