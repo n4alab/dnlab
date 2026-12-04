@@ -51,7 +51,8 @@ class _QualifiedBoot(VMBootDriver):
 
 class VMQEMUBootFactory:
     def __init__(self, definitions, source, runtime, qemu_sdk, *, qemu, policy, verify_qemu,
-                 correlator=QEMUCreationProcess, process_factory=PinnedQEMUProcess, handoff=None):
+                 correlator=QEMUCreationProcess, process_factory=PinnedQEMUProcess, handoff=None,
+                 managed_save_observer=None):
         require(isinstance(source,LibvirtBootEvents) and source.definitions is definitions
                 and source.runtime is runtime and runtime.journal is definitions.journal
                 and all(callable(fn) for fn in (verify_qemu,correlator,process_factory)),
@@ -87,7 +88,8 @@ class VMQEMUBootFactory:
         self.creation = VMQEMUCreation(definitions,self.queries,runtime,request_for=source.creation_request,
             policy_for=self._policy,correlator=correlator,process_factory=process_factory)
         self.driver = _QualifiedBoot(definitions,prerequisites=self._guard,handoff=handoff,source=source,
-                                     capture_started=self._capture,observer=self.observer)
+                                     capture_started=self._capture,observer=self.observer,
+                                     managed_save_observer=managed_save_observer)
 
     def _guard(self):
         require(self.source.definitions is self.definitions and self.source.runtime is self.runtime

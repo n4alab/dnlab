@@ -15,10 +15,36 @@ from .libvirt_observer import definition_fingerprint, xml_fingerprint
 from .manifest import fingerprint
 from .vm_bundle import metadata
 from .vm_definition import creation_acknowledgement
-from .vm_template import require
+from .vm_template import digest, fields, require
 
 HEADER = struct.Struct('<16s19I')
 MAGIC = b'LibvirtQemudSave'
+
+
+def validate_restore_proof(proof, definition):
+    """Bind an explicit restore to the immutable original hardware response."""
+    fields(proof, ('metadata','sha256','definition_sha256','header_sha256','xml_sha256',
+        'configuration_sha256','version','endian','was_running','encoding',
+        'restoration_verified','payload_executed'), 'original managed-save proof')
+    ack = creation_acknowledgement(definition)
+    require(all(digest(proof[key]) for key in ('sha256','definition_sha256','header_sha256','xml_sha256'))
+            and proof['configuration_sha256'] == definition_fingerprint(ack['xml'], definition['birth'])
+            and type(proof['metadata']) is list and len(proof['metadata']) == 8
+            and all(type(v) is int and v >= 0 for v in proof['metadata'])
+            and proof['metadata'][1] > 0 and proof['metadata'][2] == stat.S_IFREG | 0o600
+            and proof['metadata'][5] > HEADER.size
+            and type(proof['version']) is int and proof['version'] == 2
+            and proof['endian'] in ('little','big') and type(proof['was_running']) is bool
+            and type(proof['encoding']) is int and 0 <= proof['encoding'] <= 6
+            and proof['restoration_verified'] is False and proof['payload_executed'] is False,
+            'original managed-save identity or configuration differs')
+    return deepcopy(proof)
+
+
+def started_event(definition):
+    # libvirt v11.3.0 qemuSaveImageStartVM: explicit START_PAUSED restores
+    # emit STARTED_RESTORED followed by SUSPENDED_PAUSED, never BOOTED.
+    return (2, 2) if 'managed_save' in definition['boot'] else (2, 0)
 
 
 def saved_configuration(xml, definition):

@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from .libvirt_observer import xml_fingerprint
 from .manifest import fingerprint, canonical
 from .vm_template import fields, require
+from .vm_managed_save import started_event
 
 
 class LibvirtCreationEvents:
@@ -44,7 +45,7 @@ class LibvirtCreationEvents:
                 and value['definition_sha256']==current['boot']['definition_sha256']
                 and value['event_sequence']==source['initial']['started'], 'original creation anchor lineage differs')
         event=self._event(source,value['event_sequence'])
-        require(event['kind']=='lifecycle' and (event['event'],event['detail'])==(2,0)
+        require(event['kind']=='lifecycle' and (event['event'],event['detail'])==started_event(current)
                 and fingerprint(event)==value['event_sha256'] and value['query']['domain_id']==event['domain_id']
                 and value['query']['birth']==source['birth'] and value['query']['source_id']==source['id'],
                 'original started event binding differs')
@@ -62,7 +63,8 @@ class LibvirtCreationEvents:
                 and self.source._definition(source)==value, 'original acknowledged paused start checkpoint required')
         self.source.definitions._session(value)
         event=self._event(source,source['initial']['started'])
-        require(event['kind']=='lifecycle' and (event['event'],event['detail'])==(2,0), 'original normal boot event required')
+        require(event['kind']=='lifecycle' and (event['event'],event['detail'])==started_event(value),
+                'original declared boot or restore event required')
         domain=self.source.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
         require(domain.UUIDString()==value['birth']['uuid'] and domain.ID()==event['domain_id']
                 and domain.isActive()==1 and domain.isPersistent()==1 and domain.state(0)[0]==3,

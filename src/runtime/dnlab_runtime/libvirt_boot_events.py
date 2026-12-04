@@ -14,6 +14,7 @@ import uuid
 from .manifest import Conflict, canonical, fingerprint
 from .vm_events import VMEventTracker, validate_birth
 from .vm_template import digest, fields, require
+from .vm_managed_save import started_event
 from .workload_identity import WorkloadReference
 
 
@@ -160,8 +161,9 @@ class LibvirtBootEvents:
             return
         early=stage in ('start_requested','paused','activation_requested','monitored_paused')
         code=(event['event'],event['detail'])
-        if event['kind']=='lifecycle' and code in ((2,0),(3,0),(4,0)):
-            slot={(2,0):'started',(3,0):'paused',(4,0):'resumed'}[code]
+        started = started_event(value)
+        if event['kind']=='lifecycle' and code in (started,(3,0),(4,0)):
+            slot={started:'started',(3,0):'paused',(4,0):'resumed'}[code]
             allowed=early if slot!='resumed' else source['phase']=='active' and stage in ('resume_requested','running')
             if source['initial'][slot] is not None or not allowed or (slot!='started' and source['initial']['started'] is None):
                 source.update(phase='recovery_required',reason='unexpected or repeated boot lifecycle event')

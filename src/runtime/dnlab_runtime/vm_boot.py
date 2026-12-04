@@ -19,11 +19,14 @@ PHASES = {'prepared', 'arming_requested', 'armed', 'start_requested', 'paused',
 
 
 class VMBootDriver:
-    def __init__(self, definitions, *, source, capture_started, observer):
+    def __init__(self, definitions, *, source, capture_started, observer, managed_save_observer=None):
         require(all(callable(getattr(source, name, None)) for name in ('arm', 'activate', 'verify'))
                 and callable(capture_started) and callable(observer), 'qualified VM boot providers required')
         self.definitions, self.journal = definitions, definitions.journal
         self.source, self.capture_started, self.observer = source, capture_started, observer
+        require(managed_save_observer is None or callable(managed_save_observer),
+                'qualified managed-save observer required')
+        self.managed_save_observer = managed_save_observer
 
     def _before_start(self, value):
         """Optional backend capability hook; default preserves existing callers."""
@@ -49,8 +52,15 @@ class VMBootDriver:
 
     def _boot(self, value):
         boot = value['boot']
-        fields(boot, ('phase', 'source_id', 'definition_sha256', 'source_ack', 'reference', 'process_record',
-                      'activation_ack', 'error_type', 'recovery_required'), 'VM boot journal')
+        keys = ('phase', 'source_id', 'definition_sha256', 'source_ack', 'reference', 'process_record',
+                'activation_ack', 'error_type', 'recovery_required')
+        fields(boot, (*keys, 'managed_save') if 'managed_save' in boot else keys, 'VM boot journal')
+        if 'managed_save' in boot:
+            from .vm_managed_save import validate_restore_proof
+            validate_restore_proof(boot['managed_save'], value)
+            require(boot['managed_save']['metadata'][3:5] ==
+                    [self.definitions.session.profile['uid'], self.definitions.session.profile['gid']],
+                    'managed-save credentials differ from dedicated session')
         require(boot['phase'] in PHASES and isinstance(boot['source_id'], str)
                 and re.fullmatch(r'[0-9a-f]{32}', boot['source_id'])
                 and boot['definition_sha256'] == fingerprint([value['request_fingerprint'], value['ack']])
@@ -87,8 +97,48 @@ class VMBootDriver:
     def _inactive(self, value):
         domain = self._domain(value)
         if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
-        if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
+        saved = value.get('boot', {}).get('managed_save')
+        if saved is None:
+            if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
+        else:
+            require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
+                    and self.managed_save_observer(deepcopy(value)) == saved,
+                    'original qualified managed-save missing or changed before restore')
         return domain
+
+    def _restored(self, value, domain):
+        if 'managed_save' in self._boot(value):
+            require(domain.hasManagedSaveImage(0) == 0,
+                    'managed-save not consumed by original paused restore')
+
+    def prepare_managed_restore(self, operation_id, saved):
+        """Explicit paused restore; never discard RAM or reinterpret a cold boot.
+
+        Host/session/TAP reconciliation must precede this entry. An existing
+        boot can only replay this same prepared save, never replace its proof.
+        """
+        from .vm_managed_save import validate_restore_proof
+        with self.journal.execution_lock:
+            value = self.definitions.read(operation_id)
+            validate_restore_proof(saved, value)
+            self._check(value)
+            if 'boot' in value:
+                require(self._boot(value).get('managed_save') == saved,
+                        'existing boot is not this original managed restore')
+                return value
+            require(value['phase'] == 'defined' and value['ack'] is not None,
+                    'qualified definition required before managed restore')
+            require(saved['definition_sha256'] == fingerprint(value),
+                    'managed-save proof belongs to another definition checkpoint')
+            candidate = deepcopy(value)
+            candidate['boot'] = dict(self._new_boot(value), managed_save=deepcopy(saved))
+            self._inactive(candidate)
+            with self.journal.transaction():
+                require(self.definitions.read(operation_id) == value,
+                        'definition changed before managed restore intent')
+                self._check(value); self._inactive(candidate)
+                self.definitions._save(operation_id, candidate)
+            return self.definitions.read(operation_id)
 
     def prepare(self, operation_id):
         with self.journal.execution_lock:
@@ -196,6 +246,7 @@ class VMBootDriver:
         self._observer(value)(value['birth'])
         domain = self._domain(value)
         require(domain.state(0)[0] == state, 'VM CPU state differs from original boot stage')
+        self._restored(value, domain)
         self.definitions._fence(value)
         return domain
 
@@ -250,6 +301,7 @@ class VMBootDriver:
                 self._check(value,resources=False);self._source_ack(value)
                 domain=self._domain(value)
                 require(domain.state(0)[0]==3, 'original creation is not paused during receipt recovery')
+                self._restored(value, domain)
                 recover=getattr(self.capture_started,'read_original',None)
                 require(callable(recover), 'qualified original creation receipt reader required')
                 receipt=recover(deepcopy(value))
@@ -298,6 +350,7 @@ class VMBootDriver:
                         self._check(value); self._source_ack(value); domain = self._inactive(value)
                         require(domain.createWithFlags(1) == 0, 'paused VM start did not complete')
                         require(domain.state(0)[0] == 3, 'new VM did not start with CPUs paused')
+                        self._restored(value, domain)
                         receipt = self.capture_started(deepcopy(value), domain)
                         fields(receipt, ('reference', 'process_record'), 'original paused creation receipt')
                         reference, record = receipt['reference'], receipt['process_record']
@@ -312,6 +365,7 @@ class VMBootDriver:
                         self._source_ack(value)
                         self._observer(value)(value['birth'])
                         require(self._domain(value).state(0)[0] == 3, 'VM is not paused before event activation')
+                        self._restored(value, self._domain(value))
                         value = self._advance(operation_id, stage, 'activation_requested')
                         self._check(value); self._source_ack(value)
                         ack = self.source.activate(deepcopy(value))

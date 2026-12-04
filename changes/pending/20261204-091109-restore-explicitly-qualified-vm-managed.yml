@@ -1,0 +1,14 @@
+id: 20261204-091109-restore-explicitly-qualified-vm-managed
+type: bugfix
+title: Restore explicitly qualified VM managed saves with CPUs paused
+description: Distinguish managed restore from cold boot, preserve the original save
+  receipt, verify save consumption before CPU resume and bind creation evidence to
+  the declared libvirt lifecycle event.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

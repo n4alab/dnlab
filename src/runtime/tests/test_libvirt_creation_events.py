@@ -88,3 +88,22 @@ def test_creation_event_anchor_alone_protects_its_lab(event_boot,tmp_path):
             nodes=[result['birth']['node_id']],blocked=['vm_libvirt_creation_events'])
         assert cleanup_inventory(journal,'unrelated-lab')==dict(nodes=[],blocked=[])
     finally:journal.close()
+
+
+@pytest.mark.parametrize('restore,started_detail', [(True,2),(True,0),(False,2)])
+def test_creation_anchor_requires_declared_restore_or_cold_boot_event(event_boot, monkeypatch,
+                                                                    restore, started_detail):
+    from test_vm_boot_managed_save import enable_restore
+    e=event_boot
+    if restore:enable_restore(e.driver,e.operation,e.state,monkeypatch)
+    emit=e.feed.emit
+    def event(event=None,detail=None,**kwargs):
+        return emit(event,started_detail if event==2 else detail,**kwargs)
+    monkeypatch.setattr(e.feed,'emit',event)
+    intercept(e,lambda value,domain:e.source.creation_request(value,domain))
+    if restore and started_detail==2:
+        assert e.driver.apply(e.operation)['boot']['phase']=='running'
+        assert e.state['starts']==e.state['resumes']==1
+    else:
+        with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
+        assert e.state['starts']==1 and e.state['resumes']==0
