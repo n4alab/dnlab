@@ -1,0 +1,15 @@
+id: 20261204-084337-keep-qemu-diagnostic-logs-out-of-postboo
+type: bugfix
+title: Keep QEMU diagnostic logs out of postboot execution-state checks
+description: Admit private regular QEMU logs, including logs of retired guests, without
+  treating appends as changes to VM execution authority. Continue rejecting symlinks,
+  foreign ownership and non-log entries while preserving strict definition, saved-RAM
+  and cache capability checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

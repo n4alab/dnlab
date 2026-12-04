@@ -26,7 +26,8 @@ def empty_tree_layout(profile):
     return {
         mutable: {'': {'checkpoint', 'dump', 'lib', 'nvram', 'ram', 'save', 'snapshot'},
                   **{name:set() for name in ('checkpoint','dump','lib','nvram','ram','save','snapshot')}},
-        cache: {'': {'libvirt'}, 'libvirt': {'qemu'}, 'libvirt/qemu': {'cache'},
+        cache: {'': {'libvirt'}, 'libvirt': {'qemu'}, 'libvirt/qemu': {'cache','log'},
+                'libvirt/qemu/log':set(),
                 'libvirt/qemu/cache': {'capabilities'}, 'libvirt/qemu/cache/capabilities': None},
         data: {'': set()},
     }
@@ -40,6 +41,7 @@ class PostBootEmptyState(InitialSessionState):
                             predecessor_sha256=fingerprint(predecessor))
         self.approved = deepcopy(approved)
         self.trees = empty_tree_layout(installation['profile'])
+        self.log_cache=installation['profile']['client_environment']['XDG_CACHE_HOME']
         if approved is not None and (set(approved) != {'binding', 'trees'} or approved['binding'] != self.binding):
             raise Conflict('original postboot empty-state admission differs')
 
@@ -59,6 +61,24 @@ class PostBootEmptyState(InitialSessionState):
             result[relative] = dict(metadata=list(metadata(before)))
             names = sorted(os.listdir(fd))
             if len(names) > 128:raise Conflict('postboot directory inventory exceeds bound')
+            if path==self.log_cache and relative=='libvirt/qemu/log':
+                # Logs (including retired guests) are diagnostics, not domain
+                # definitions or saved execution state. Never read or execute
+                # their contents, nor bind readiness to append timestamps.
+                for name in names:
+                    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.log(?:\.[0-9]+)?',name):
+                        raise Conflict('unexpected diagnostic log entry')
+                    pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=fd)
+                    try:
+                        info=os.fstat(pin)
+                        if (info.st_mode!=stat.S_IFREG|0o600 or info.st_nlink!=1
+                                or (info.st_uid,info.st_gid)!=(uid,gid) or info.st_dev!=before.st_dev):
+                            raise Conflict('private regular diagnostic log required')
+                    finally:os.close(pin)
+                result[relative]=dict(identity=list(metadata(before)[:5]),diagnostic_only=True)
+                if metadata(os.fstat(fd))[:5]!=metadata(before)[:5]:
+                    raise Conflict('diagnostic log directory replaced')
+                return
             allowed = layout[relative]
             for name in names:
                 child = name if not relative else relative + '/' + name
@@ -100,8 +120,10 @@ class PostBootEmptyState(InitialSessionState):
                     child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                     try:
                         read_directory(child_fd, child)
-                        if metadata(os.fstat(child_fd)) != metadata(os.stat(name, dir_fd=fd, follow_symlinks=False)):
-                            raise Conflict('postboot directory path changed')
+                        linked=metadata(os.stat(name,dir_fd=fd,follow_symlinks=False))
+                        observed=metadata(os.fstat(child_fd))
+                        if path==self.log_cache and child=='libvirt/qemu/log':linked,observed=linked[:5],observed[:5]
+                        if observed!=linked:raise Conflict('postboot directory path changed')
                     finally:os.close(child_fd)
             if metadata(os.fstat(fd)) != metadata(before):raise Conflict('postboot directory changed during observation')
 

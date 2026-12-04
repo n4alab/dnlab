@@ -195,3 +195,21 @@ def test_owned_inventory_checks_inactive_autostart_xml_and_original_journal(owne
     before=len(calls)
     with pytest.raises(Conflict,match='journal changed'):probe.observe(query)
     assert len(calls)==before
+
+
+
+def test_old_guest_logs_are_diagnostic_and_appends_do_not_invalidate_admission(tree):
+    observer,_,cache,receipts,_=tree
+    logs=cache.parents[2]/'log';logs.mkdir(mode=0o700)
+    old=logs/'dnlab-closed-earlier.log';old.write_text('old diagnostics');old.chmod(0o600)
+    approved=observer().capture()
+    old.write_text('new diagnostics without any execution state')
+    observer(approved)(receipts)
+    assert observer().capture()==approved
+
+
+def test_diagnostic_log_directory_does_not_follow_foreign_symlinks(tree):
+    observer,_,cache,_,_=tree
+    logs=cache.parents[2]/'log';logs.mkdir(mode=0o700)
+    (logs/'foreign.log').symlink_to('/foreign/unrelated')
+    with pytest.raises(Conflict,match='regular diagnostic log'):observer().capture()
