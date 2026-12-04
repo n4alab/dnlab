@@ -86,7 +86,7 @@ class VMDirectoryRetirement:
                 and self.files._birth(self.directories._item(directory),operation) == value['file_birth']
                 and value['file_birth']['phase'] == 'durability_confirmed'
                 and value['file_birth']['proof'] == directory['proof'], 'original durable directory birth changed')
-        context = self.directories.window.receipt['context']
+        context = self.directories.observation_context(directory,expected)
         require(self.directories.read_context() == self.window.receipt['context'] == context
                 and context['host_id'] == value['birth']['host_id']
                 and context['boot_id'] == self.definitions.session.proof()['daemon']['boot_id'],

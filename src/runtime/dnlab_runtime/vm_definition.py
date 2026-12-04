@@ -113,7 +113,8 @@ class VMDefinitionDriver:
             'request_id': value['request_id'], 'action': 'vm-define', 'lab_generation': value['lab_generation']})
 
     def _session(self, value):
-        proof = self.session.verify(value['session_sha256'])
+        from .vm_managed_save import host_restore_binding
+        proof = self.session.verify(host_restore_binding(value))
         if self.connection.getURI() != self.session.profile['uri']:raise Conflict('dedicated session URI differs')
         return proof
 

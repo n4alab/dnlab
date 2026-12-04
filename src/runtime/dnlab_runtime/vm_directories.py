@@ -105,7 +105,7 @@ class VMDirectories:
         session_proof = self.definitions._session(definition)
         available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
-        context = self.window.receipt['context']
+        context = self.window.receipt['context'] if mutate else self.observation_context(value,definition)
         require(context.get('host_id')==value['birth']['host_id']
                 and context.get('boot_id')==session_proof['daemon']['boot_id']
                 and self.read_context()==context,'original VM directory host/boot/thread context differs')
@@ -116,6 +116,7 @@ class VMDirectories:
             self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
             self.definitions._absent(self.definitions.connection.lookupByName,ET.fromstring(definition['xml']).findtext('name'))
             self.window.verify(self._item(value),value['id'],value['window_sha256'])
+
         expected = dict(definition_sha256=value['definition_sha256'],birth_sha256=fingerprint(value['birth']),
                         parent_sha256=fingerprint(dict(root=self.root,identity=self.parent)),
                         template_sha256=value['birth']['template_sha256'],assets_verified=True)
@@ -135,6 +136,16 @@ class VMDirectories:
             self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
             self.definitions._absent(self.definitions.connection.lookupByName,ET.fromstring(definition['xml']).findtext('name'))
             self.window.verify(self._item(value),value['id'],value['window_sha256'])
+
+    def observation_context(self, value, definition):
+        """Current observation of an unchanged persistent birth, not creation."""
+        if definition.get('host_restore') is None:return deepcopy(self.window.receipt['context'])
+        from .vm_managed_save import host_restore_binding
+        host_restore_binding(definition)
+        recovery=definition['host_restore']
+        require(value['phase']=='ready' and recovery['observation']['directory_sha256']==fingerprint(value),
+                'original persistent directory differs from host restore')
+        return deepcopy(recovery['observation']['context'])
 
     def prepare(self, operation):
         with self.journal.execution_lock:

@@ -72,7 +72,8 @@ class VMEventTracker:
                 and value['boot']['phase'] in ('arming_requested','activation_requested'),
                 'original explicit reconciled successor required')
         history=value.get('boot_history',[])
-        reconciled=[item for item in history if item['events'].get('kind')=='reconciled-ordinary-shutdown-v1']
+        reconciled=[item for item in history if item['events'].get('kind') in
+                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1')]
         require(reconciled and reconciled[-1]['events']['new_tracker_id']==self.monitor_id
                 and reconciled[-1]['events']['historical_continuity_verified'] is False
                 and history[-1]['next_source_id']==stream_id,
@@ -82,8 +83,23 @@ class VMEventTracker:
         require([r['id'] for r in streams]==[item['boot']['source_id'] for item in history],
                 'complete original reconciled event history required')
         for index,item in enumerate(history):
-            shutdown=read_shutdown(self.journal,item['shutdown_id']);tracked=self.read(item['boot']['source_id'])
+            tracked=self.read(item['boot']['source_id'])
             expected_next=history[index+1]['boot']['source_id'] if index+1<len(history) else stream_id
+            if item['events'].get('kind')=='reconciled-host-managed-save-v1':
+                from .vm_managed_save import host_restore_binding
+                host_restore_binding(value)
+                recovery=value.get('host_restore')
+                while recovery and recovery['original']['boot']['source_id']!=item['boot']['source_id']:
+                    recovery=recovery['original'].get('host_restore')
+                require(recovery is not None and recovery['original']['birth']==birth
+                        and recovery['original']['boot']==item['boot'] and recovery['events']==item['events']
+                        and item['shutdown_id'] is None and item['shutdown'] is None
+                        and tracked['birth']==birth and tracked['phase']=='stopped'
+                        and tracked['successor_source_id']==item['next_source_id']==expected_next
+                        and tracked['original']['process']==item['boot']['process_record']['process'],
+                        'original host-ended predecessor differs')
+                continue
+            shutdown=read_shutdown(self.journal,item['shutdown_id'])
             require(shutdown['phase']=='completed' and shutdown['proof']==item['shutdown']
                     and shutdown['birth']==birth and shutdown['original']['boot']==item['boot']
                     and shutdown['original']['request_fingerprint']==value['request_fingerprint']

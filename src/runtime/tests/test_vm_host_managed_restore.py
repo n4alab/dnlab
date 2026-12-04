@@ -1,0 +1,173 @@
+"""One host-interrupted saved VM: real journal/reducers, synthetic host only."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from dnlab_runtime.libvirt_boot_events import LibvirtBootEvents
+from dnlab_runtime.manifest import RuntimeErrorBase, canonical, fingerprint
+from dnlab_runtime.vm_boot import VMBootDriver
+from dnlab_runtime.vm_managed_save import prepare_host_restore
+from dnlab_runtime.vm_taps import VMTaps
+from test_libvirt_boot_events import event_boot, boot, definition, template, instance
+from test_vm_boot_managed_save import saved_proof
+
+CURRENT_BOOT = '00000000-0000-4000-8000-000000000002'
+
+@pytest.fixture
+def interrupted(event_boot, monkeypatch):
+    e=event_boot;definitions=e.driver.definitions;journal=definitions.journal
+    previous=definitions.session.proof();e.process['boot_id']=previous['daemon']['boot_id']
+    original=e.driver.apply(e.operation)
+    domain=e.state['domains'][original['birth']['uuid']]
+    domain.active=0;e.state.update(cpu=5,managed_save=1)
+    monkeypatch.setattr(type(domain),'autostart',lambda self:0,raising=False)
+    monkeypatch.setattr(type(domain),'autostartOnce',lambda self:0,raising=False)
+    current=deepcopy(previous);current['daemon'].update(boot_id=CURRENT_BOOT,pid=124,start_ticks=789)
+    current['socket']['inode']+=100;current['directories']['runtime']['inode']+=100
+    definitions.session.observe=lambda:deepcopy(current)
+    names=[target.get('dev') for target in ET.fromstring(original['xml']).findall('devices/interface/target')]
+    taps=dict(id=e.operation,birth=original['birth'],phase='retained',context=dict(boot_id=previous['daemon']['boot_id']),
+        items=[dict(phase='retained',spec=dict(tap=dict(name=name,ifindex=index+101,nonce=f'{index+1:032x}')))
+               for index,name in enumerate(names)])
+    # Only archived records are needed here. Native creation/retention schemas
+    # and syscalls are exercised separately by the existing TAP suites.
+    for table in ('vm_tap_intents','vm_tap_handoffs','vm_tap_actors'):
+        journal.db.execute(f'CREATE TABLE {table} (id TEXT PRIMARY KEY,domain_uuid TEXT,payload TEXT,fingerprint TEXT)')
+        value=taps if table=='vm_tap_intents' else dict(id=e.operation,birth=original['birth'])
+        if table=='vm_tap_handoffs':value['tap_set']=deepcopy(taps)
+        if table=='vm_tap_actors':value['command']=dict(birth=original['birth'],operation_id=e.operation)
+        journal.db.execute(f'INSERT INTO {table} VALUES(?,?,?,?)',
+            (e.operation,original['birth']['uuid'],canonical(value),fingerprint(value)))
+    journal.db.execute('CREATE TABLE vm_tap_ifindices (ifindex INTEGER PRIMARY KEY,operation_id TEXT,interface_name TEXT)')
+    journal.db.execute('CREATE TABLE vm_tap_creators (id TEXT PRIMARY KEY,operation_id TEXT,payload TEXT,fingerprint TEXT)')
+    journal.db.execute('CREATE TABLE vm_tap_retention_intents (id TEXT PRIMARY KEY,nonce TEXT,payload TEXT,fingerprint TEXT)')
+    for index,name in enumerate(names):
+        nonce=f'{index+1:032x}'
+        creator=dict(id=nonce,birth=original['birth'],operation_id=e.operation,spec=dict(tap=dict(nonce=nonce)))
+        retention=dict(spec=dict(nonce=nonce,name=name),phase='retained')
+        journal.db.execute('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',(index+101,e.operation,name))
+        journal.db.execute('INSERT INTO vm_tap_creators VALUES(?,?,?,?)',
+            (nonce,e.operation,canonical(creator),fingerprint(creator)))
+        journal.db.execute('INSERT INTO vm_tap_retention_intents VALUES(?,?,?,?)',
+            (nonce,nonce,canonical(retention),fingerprint(retention)))
+    persistent=dict(id=e.operation,birth=original['birth'],phase='ready',spec=dict(path='/synthetic/original'))
+    for table in ('vm_directory_intents','vm_storage_intents'):
+        journal.db.execute(f'CREATE TABLE {table} (id TEXT PRIMARY KEY,domain_uuid TEXT,path TEXT,payload TEXT,fingerprint TEXT)')
+        journal.db.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?)',
+            (e.operation,original['birth']['uuid'],persistent['spec']['path'],canonical(persistent),fingerprint(persistent)))
+    context=dict(host_id=original['birth']['host_id'],boot_id=CURRENT_BOOT,namespaces={
+        name:dict(device=4,inode=i+100) for i,name in enumerate(('pid','mnt','net','user'))})
+    observed=dict(context=context,managed_save=saved_proof(e.driver,e.operation),
+        directory_sha256=fingerprint(persistent),storage_sha256=fingerprint(persistent),
+        taps_absent=names,writers_absent=True)
+    feed=type(e.feed)();feed.id='b'*32;feed.queue=[];feed.sequence=0;feed.acknowledged=0
+    source=LibvirtBootEvents(definitions,feed,runtime=SimpleNamespace(check=lambda:dict(epoch='new-epoch')),
+        observer=e.driver.observer,clock=lambda:e.control['clock'],pause=e.source.pause,timeout=.03)
+    driver=VMBootDriver(definitions,source=source,capture_started=e.driver.capture_started,
+        observer=e.driver.observer,managed_save_observer=lambda value:deepcopy(observed['managed_save']))
+    return SimpleNamespace(e=e,driver=driver,original=original,previous=previous,current=current,
+        observed=observed,source=source,feed=feed,domain=domain,context=context)
+
+
+def prepare(e, observe=None):
+    return prepare_host_restore(e.driver,e.e.operation,'f'*32,previous_session=e.previous,
+                                observe=observe or (lambda value:deepcopy(e.observed)))
+
+
+def test_host_transition_preserves_ack_disk_claims_and_archives_only_original_taps(interrupted):
+    e=interrupted;journal=e.driver.journal
+    claims=[tuple(row) for row in journal.db.execute('SELECT * FROM resources ORDER BY key')]
+    value=prepare(e)
+    assert value['host_restore']['original']==e.original
+    assert value['ack']==e.original['ack'] and value['creation_ack']==e.original['creation_ack']
+    assert value['boot']['phase']=='prepared' and value['boot']['managed_save']==e.observed['managed_save']
+    assert e.driver.definitions._session(value)==e.current
+    assert value['boot_history'][-1]['shutdown'] is None
+    assert [tuple(row) for row in journal.db.execute('SELECT * FROM resources ORDER BY key')]==claims
+    for table,rows in value['host_restore']['tap_history'].items():
+        assert rows and journal.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]==0
+    assert prepare(e)==value
+    assert e.e.state['starts']==e.e.state['resumes']==1
+
+
+@pytest.mark.parametrize('fault',['same_boot','profile','save','writer','tap','disk','checkpoint','event','closed'])
+def test_conflict_keeps_original_checkpoint_and_tap_claims(interrupted,fault):
+    e=interrupted;before=e.driver.definitions.read(e.e.operation)
+    old=[tuple(row) for row in e.driver.journal.db.execute('SELECT * FROM vm_tap_intents')]
+    if fault=='same_boot':e.current['daemon']['boot_id']=e.previous['daemon']['boot_id']
+    elif fault=='profile':e.current['config_sha256']='f'*64
+    elif fault=='save':e.observed['managed_save']['definition_sha256']='f'*64
+    elif fault=='writer':e.observed['writers_absent']=False
+    elif fault=='tap':e.observed['taps_absent']=e.observed['taps_absent'][:-1]
+    elif fault=='disk':e.observed['storage_sha256']='f'*64
+    calls=[]
+    def observe(value):
+        calls.append(True)
+        result=deepcopy(e.observed)
+        if fault=='checkpoint' and len(calls)>1:result['writers_absent']=False
+        if fault=='event' and len(calls)>1:e.feed.emit(2,0)
+        if fault=='closed' and len(calls)>1:
+            from test_vm_definition_fences import install_fence
+            install_fence(e.driver.journal,'closing')
+        return result
+    with pytest.raises(RuntimeErrorBase):prepare(e,observe)
+    assert e.driver.definitions.read(e.e.operation)==before
+    assert [tuple(row) for row in e.driver.journal.db.execute('SELECT * FROM vm_tap_intents')]==old
+    assert e.e.state['starts']==e.e.state['resumes']==1
+
+
+def test_persistent_directory_observation_uses_new_context_only_for_exact_original_birth(interrupted):
+    from dnlab_runtime.vm_directories import VMDirectories
+    e=interrupted;value=prepare(e)
+    row=e.driver.journal.db.execute('SELECT payload FROM vm_directory_intents WHERE id=?',(e.e.operation,)).fetchone()
+    directory=json.loads(row['payload'])
+    control=VMDirectories.__new__(VMDirectories)
+    control.window=SimpleNamespace(receipt=dict(context=dict(boot_id='historical')))
+    assert control.observation_context(directory,value)==e.context
+    changed=deepcopy(directory);changed['phase']='creating'
+    with pytest.raises(RuntimeErrorBase):control.observation_context(changed,value)
+    changed=deepcopy(directory);changed['spec']['path']='/another'
+    with pytest.raises(RuntimeErrorBase):control.observation_context(changed,value)
+
+
+def test_new_tap_intent_uses_same_nic_names_with_fresh_nonce_and_ifindex(interrupted):
+    e=interrupted;value=prepare(e)
+    context=dict(boot_id=e.context['boot_id'],**e.context['namespaces']['net'])
+    def preflight(source):
+        return dict(definition_sha256=source['definition_sha256'],session_sha256=value['session_sha256'],
+            context_sha256=fingerprint(context),session_namespace_verified=True,guest_writers_absent=True)
+    endpoints=SimpleNamespace(observe=lambda *args:None,create=lambda *args:None,recover=lambda *args:None)
+    taps=VMTaps(e.driver.definitions,endpoints=endpoints,read_context=lambda:context,preflight=preflight)
+    requests=[dict(name=name,ifindex=index+501,nonce=f'{index+50:032x}',vnet_header=True)
+              for index,name in enumerate(e.observed['taps_absent'])]
+    prepared=taps.prepare(e.e.operation,context,requests)
+    assert prepared['phase']=='prepared' and [item['spec']['tap'] for item in prepared['items']]==requests
+    assert e.driver.definitions.read(e.e.operation)==value
+
+
+def test_restored_boot_uses_new_collector_without_inventing_guest_stop(interrupted,monkeypatch):
+    e=interrupted;value=prepare(e);state=e.e.state
+    old_source=e.source._stored_source(e.original['boot']['source_id'])
+    assert old_source['phase']=='stopped' and 'no ordinary guest shutdown' in old_source['reason']
+    state['tracker']=e.source.tracker
+    e.e.process.update(boot_id=CURRENT_BOOT,start_ticks=5679)
+    def start(self, flags):
+        assert flags==1;self.active=1;state.update(cpu=3,starts=state['starts']+1,managed_save=0)
+        e.feed.emit(2,2);e.feed.emit(3,0);return 0
+    def resume(self):
+        state.update(cpu=1,resumes=state['resumes']+1);e.feed.emit(4,0);return 0
+    monkeypatch.setattr(type(e.domain),'createWithFlags',start)
+    monkeypatch.setattr(type(e.domain),'resume',resume)
+    capture=e.driver.capture_started
+    def captured(value,domain):
+        e.source.creation_request(value,domain)
+        return capture(value,domain)
+    e.driver.capture_started=captured
+    result=e.driver.apply(e.e.operation)
+    assert result['boot']['phase']=='running' and result['boot']['source_id']==value['boot']['source_id']
+    assert e.source.tracker.read(result['boot']['source_id'])['monitor_id']==e.source.tracker.monitor_id
+    assert result['host_restore']['original']==e.original and result['boot_history'][-1]['shutdown_id'] is None
+    assert state['starts']==state['resumes']==2

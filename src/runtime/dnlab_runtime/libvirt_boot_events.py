@@ -317,6 +317,51 @@ class LibvirtBootEvents:
         self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
                                 (canonical(source),fingerprint(source),source['id']))
 
+    def host_restore_boundary(self, value, observation):
+        """New observation interval after host shutdown, never guest-stop proof."""
+        source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
+        current=self.definitions.session.proof()
+        require(self.definitions.read(value['birth']['creator_operation_id'])==value
+                and source['birth']==value['birth'] and tracked['birth']==value['birth']
+                and source['request_fingerprint']==value['request_fingerprint']
+                and source['reference_sha256']==fingerprint(value['boot']['reference'])
+                and source['process_record_sha256']==fingerprint(value['boot']['process_record'])
+                and source['phase'] in ('active','recovery_required')
+                and source['collector_id']!=self.id and source['feed_id']!=self.feed.id
+                and tracked['monitor_id']!=self.tracker.monitor_id
+                and tracked['original']['process']==value['boot']['process_record']['process']
+                and tracked['original']['process']['boot_id']!=current['daemon']['boot_id']
+                and observation['context']['boot_id']==current['daemon']['boot_id'],
+                'original host-ended process and collector lineage required')
+        cursor=self.pump()
+        require(not any(json.loads(row['payload'])['uuid']==value['birth']['uuid']
+                        for row in self.journal.db.execute('SELECT payload FROM vm_libvirt_raw_events '
+                            'WHERE feed_id=? AND sequence<=?',(self.feed.id,cursor))),
+                'unexpected current VM event before explicit host restore')
+        return dict(kind='reconciled-host-managed-save-v1',feed_id=self.feed.id,collector_id=self.id,
+            epoch_sha256=self.epoch,new_tracker_id=self.tracker.monitor_id,cursor=cursor,
+            source_sha256=fingerprint(source),tracker_sha256=fingerprint(tracked),
+            observation_sha256=fingerprint(observation),historical_continuity_verified=False)
+
+    def commit_host_restore(self, value, boundary, next_source_id):
+        require(self.journal.db.in_transaction and boundary['kind']=='reconciled-host-managed-save-v1'
+                and boundary['historical_continuity_verified'] is False
+                and boundary['feed_id']==self.feed.id and boundary['collector_id']==self.id
+                and boundary['epoch_sha256']==self.epoch and boundary['new_tracker_id']==self.tracker.monitor_id
+                and self._feed()['cursor']==boundary['cursor']
+                and not any(event['uuid']==value['birth']['uuid']
+                            for event in self.feed.read(boundary['cursor'])['events']),
+                'original atomic host restore boundary required')
+        source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
+        require(fingerprint(source)==boundary['source_sha256'] and fingerprint(tracked)==boundary['tracker_sha256'],
+                'host-ended source changed before restore intent')
+        reason='host boot ended; explicit managed restore; no ordinary guest shutdown or continuous events'
+        tracked.update(phase='stopped',reason=reason,successor_source_id=next_source_id,guest_readiness='unknown')
+        self.tracker._save(source['id'],tracked)
+        source.update(phase='stopped',reason=reason)
+        self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
+                                (canonical(source),fingerprint(source),source['id']))
+
     def arm(self, value):
         with self.journal.execution_lock:
             boot=value['boot'];require(boot['phase']=='arming_requested', 'original boot arming checkpoint required')
@@ -348,7 +393,8 @@ class LibvirtBootEvents:
             with self.journal.transaction():
                 prior=self.journal.db.execute('SELECT id FROM vm_libvirt_boot_sources WHERE domain_uuid=?',
                                              (source['birth']['uuid'],)).fetchall()
-                reconciled=any(item['events'].get('kind')=='reconciled-ordinary-shutdown-v1' for item in previous)
+                reconciled=any(item['events'].get('kind') in
+                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1') for item in previous)
                 if reconciled:self.tracker.reconciled_predecessors(source['id'],source['birth'])
                 require({row['id'] for row in prior}=={item['boot']['source_id'] for item in previous}
                         and all((self._stored_source(row['id']) if reconciled else self.read(row['id']))['phase']=='stopped' for row in prior)

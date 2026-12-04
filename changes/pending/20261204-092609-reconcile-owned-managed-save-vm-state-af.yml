@@ -1,0 +1,15 @@
+id: 20261204-092609-reconcile-owned-managed-save-vm-state-af
+type: bugfix
+title: Reconcile owned managed-save VM state after host reboot
+description: Preserve persistent VM identities and original boot history while rebinding
+  the dedicated session and reallocating absent TAPs for an explicit managed restore.
+  Keep ordinary guest shutdown distinct from host interruption and retain original
+  resource claims.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

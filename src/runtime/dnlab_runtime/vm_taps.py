@@ -150,10 +150,20 @@ class VMTaps:
         self.definitions._session(definition)
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         if mutate:
-            require(definition['phase']=='prepared' and definition.get('creation_ack') is None
-                and definition.get('boot') is None, 'VM TAP allocation requires original uncreated definition')
-            self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
-            self.definitions._absent(self.definitions.connection.lookupByName,ET.fromstring(definition['xml']).findtext('name'))
+            if definition.get('host_restore') is not None:
+                recovery=definition['host_restore']
+                require(definition['phase']=='defined' and definition['boot']['phase']=='prepared'
+                        and definition['boot']['source_id']==recovery['next_source_id']
+                        and definition['boot'].get('managed_save')==recovery['observation']['managed_save'],
+                        'TAP reallocation requires original pending host restore')
+                domain=self.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
+                require(self.definitions._ack(definition,domain)==definition['ack'] and domain.state(0)[0]==5
+                        and domain.hasManagedSaveImage(0)==1, 'original saved VM required before TAP reallocation')
+            else:
+                require(definition['phase']=='prepared' and definition.get('creation_ack') is None
+                    and definition.get('boot') is None, 'VM TAP allocation requires original uncreated definition')
+                self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
+                self.definitions._absent(self.definitions.connection.lookupByName,ET.fromstring(definition['xml']).findtext('name'))
         require(self.read_context()==value['context'], 'original VM TAP namespace changed')
         writers = self._writers(value, definition)
         if mutate:require(not writers, 'VM TAP allocation cannot run with a guest writer')

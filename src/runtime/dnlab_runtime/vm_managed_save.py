@@ -6,7 +6,9 @@ Format reference: libvirt v11.3.0 src/qemu/qemu_saveimage.h.
 """
 from copy import deepcopy
 import hashlib
+import json
 import os
+import re
 import stat
 import struct
 from xml.etree import ElementTree as ET
@@ -45,6 +47,152 @@ def started_event(definition):
     # libvirt v11.3.0 qemuSaveImageStartVM: explicit START_PAUSED restores
     # emit STARTED_RESTORED followed by SUSPENDED_PAUSED, never BOOTED.
     return (2, 2) if 'managed_save' in definition['boot'] else (2, 0)
+
+
+def host_restore_binding(value):
+    """Validate the explicit postboot binding without rewriting creation ACKs."""
+    recovery = value.get('host_restore')
+    if recovery is None:return value['session_sha256']
+    fields(recovery, ('request_id','original','previous_session','current_session','observation',
+                      'tap_history','events','next_source_id'), 'original host restore')
+    old = recovery['original'];previous = recovery['previous_session'];current = recovery['current_session']
+    saved = recovery['observation']['managed_save']
+    validate_restore_proof(saved, old)
+    require(saved['definition_sha256'] == fingerprint(old)
+            and all(value[key] == old[key] for key in ('birth','xml','request_fingerprint','session_sha256',
+                                                       'creation_ack','ack','lab_generation','request_id'))
+            and fingerprint(previous) == host_restore_binding(old)
+            and previous['daemon']['boot_id'] != current['daemon']['boot_id']
+            and old['boot']['process_record']['process']['boot_id'] == previous['daemon']['boot_id']
+            and all(previous[key] == current[key] for key in ('profile_sha256','config_sha256'))
+            and previous['directories']['state'] == current['directories']['state']
+            and all(previous['daemon'][key] == current['daemon'][key]
+                    for key in ('uid','gid','executable_sha256'))
+            and recovery['observation']['context']['boot_id'] == current['daemon']['boot_id']
+            and recovery['observation']['context']['host_id'] == value['birth']['host_id'],
+            'original postboot session or persistent VM identity differs')
+    history = value.get('boot_history', [])
+    require(any(item['next_source_id'] == recovery['next_source_id']
+                and item['boot'] == old['boot'] and item['events'] == recovery['events']
+                and item['events']['kind'] == 'reconciled-host-managed-save-v1'
+                and item['shutdown_id'] is None and item['shutdown'] is None for item in history),
+            'postboot restore must retain the interrupted boot without a guest shutdown')
+    return fingerprint(current)
+
+
+def _tap_history(definitions, original):
+    """Read only this VM's volatile records; preserve their bytes in lineage."""
+    journal = definitions.journal;operation = original['birth']['creator_operation_id']
+    result = {}
+    tables = {'vm_tap_intents':('id',operation), 'vm_tap_handoffs':('id',operation),
+              'vm_tap_actors':('id',operation), 'vm_tap_creators':('operation_id',operation),
+              'vm_tap_ifindices':('operation_id',operation)}
+    for table,(column,key) in tables.items():
+        require(journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                   (table,)).fetchone() is not None, 'original TAP history missing')
+        rows = [dict(row) for row in journal.db.execute(f'SELECT * FROM {table} WHERE {column}=?', (key,))]
+        for row in rows:
+            if 'payload' in row:
+                payload=json.loads(row['payload'])
+                require(fingerprint(payload)==row['fingerprint'] and payload['birth']==original['birth'],
+                        'original TAP history identity differs')
+        result[table]=rows
+    require(len(result['vm_tap_intents']) == len(result['vm_tap_handoffs']) == len(result['vm_tap_actors']) == 1,
+            'complete original TAP set, actor and handoff required')
+    taps=json.loads(result['vm_tap_intents'][0]['payload'])
+    require(taps['phase']=='retained' and taps['context']['boot_id']==original['boot']['process_record']['process']['boot_id']
+            and all(item['phase']=='retained' for item in taps['items']), 'original retained TAP set required')
+    names={item['spec']['tap']['name'] for item in taps['items']}
+    nonces={item['spec']['tap']['nonce'] for item in taps['items']}
+    require(len(names)==len(nonces)==len(taps['items'])
+            and {row['interface_name'] for row in result['vm_tap_ifindices']}==names
+            and {row['id'] for row in result['vm_tap_creators']}==nonces,
+            'complete original TAP index and creator claims required')
+    retained=[]
+    for nonce in sorted(nonces):
+        rows=list(journal.db.execute('SELECT * FROM vm_tap_retention_intents WHERE nonce=?',(nonce,)))
+        require(len(rows)==1,'original TAP retention history missing')
+        row=dict(rows[0]);payload=json.loads(row['payload'])
+        require(fingerprint(payload)==row['fingerprint'] and payload['spec']['nonce']==nonce
+                and payload['spec']['name'] in names and payload['phase']=='retained',
+                'original TAP retention history differs')
+        retained.append(row)
+    result['vm_tap_retention_intents']=retained
+    return result
+
+
+def prepare_host_restore(driver, operation, request_id, *, previous_session, observe):
+    """Rebind one owned saved VM after a verified host boot transition.
+
+    No host mutation occurs here. The live observer must qualify original
+    persistent resources and complete absence of writers and old TAP names.
+    Old volatile rows are archived atomically before their names can be reused;
+    original storage/name reservations and definition ACKs stay unchanged.
+    """
+    from .backend_reservations import available
+    require(isinstance(request_id,str) and re.fullmatch('[0-9a-f]{32}',request_id)
+            and callable(observe), 'explicit host restore request and observer required')
+    definitions=driver.definitions;journal=definitions.journal
+    with journal.execution_lock:
+        old=definitions.read(operation)
+        if old.get('host_restore',{}).get('request_id')==request_id:
+            host_restore_binding(old);definitions._session(old)
+            return old
+        definitions._fence(old)
+        available(journal,old['birth']['lab_id'],old['birth']['node_id'],'libvirt',vm_birth=old['birth'])
+        require(old['phase']=='defined' and old['boot']['phase']=='running' and old.get('retirement') is None
+                and old['boot']['process_record'] is not None,
+                'original interrupted running checkpoint required')
+        current=definitions.session.proof()
+        require(fingerprint(previous_session)==host_restore_binding(old)
+                and previous_session['daemon']['boot_id']!=current['daemon']['boot_id'],
+                'explicit original and current host boot required')
+        domain=driver._domain(old)
+        def inactive():
+            require(definitions._ack(old,domain)==old['ack'] and domain.state(0)[0]==5
+                    and domain.hasManagedSaveImage(0)==1
+                    and domain.autostart()==0 and domain.autostartOnce()==0,
+                    'original inactive saved VM without autostart required')
+        inactive();history=_tap_history(definitions,old)
+        observed=observe(deepcopy(old))
+        fields(observed,('context','managed_save','directory_sha256','storage_sha256',
+                         'taps_absent','writers_absent'), 'current owned host restore observation')
+        saved=observed['managed_save'];validate_restore_proof(saved,old)
+        names=[item['spec']['tap']['name'] for item in json.loads(history['vm_tap_intents'][0]['payload'])['items']]
+        require(saved['definition_sha256']==fingerprint(old) and observed['writers_absent'] is True
+                and observed['taps_absent']==names, 'complete original VM restore preflight required')
+        for table,key in (('vm_directory_intents','directory_sha256'),('vm_storage_intents','storage_sha256')):
+            row=journal.db.execute(f'SELECT payload,fingerprint FROM {table} WHERE id=?',(operation,)).fetchone()
+            require(row is not None and row['fingerprint']==observed[key]
+                    and fingerprint(json.loads(row['payload']))==row['fingerprint']
+                    and json.loads(row['payload'])['birth']==old['birth']
+                    and json.loads(row['payload'])['phase']=='ready',
+                    'original persistent resource journal differs')
+        boundary=driver.source.host_restore_boundary(deepcopy(old),deepcopy(observed))
+        fresh=driver._new_boot(old);fresh['managed_save']=deepcopy(saved)
+        value=deepcopy(old)
+        value['host_restore']=dict(request_id=request_id,original=deepcopy(old),
+            previous_session=deepcopy(previous_session),current_session=deepcopy(current),
+            observation=deepcopy(observed),tap_history=history,events=deepcopy(boundary),next_source_id=fresh['source_id'])
+        value['boot_history']=[*old.get('boot_history',[]),dict(request_id=request_id,boot=deepcopy(old['boot']),
+            shutdown_id=None,shutdown=None,events=deepcopy(boundary),resources=None,next_source_id=fresh['source_id'])]
+        value['boot']=fresh;host_restore_binding(value);driver._boot(value)
+        with journal.transaction():
+            require(definitions.read(operation)==old and _tap_history(definitions,old)==history,
+                    'original VM changed before host restore intent')
+            definitions._fence(old);inactive();definitions.session.verify(fingerprint(current))
+            require(observe(deepcopy(old))==observed,'host restore preflight changed after checkpoint')
+            definitions._fence(old)
+            require(definitions.read(operation)==old and _tap_history(definitions,old)==history,
+                    'original VM changed at host restore commit boundary')
+            driver.source.commit_host_restore(deepcopy(old),deepcopy(boundary),fresh['source_id'])
+            for table,rows in history.items():
+                if table=='vm_tap_ifindices':
+                    journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(operation,))
+                else:
+                    for row in rows:journal.db.execute(f'DELETE FROM {table} WHERE id=?',(row['id'],))
+            definitions._save(operation,value)
+        return definitions.read(operation)
 
 
 def saved_configuration(xml, definition):
