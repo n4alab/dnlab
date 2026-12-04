@@ -112,9 +112,11 @@ def owned(tree,template,instance):
     xml=render_domain(template,**instance)
     birth={key:instance['domain'][key] for key in ('uuid','lab_id','node_id','host_id','generation','creator_operation_id','nonce')}
     birth['template_sha256']=template_digest(template)
-    original=dict(birth=birth,xml=xml,phase='defined',session_sha256='a'*64,request_fingerprint='b'*64)
+    original=dict(birth=birth,xml=xml,phase='defined',session_sha256='a'*64,request_id='original-define',lab_generation=1)
+    from dnlab_runtime.vm_definition import request_part
+    original['request_fingerprint']=fingerprint(request_part(original))
     original['creation_ack']=dict(uuid=birth['uuid'],name=instance['domain']['name'],xml=xml,
-        persistent_sha256=xml_fingerprint(xml,birth),request_fingerprint='b'*64,session_sha256='a'*64)
+        persistent_sha256=xml_fingerprint(xml,birth),request_fingerprint=original['request_fingerprint'],session_sha256='a'*64)
     path=mutable/(instance['domain']['name']+'.xml');path.write_text(xml);path.chmod(0o600)
     (mutable/'autostart').mkdir(mode=0o700)
     current=deepcopy(original)
@@ -143,3 +145,53 @@ def test_owned_postboot_refuses_changed_or_unowned_state(owned,change):
     elif change=='foreign':(mutable/'foreign.xml').write_text('<domain/>')
     else:path.unlink()
     with pytest.raises((Conflict,OSError)):make(approved)(receipts)
+
+
+
+def test_owned_activation_and_native_connector_preserve_historical_empty_receipt(activation,owned):
+    from dnlab_runtime.libvirt_activation import inventory_proof,owned_domains,SessionActivation
+    from test_libvirt_activation_successor import successor
+    from tools.libvirt_vm_session import NativeVMSession
+    make,_,_,_,_=owned
+    driver,adapter,prepared,installed=activation
+    previous=driver.read(prepared['id']);adapter.rows.clear()
+    current=successor(driver,installed)
+    admission=make().capture()
+    admission['binding'].update(installation_sha256=fingerprint(current),predecessor_sha256=fingerprint(previous))
+    adapter.domains=owned_domains(admission)
+    driver.prepare_successor('owned-next',current,predecessor_id=previous['id'],state_admission=admission)
+    ready=driver.apply('owned-next')
+    assert ready['phase']=='ready_owned' and ready['empty_proof'] is None
+    assert ready['inventory_proof']==inventory_proof(ready)
+    assert driver.read(previous['id'])==previous and previous['phase']=='ready_empty'
+    connector=NativeVMSession.__new__(NativeVMSession)
+    connector.activation_id=ready['id'];connector.activation_sha256=fingerprint(ready);connector.read_activation=driver.read
+    assert connector._activation()==ready
+    reopened=SessionActivation(driver.journal,adapter)
+    count=len(adapter.calls)
+    assert reopened.apply('owned-next')==ready and len(adapter.calls)==count
+    next_source=successor(driver,current,boot='third-boot')
+    next_admission=deepcopy(admission)
+    next_admission['binding'].update(installation_sha256=fingerprint(next_source),predecessor_sha256=fingerprint(ready))
+    adapter.rows.clear()
+    assert driver.prepare_successor('owned-third',next_source,predecessor_id=ready['id'],state_admission=next_admission)['phase']=='prepared'
+
+
+def test_owned_inventory_checks_inactive_autostart_xml_and_original_journal(owned):
+    from dnlab_runtime.libvirt_activation import owned_domains
+    from tools.libvirt_empty_session import OwnedSessionInventory
+    make,path,current,_,_=owned;admission=make().capture()
+    probe=OwnedSessionInventory.__new__(OwnedSessionInventory)
+    probe.admission=admission;probe.reader=lambda operation:deepcopy(current);probe.expected=owned_domains(admission)
+    uuid=probe.expected[0]['uuid'];calls=[]
+    def query(args):
+        calls.append(args)
+        if args[0]=='dumpxml':return path.read_bytes()
+        return b'' if '--autostart' in args else (uuid+'\n\n').encode()
+    assert probe.observe(query)==probe.expected and len(calls)==8
+    def active(args):return b'' if '--inactive' in args else query(args)
+    with pytest.raises(Conflict,match='inactive'):probe.observe(active)
+    current['request_fingerprint']='e'*64
+    before=len(calls)
+    with pytest.raises(Conflict,match='journal changed'):probe.observe(query)
+    assert len(calls)==before

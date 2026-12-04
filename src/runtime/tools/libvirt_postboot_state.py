@@ -167,7 +167,8 @@ class PostBootOwnedState(PostBootEmptyState):
         self.trees[self.mutable]['autostart']=set()
         self.binding.update(kind='postboot-owned-state-v1',definitions_sha256=fingerprint(self.originals))
         self.approved=deepcopy(approved)
-        if approved is not None and (set(approved)!={'binding','trees'} or approved['binding']!=self.binding):
+        if approved is not None and (set(approved)!={'binding','trees','definitions'} or approved['binding']!=self.binding
+                or approved['definitions']!=self.originals):
             raise Conflict('original owned postboot state admission differs')
         self._sources()
 
@@ -179,6 +180,7 @@ class PostBootOwnedState(PostBootEmptyState):
         self._sources();result=super().capture();self._sources()
         for name in self.owned:
             if name not in result['trees'][self.mutable]:raise Conflict('original persisted VM definition missing')
+        result['definitions']=deepcopy(self.originals)
         return result
 
     def _owned_file(self,path,parent,name):

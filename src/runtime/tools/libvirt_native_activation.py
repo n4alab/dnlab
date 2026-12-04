@@ -10,7 +10,7 @@ from dnlab_runtime.libvirt_activation_events import ActivationEventMonitor
 from dnlab_runtime.libvirt_activation_runner import ActivationProcessRunner, ActivationWorkerObserver
 from dnlab_runtime.manifest import Conflict, fingerprint
 from tools.libvirt_bus_worker_runner import BusStartProcessRunner, BusWorkerObserver, NativeActivationRunner
-from tools.libvirt_empty_session import EmptySessionInventory
+from tools.libvirt_empty_session import EmptySessionInventory, OwnedSessionInventory
 from tools.libvirt_initial_state import InitialSessionState
 from tools.libvirt_service_generation import NativeServiceObserver, ServiceSocketReader
 from tools.libvirt_service_units import ServiceUnitReader, observe_service_files
@@ -74,7 +74,8 @@ def close_worker_pipes(runner):
 def open_native_activation(journal, installation, *, root, operation, window, binary,
                            reload_profile, start_profile, sources_sha256, bus_inventory,
                            read_context, source_reader, resources, inventory, virsh, files, unit_query,
-                           prestart_reference=None, predecessor_id=None, state_admission=None, resume_reference=None):
+                           prestart_reference=None, predecessor_id=None, state_admission=None, resume_reference=None,
+                           owned_definition_reader=None):
     """Prepare and bind an activation, leaving all command releases to the caller."""
     installation = deepcopy(installation)
     bus_inventory = deepcopy(bus_inventory)
@@ -107,8 +108,13 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
         def read_generation(value, item, receipt):
             return controller._generation_observer(value, item, receipt)
 
-        empty = EmptySessionInventory(installation, binary=virsh, sockets=socket_reader,
-                                      read_generation=read_generation)
+        owned=state_admission is not None and state_admission.get('binding',{}).get('kind')=='postboot-owned-state-v1'
+        if owned:
+            empty=OwnedSessionInventory(installation,admission=state_admission,source_reader=owned_definition_reader,
+                binary=virsh,sockets=socket_reader,read_generation=read_generation)
+        else:
+            if owned_definition_reader is not None:raise Conflict('owned domain reader requires explicit admission')
+            empty=EmptySessionInventory(installation,binary=virsh,sockets=socket_reader,read_generation=read_generation)
 
         def check_resources(value, receipts):
             proof = resources(value, receipts)
@@ -123,9 +129,12 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
             if state_admission is not None:raise Conflict('postboot state requires explicit predecessor')
             initial_state = InitialSessionState(root, installation)
         else:
-            from tools.libvirt_postboot_state import PostBootEmptyState
-            initial_state = PostBootEmptyState(root, installation, controller.driver.read(predecessor_id),
-                                               approved=state_admission)
+            from tools.libvirt_postboot_state import PostBootEmptyState,PostBootOwnedState
+            if owned:
+                initial_state=PostBootOwnedState(root,installation,controller.driver.read(predecessor_id),
+                    originals=state_admission['definitions'],source_reader=owned_definition_reader,approved=state_admission)
+            else:
+                initial_state=PostBootEmptyState(root,installation,controller.driver.read(predecessor_id),approved=state_admission)
             if state_admission is None:raise Conflict('approved postboot state required before native preparation')
         unit_reader = ServiceUnitReader(installation, query=unit_query,
                                         files=lambda: observe_service_files(files, installation))

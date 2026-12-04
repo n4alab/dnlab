@@ -74,7 +74,7 @@ def verify_recipe(recipe):
     return inputs, sha(source_inventory)
 
 
-def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None, resume_reference=None):
+def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None, resume_reference=None, owned_definition_reader=None):
     from dnlab_runtime.libvirt_account_identity import host_query
     from dnlab_runtime.libvirt_account_runner import open_resource, source_proof
     from dnlab_runtime.libvirt_account_worker import binary_proof
@@ -199,6 +199,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
             **(dict(prestart_reference=prestart_reference) if prestart_reference is not None else {}),
             **(dict(resume_reference=resume_reference) if resume_reference is not None else {}),
             **successor,
+            **(dict(owned_definition_reader=owned_definition_reader) if owned_definition_reader is not None else {}),
         ) as (controller, reference):
             persist('prepared.json', reference)
             try:
@@ -206,7 +207,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
             finally:
                 persist('journal-state.json', controller.driver.read(reference['id']))
         check()
-        if result['phase'] != 'ready_empty':
+        if result['phase'] not in ('ready_empty','ready_owned'):
             raise ValueError('original dedicated activation is not ready')
         return result
 

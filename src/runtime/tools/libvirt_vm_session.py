@@ -10,7 +10,7 @@ from copy import deepcopy
 import os
 import stat
 
-from dnlab_runtime.libvirt_activation import SessionActivation, steps
+from dnlab_runtime.libvirt_activation import SessionActivation, steps, validate_ready
 from dnlab_runtime.libvirt_session import DedicatedSession
 from dnlab_runtime.manifest import fingerprint, identifier
 from dnlab_runtime.vm_template import digest, require
@@ -60,7 +60,7 @@ class NativeVMSession:
     def _activation(self):
         value = self.read_activation(self.activation_id)
         require(fingerprint(value) == self.activation_sha256
-                and value['id'] == self.activation_id and value['phase'] == 'ready_empty'
+                and value['id'] == self.activation_id and value['phase'] in ('ready_empty','ready_owned')
                 and value['installation_sha256'] == fingerprint(value['installation']),
                 'original completed dedicated activation changed')
         expected = steps(value['installation']['profile'])
@@ -69,10 +69,7 @@ class NativeVMSession:
             require(item['spec'] == spec and item['phase'] == 'confirmed',
                     'all original dedicated start receipts required')
             SessionActivation._receipt(value, item, item['proof'])
-        require(value['empty_proof'] == dict(
-            installation_sha256=value['installation_sha256'], domains=[],
-            service_proofs_sha256=fingerprint([item['proof'] for item in value['items']])),
-            'original completed empty-session receipt required')
+        validate_ready(value)
         return value
 
     def _source(self):

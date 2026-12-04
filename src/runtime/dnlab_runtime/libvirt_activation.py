@@ -25,6 +25,50 @@ def steps(profile):
     return result
 
 
+def owned_domains(admission):
+    """The exact inactive inventory authorized by an owned-state admission."""
+    if admission is None or admission.get('binding',{}).get('kind')=='postboot-empty-state-v1':return []
+    from .vm_definition import creation_acknowledgement, request_part
+    definitions=admission.get('definitions')
+    if type(definitions) is not list or not 0<len(definitions)<=100:
+        raise Conflict('bounded original owned definitions required')
+    domains=[];operations=set()
+    for value in definitions:
+        ack=creation_acknowledgement(value);operation=value['birth']['creator_operation_id']
+        if (value.get('phase')!='defined' or value.get('retirement') is not None
+                or fingerprint(request_part(value))!=value['request_fingerprint'] or operation in operations):
+            raise Conflict('original owned domain admission differs')
+        operations.add(operation)
+        domains.append(dict(uuid=ack['uuid'],name=ack['name'],persistent_sha256=ack['persistent_sha256'],
+                            inactive=True,autostart=0))
+    if len({d['uuid'] for d in domains})!=len(domains) or len({d['name'] for d in domains})!=len(domains):
+        raise Conflict('distinct original owned domain identities required')
+    return sorted(domains,key=lambda d:d['uuid'])
+
+
+def inventory_proof(value):
+    return dict(installation_sha256=value['installation_sha256'],
+        domains=owned_domains(value.get('state_admission')),
+        service_proofs_sha256=fingerprint([item['proof'] for item in value['items']]))
+
+
+def validate_ready(value):
+    expected=inventory_proof(value);owned=bool(expected['domains'])
+    field='inventory_proof' if owned else 'empty_proof'
+    if owned:
+        admission=value['state_admission'];prior=value.get('predecessor',{})
+        binding=dict(kind='postboot-owned-state-v1',installation_sha256=value['installation_sha256'],
+            predecessor_sha256=prior.get('sha256'),definitions_sha256=fingerprint(admission['definitions']))
+        if (set(admission)!={'binding','trees','definitions'} or admission['binding']!=binding
+                or not prior.get('id') or not isinstance(admission['trees'],dict) or not admission['trees']):
+            raise Conflict('original owned activation admission differs')
+    if (value['phase']!=('ready_owned' if owned else 'ready_empty') or value.get(field)!=expected
+            or (owned and value.get('empty_proof') is not None)
+            or any(item['phase']!='confirmed' for item in value['items'])):
+        raise Conflict('completed original session inventory proof differs')
+    return expected
+
+
 class SessionActivation:
     def __init__(self,journal,adapter):
         self.journal,self.adapter=journal,adapter
@@ -87,6 +131,7 @@ class SessionActivation:
                 self._successor_source(previous,value['installation'])
                 if 'state_admission' in value:self._state_admission(value['state_admission'],value['installation'],previous)
         else:previous_sha256=None
+        if not unchanged and value['phase'] in ('ready_empty','ready_owned'):validate_ready(value)
         if len(cache)>=64 and operation_id not in cache:cache={}
         cache[operation_id]=dict(key=key,predecessor_sha256=previous_sha256)
         self._validated_rows=cache
@@ -101,11 +146,7 @@ class SessionActivation:
     @staticmethod
     def _successor_source(previous,current):
         old=previous['installation']
-        empty=dict(installation_sha256=previous['installation_sha256'],domains=[],
-            service_proofs_sha256=fingerprint([item['proof'] for item in previous['items']]))
-        if (previous['phase']!='ready_empty' or previous['empty_proof']!=empty
-                or any(item['phase']!='confirmed' for item in previous['items'])):
-            raise Conflict('completed original empty activation required before post-boot successor')
+        validate_ready(previous)
         if (current.get('phase')!='installed_not_started' or current['id']!=old['id']
                 or current['request']!=old['request'] or current['profile']!=old['profile']
                 or not current['context'].get('boot_id')
@@ -133,7 +174,15 @@ class SessionActivation:
     def _state_admission(proof,installation,previous):
         binding=dict(kind='postboot-empty-state-v1',installation_sha256=fingerprint(installation),
             predecessor_sha256=fingerprint(previous))
-        if (not isinstance(proof,dict) or set(proof)!={'binding','trees'} or proof['binding']!=binding
+        if not isinstance(proof,dict):raise Conflict('original postboot state admission differs')
+        owned=proof.get('binding',{}).get('kind')=='postboot-owned-state-v1'
+        keys={'binding','trees'}
+        if owned:
+            keys.add('definitions');domains=owned_domains(proof)
+            if any(value['birth']['host_id']!=installation['profile']['session']['host_id']
+                   for value in proof['definitions']):raise Conflict('owned domain host differs')
+            binding.update(kind='postboot-owned-state-v1',definitions_sha256=fingerprint(proof['definitions']))
+        if (set(proof)!=keys or proof['binding']!=binding
                 or not isinstance(proof['trees'],dict) or not proof['trees']):
             raise Conflict('original postboot empty-state admission differs')
 
@@ -248,12 +297,13 @@ class SessionActivation:
                 with self.journal.transaction():self._save(value)
             self._observe(value)
             empty=self.adapter.qualify_empty(deepcopy(value))
-            expected=dict(installation_sha256=value['installation_sha256'],domains=[],
-                service_proofs_sha256=fingerprint([item['proof'] for item in value['items']]))
-            if empty!=expected:raise Conflict('qualified empty session inventory differs')
+            expected=inventory_proof(value)
+            if empty!=expected:raise Conflict('qualified session inventory differs')
             self._observe(value)
             if value['empty_proof'] is not None and value['empty_proof']!=empty:
                 raise Conflict('original empty session proof differs')
-            value.update(phase='ready_empty',empty_proof=deepcopy(empty))
+            if expected['domains']:value.update(phase='ready_owned',inventory_proof=deepcopy(empty))
+            else:value.update(phase='ready_empty',empty_proof=deepcopy(empty))
+            validate_ready(value)
             with self.journal.transaction():self._save(value)
             return self.read(operation_id)

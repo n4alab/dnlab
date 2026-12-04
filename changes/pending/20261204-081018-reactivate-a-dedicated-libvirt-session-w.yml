@@ -1,0 +1,15 @@
+id: 20261204-081018-reactivate-a-dedicated-libvirt-session-w
+type: change
+title: Reactivate a dedicated libvirt session with owned inactive VMs
+description: Distinguish empty and owned inactive session readiness after a host restart.
+  Bind admission to original definition records and verify the exact inactive UUID/XML
+  inventory with autostart disabled before accepting the new service generation; preserve
+  historical empty-session receipts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
