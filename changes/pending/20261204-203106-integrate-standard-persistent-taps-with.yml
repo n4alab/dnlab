@@ -1,0 +1,16 @@
+id: 20261204-203106-integrate-standard-persistent-taps-with
+type: change
+title: Integrate standard persistent TAPs with native VM provisioning
+description: Reuse the VM journal and reservations for kernel-assigned persistent
+  TAPs, with explicit ownership markers and no long-lived creator or collector handoff.
+  Verify original paused QEMU descriptors before resume and remove owned TAPs only
+  after the existing domain retirement receipt. Keep uncertain create/delete outcomes
+  pending without adoption or automatic resend.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

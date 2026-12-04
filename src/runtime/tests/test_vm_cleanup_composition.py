@@ -70,7 +70,7 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
             writers=lambda value:[],binary=overlay.binary,runner_factory=overlay.runner_factory)
         storage.prepare(operation,template,str(base.parent));storage.apply(operation)
         def device(spec,namespace,record):
-            result = factory(RetainedTapDevice);result.spec=deepcopy(spec);result.context=deepcopy(namespace);result.record=record
+            result = factory(RetainedTapDevice,requested=spec,scope=namespace,recorder=record)
             devices.append(result);return result
         actor = {}
         endpoints = LocalTapEndpoints(overlay.journal,read_context=lambda:deepcopy(state['scope']),

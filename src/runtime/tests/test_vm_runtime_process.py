@@ -159,8 +159,7 @@ def test_current_runtime_witness_drives_tap_tasks(definition,kernel):
         pidfd_open=lambda pid,flags:os.open('/dev/null',os.O_RDONLY),poll_factory=Poll,
         thread_namespaces=lambda:deepcopy(spaces))
     def device_factory(spec,scope,record):
-        device=factory(RetainedTapDevice);device.spec=deepcopy(spec);device.context=deepcopy(scope)
-        device.record=record;devices.append(device);return device
+        device=factory(RetainedTapDevice,requested=spec,scope=scope,recorder=record);devices.append(device);return device
     provider=LocalTapEndpoints(definitions.journal,read_context=lambda:deepcopy(state['scope']),
         inventory=lambda:deepcopy(list(state['links'].values())),verify_worker=witness.verify,
         device_factory=device_factory,process_id=lambda:1234)

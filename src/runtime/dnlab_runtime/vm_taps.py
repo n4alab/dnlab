@@ -303,3 +303,268 @@ class VMTaps:
                 self._check(value,mutate=True);value['phase']='retained';self._save(value)
                 self._check(value,mutate=True)
             return self.observe(operation)
+
+
+class PersistentVMTaps(VMTaps):
+    """Ordinary VM TAP provisioning using kernel indices and persistent owners.
+
+    Reuses the existing VM journal, reservations and resource interface. Ready
+    endpoints have no creator FD or event feed to recover. Uncertain creation
+    remains pending; matching a name never authorizes another create/adoption.
+    """
+    PROTOCOL='linux-persistent-tap-v1'
+
+    def __init__(self, definitions, *, kernel, read_context, preflight, writers=None):
+        require(all(callable(getattr(kernel,key,None)) for key in ('create','observe','pin','delete','absent'))
+                and callable(read_context) and callable(preflight), 'persistent TAP kernel providers required')
+        self.definitions,self.journal=definitions,definitions.journal
+        self.kernel=self._kernel=self.endpoints=kernel
+        self.read_context,self.preflight=read_context,preflight
+        require(writers is None or callable(writers), 'qualified persistent TAP writer observer required')
+        self.writers=writers
+        self.last_attachment=None
+        with self.journal.transaction():
+            self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_intents '
+                '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+            self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_ifindices '
+                '(ifindex INTEGER PRIMARY KEY,operation_id TEXT NOT NULL,interface_name TEXT NOT NULL, '
+                'UNIQUE(operation_id,interface_name))')
+
+    def _plan(self, definition, context, requests):
+        context=namespace(context)
+        require(type(requests) is list and requests, 'complete persistent TAP requests required')
+        requests=[tap_request(value) for value in requests]
+        require(all(item['ifindex'] is None for item in requests),
+                'ordinary persistent TAPs require kernel-assigned indices')
+        require(all(len({item[key] for item in requests})==len(requests) for key in ('name','nonce')),
+                'distinct persistent TAP names and nonces required')
+        interfaces=ET.fromstring(definition['xml']).findall('devices/interface')
+        require(len(interfaces)==len(requests), 'complete original VM NIC inventory required')
+        session=self.definitions.session.profile;result=[]
+        for interface,request in zip(interfaces,requests):
+            target=interface.find('target')
+            require(target is not None and target.attrib==dict(dev=request['name'],managed='no'),
+                    'original ordered unmanaged VM TAP differs')
+            result.append(dict(tap=request,context=deepcopy(context),uid=session['uid'],gid=session['gid'],
+                               interface_xml=ET.tostring(interface,encoding='unicode')))
+        return result
+
+    def _alias(self, value, item):
+        return 'dnlab-vm:'+value['birth']['uuid']+':'+item['spec']['tap']['nonce']
+
+    def read(self, operation):
+        row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',(operation,)).fetchone()
+        require(row is not None, 'original persistent TAP intent missing')
+        value=json.loads(row['payload']);definition=self.definitions.read(operation)
+        fields(value,('id','birth','definition_sha256','context','protocol','phase','items'),'persistent VM TAP set')
+        require(value['protocol']==self.PROTOCOL and value['id']==operation
+                and value['birth']==definition['birth'] and row['domain_uuid']==value['birth']['uuid']
+                and value['definition_sha256']==definition['request_fingerprint']
+                and fingerprint(value)==row['fingerprint']
+                and value['phase'] in ('prepared','creating','retained','removing','removed'),
+                'original persistent VM TAP lineage differs')
+        specs=self._plan(definition,value['context'],[item['spec']['tap'] for item in value['items']])
+        for item,spec in zip(value['items'],specs):
+            fields(item,('spec','phase','progress','birth','proof'),'persistent VM TAP item')
+            require(item['spec']==spec and item['phase'] in
+                    ('prepared','requested','retained','remove_requested','removed'), 'persistent TAP item differs')
+            if item['birth'] is not None:
+                birth=item['birth'];fields(birth,('kernel','kernel_identity'),'persistent TAP birth')
+                require(birth['kernel']['context']==value['context']
+                        and birth['kernel']['request_sha256']==fingerprint(spec['tap'])
+                        and birth['kernel']['link']['ifname']==spec['tap']['name']
+                        and type(birth['kernel']['link']['ifindex']) is int
+                        and birth['kernel']['link']['ifindex']>0, 'original persistent TAP birth differs')
+            if item['proof'] is not None:self._ready(value,item,item['proof'])
+            require((item['phase'] in ('retained','remove_requested','removed'))==(item['proof'] is not None),
+                    'persistent TAP completion evidence missing')
+        require((value['phase']=='retained')==all(item['phase']=='retained' for item in value['items'])
+                or value['phase'] in ('removing','removed'), 'persistent TAP set phase differs')
+        require(value['phase']!='removed' or all(item['phase']=='removed' for item in value['items']),
+                'persistent TAP removal incomplete')
+        return value
+
+    def _ready(self, value, item, proof):
+        require(item['birth'] is not None, 'persistent TAP ready proof requires original birth')
+        fields(proof,('context','spec_sha256','kernel_identity','birth_sha256','link','uid','gid','alias'),
+               'persistent TAP ready proof')
+        require(proof['context']==value['context'] and proof['spec_sha256']==fingerprint(item['spec']['tap'])
+                and proof['kernel_identity']==item['birth']['kernel_identity']
+                and proof['birth_sha256']==fingerprint(item['birth']['kernel'])
+                and proof['link']['ifindex']==item['birth']['kernel']['link']['ifindex']
+                and proof['link']['ifname']==item['spec']['tap']['name']
+                and proof['alias']==proof['link']['alias']==self._alias(value,item)
+                and (proof['uid'],proof['gid'])==(item['spec']['uid'],item['spec']['gid'])
+                and proof['link']['tun']['user']==proof['uid'] and proof['link']['tun']['group']==proof['gid']
+                and proof['link']['tun']['persist'] is True, 'original persistent TAP ownership differs')
+
+    def _local(self, value, *, held=True):
+        require(self.kernel is self._kernel and self.endpoints is self.kernel,
+                'original persistent TAP kernel capability changed')
+        if held:require(self.read(value['id'])==value, 'original persistent TAP intent changed')
+        definition=self.definitions.read(value['id'])
+        require(definition['birth']==value['birth']
+                and definition['request_fingerprint']==value['definition_sha256'], 'original TAP definition changed')
+        self.definitions._fence(definition)
+        available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
+        verify_tap_reservations(self.journal,value['birth'],definition['xml'])
+        require(self.read_context()==value['context'], 'original persistent TAP namespace changed')
+        return definition
+
+    def _host(self, value, *, mutating, held=True):
+        definition=self._local(value,held=held)
+        result=self.preflight(deepcopy(value))
+        require(type(result) is dict, 'complete persistent TAP admission response required')
+        require(result==dict(definition_sha256=value['definition_sha256'],
+                session_sha256=definition['session_sha256'],context_sha256=fingerprint(value['context']),
+                session_namespace_verified=True,guest_writers_absent=result.get('guest_writers_absent'))
+                and type(result.get('guest_writers_absent')) is bool
+                and (not mutating or result['guest_writers_absent']), 'complete persistent TAP admission required')
+        require(self.definitions.read(value['id'])==definition, 'VM changed during persistent TAP admission')
+        self._local(value,held=held)
+        return definition
+
+    def prepare(self, operation, context, requests):
+        with self.journal.execution_lock:
+            definition=self.definitions.read(operation);specs=self._plan(definition,context,requests)
+            if self.journal.db.execute('SELECT 1 FROM vm_tap_intents WHERE id=?',(operation,)).fetchone():
+                value=self.read(operation)
+                require(value['context']==context and [item['spec'] for item in value['items']]==specs,
+                        'original persistent TAP inputs changed')
+                return value
+            value=dict(id=operation,birth=deepcopy(definition['birth']),definition_sha256=definition['request_fingerprint'],
+                context=namespace(context),protocol=self.PROTOCOL,phase='prepared',
+                items=[dict(spec=spec,phase='prepared',progress='',birth=None,proof=None) for spec in specs])
+            self._host(value,mutating=True,held=False)
+            require(definition['phase']=='prepared' and definition.get('boot') is None,
+                    'persistent TAP preparation must precede ordinary initial boot')
+            with self.journal.transaction():
+                self._local(value,held=False)
+                self.journal.db.execute('INSERT INTO vm_tap_intents VALUES(?,?,?,?)',
+                    (operation,value['birth']['uuid'],canonical(value),fingerprint(value)))
+            return self.read(operation)
+
+    def apply(self, operation):
+        with self.journal.execution_lock:
+            value=self.read(operation)
+            if value['phase']=='retained':return self.observe(operation)
+            definition=self._host(value,mutating=True)
+            require(definition['phase']=='prepared' and definition.get('boot') is None,
+                    'persistent TAP allocation must precede ordinary VM definition')
+            for index in range(len(value['items'])):
+                item=value['items'][index]
+                if item['phase']=='retained':continue
+                require(item['phase']=='prepared', 'uncertain persistent TAP creation; preserve original intent')
+                with self.journal.transaction():
+                    self._local(value);value['phase']='creating';item['phase']='requested';self._save(value)
+                def record(progress):
+                    with self.journal.transaction():
+                        self._local(value)
+                        phases=('opened','create_requested','created','persistent_requested','persistent','alias_requested')
+                        next_phase=phases[0] if not item['progress'] else phases[phases.index(item['progress'])+1]
+                        require(progress['phase']==next_phase, 'original persistent TAP progress differs')
+                        if progress['phase']=='created':
+                            require(progress['request']==item['spec']['tap'] and progress['context']==value['context'],
+                                    'original persistent TAP creator differs')
+                            item['birth']=dict(kernel=deepcopy(progress['proof']),
+                                               kernel_identity=deepcopy(progress['kernel_identity']))
+                            self.journal.db.execute('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',
+                                (progress['proof']['link']['ifindex'],operation,item['spec']['tap']['name']))
+                        item['progress']=progress['phase'];self._save(value)
+                proof=self.kernel.create(item['spec']['tap'],value['context'],uid=item['spec']['uid'],
+                    gid=item['spec']['gid'],alias=self._alias(value,item),record=record)
+                self._ready(value,item,proof);self.kernel.observe(item['spec']['tap'],value['context'],proof)
+                with self.journal.transaction():
+                    self._local(value);item.update(phase='retained',proof=deepcopy(proof))
+                    if index==len(value['items'])-1:value['phase']='retained'
+                    self._save(value)
+            return self.observe(operation)
+
+    def observe(self, operation):
+        with self.journal.execution_lock:
+            value=self.read(operation);self._host(value,mutating=False)
+            require(value['phase']=='retained', 'complete persistent TAP set required')
+            for item in value['items']:self.kernel.observe(item['spec']['tap'],value['context'],item['proof'])
+            self._local(value)
+            return value
+
+    def verify_attachment(self, definition):
+        """Check current owned links and the original paused QEMU descriptors.
+
+        Sysfs pins cover this bounded observation, not an earlier session or
+        historical event stream. No creator descriptor remains to hand off.
+        """
+        from contextlib import ExitStack
+        from .qemu_process import PinnedQEMUProcess
+        from .qemu_tap_descriptors import QEMUTapDescriptors
+        operation=definition['birth']['creator_operation_id']
+        with self.journal.execution_lock:
+            value=self.read(operation)
+            require(self._local(value)==definition and value['phase']=='retained'
+                    and definition['boot']['phase']=='monitored_paused'
+                    and definition['boot']['process_record'] is not None,
+                    'original monitored paused QEMU required for persistent TAP acquisition')
+            names=sorted(item['spec']['tap']['name'] for item in value['items'])
+            with ExitStack() as stack:
+                for item in value['items']:
+                    stack.enter_context(self.kernel.pin(item['spec']['tap'],value['context'],
+                                                         item['proof']['kernel_identity']))
+                def verify_links(wanted,scope):
+                    require(wanted==names and scope==value['context'] and self._local(value)==definition,
+                            'original persistent TAP acquisition changed')
+                    for item in value['items']:
+                        self.kernel.observe(item['spec']['tap'],scope,item['proof'])
+                    return dict(names=names,context_sha256=fingerprint(scope),continuity_verified=True)
+                proof=QEMUTapDescriptors(PinnedQEMUProcess(definition['boot']['process_record']),
+                    verify_links=verify_links).observe(names,value['context'])
+            self.last_attachment=dict(boot_source_id=definition['boot']['source_id'],proof=deepcopy(proof))
+            return deepcopy(self.last_attachment)
+
+    def retire(self, operation, retirement, retirement_id):
+        """Remove owned TAPs only after the existing domain retirement finished."""
+        from .vm_definition_retirement import UnstartedDefinitionRetirement
+        require(isinstance(retirement,UnstartedDefinitionRetirement)
+                and retirement.definitions is self.definitions, 'original domain retirement required')
+        with self.journal.execution_lock:
+            value=self.read(operation);receipt=retirement.read(retirement_id)
+            require(receipt['phase']=='retired' and receipt['birth']==value['birth'],
+                    'completed original domain retirement required before TAP removal')
+            definition=deepcopy(receipt['definition'])
+            definition.update(phase='retired',retirement=dict(id=receipt['id'],
+                definition_sha256=receipt['definition_sha256']))
+            def source():
+                require(self._local(value)==definition and retirement.read(retirement_id)==receipt,
+                        'original TAP retirement lineage changed')
+                self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
+                self.definitions._absent(self.definitions.connection.lookupByName,receipt['definition']['ack']['name'])
+            source();self._host(value,mutating=True)
+            if value['phase']=='removed':
+                require(all(self.kernel.absent(item['spec']['tap'],value['context'],item['proof'])
+                            for item in value['items']), 'removed persistent TAP identity reappeared')
+                return value
+            require(value['phase'] in ('retained','removing'), 'complete persistent TAP set required for retirement')
+            for item in value['items']:
+                source()
+                if item['phase']=='removed':
+                    require(self.kernel.absent(item['spec']['tap'],value['context'],item['proof']),
+                            'removed persistent TAP identity reappeared')
+                    continue
+                if item['phase']=='retained':
+                    self.kernel.observe(item['spec']['tap'],value['context'],item['proof'])
+                    with self.journal.transaction():
+                        source();value['phase']='removing';item['phase']='remove_requested';self._save(value)
+                    source();self.kernel.delete(item['spec']['tap'],value['context'],item['proof'])
+                else:
+                    require(item['phase']=='remove_requested'
+                            and self.kernel.absent(item['spec']['tap'],value['context'],item['proof']),
+                            'uncertain TAP deletion; no automatic resend')
+                require(self.kernel.absent(item['spec']['tap'],value['context'],item['proof']),
+                        'original persistent TAP absence required')
+                with self.journal.transaction():
+                    source();item['phase']='removed';self._save(value)
+            with self.journal.transaction():
+                source()
+                deleted=self.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(operation,))
+                require(deleted.rowcount==len(value['items']), 'original persistent TAP claims changed')
+                value['phase']='removed';self._save(value)
+            return self.read(operation)

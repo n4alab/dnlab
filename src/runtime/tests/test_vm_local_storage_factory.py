@@ -76,3 +76,18 @@ def test_original_tap_provider_cannot_be_replaced(factory):
     e = factory;e.driver.taps.endpoints = object()
     with pytest.raises(RuntimeErrorBase,match='prerequisites'):e.driver(e.operation)
     assert e.files['creates'] == 0 and e.state['references'] == 0
+
+
+def test_persistent_taps_do_not_bind_a_creator_actor_during_disk_allocation(factory):
+    from dnlab_runtime.vm_taps import PersistentVMTaps
+    e=factory;source=e.driver
+    taps=PersistentVMTaps.__new__(PersistentVMTaps)
+    taps.definitions=source.definitions;taps.journal=source.journal
+    taps.endpoints=SimpleNamespace();taps.writers=source.writers
+    driver=VMLocalStorageFactory(source.directories,taps,source.runtime,assets=source.assets,
+        writers=source.writers,formatter=source.formatter,binary=source.binary,
+        verify_formatter=source.verify_formatter)
+    storage=driver(e.operation)
+    assert driver(e.operation) is storage and e.state['references']==0
+    assert storage.apply(e.operation)['phase']=='ready'
+    assert e.state['references']==0 and e.files['creates']==1 and e.devices==[]

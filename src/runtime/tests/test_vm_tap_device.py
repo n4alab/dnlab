@@ -79,8 +79,10 @@ def kernel(monkeypatch):
         if state.get('fail_record')==value['phase']:raise OSError('synthetic durability failure')
         if value['phase']=='create_requested' and state.get('checkpoint_conflict'):
             state['links'][spec['name']]=dict(ifname=spec['name'],ifindex=999,foreign=True)
-    def device(cls=tap.EphemeralTap):return cls(spec,namespace,read_context=lambda:deepcopy(state['scope']),
-        inventory=inventory,record=save,ioctl=ioctl)
+    def device(cls=tap.EphemeralTap, *, requested=None, scope=None, recorder=None):
+        return cls(deepcopy(spec if requested is None else requested),
+            deepcopy(namespace if scope is None else scope),read_context=lambda:deepcopy(state['scope']),
+            inventory=inventory,record=save if recorder is None else recorder,ioctl=ioctl)
     monkeypatch.setattr(tap.os,'open',opened);monkeypatch.setattr(tap.os,'close',closed);monkeypatch.setattr(tap.os,'fstat',fstat)
     return spec,namespace,state,device
 

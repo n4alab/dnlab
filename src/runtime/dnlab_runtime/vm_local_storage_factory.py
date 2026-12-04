@@ -13,14 +13,14 @@ from .vm_directories import VMDirectories
 from .vm_directory_storage import DirectoryVMStorage
 from .vm_overlay_runner import OverlayProcessRunner, OverlayWorkerObserver
 from .vm_tap_local import LocalTapEndpoints, worker_command
-from .vm_taps import VMTaps
+from .vm_taps import VMTaps, PersistentVMTaps
 from .vm_template import digest, fields, require
 
 
 class VMLocalStorageFactory:
     def __init__(self, directories, taps, runtime, *, assets, writers, formatter, binary, verify_formatter):
         require(isinstance(directories,VMDirectories) and isinstance(taps,VMTaps)
-                and isinstance(taps.endpoints,LocalTapEndpoints)
+                and (isinstance(taps,PersistentVMTaps) or isinstance(taps.endpoints,LocalTapEndpoints))
                 and directories.definitions is taps.definitions and runtime.journal is directories.journal
                 and all(callable(getattr(runtime,name,None)) for name in ('check','reference','verify'))
                 and callable(assets) and callable(getattr(assets,'verify',None)) and callable(writers)
@@ -44,7 +44,8 @@ class VMLocalStorageFactory:
 
     def _guard(self):
         require(self.directories.definitions is self.taps.definitions is self.definitions
-                and self.taps.endpoints is self.endpoints and self.endpoints.sets is self.taps
+                and self.taps.endpoints is self.endpoints
+                and (isinstance(self.taps,PersistentVMTaps) or self.endpoints.sets is self.taps)
                 and self.directories.journal is self.taps.journal is self.runtime.journal is self.journal
                 and self.taps.writers is self.writers and fingerprint(self.runtime.check()) == self.epoch
                 and fingerprint(dict(formatter=self.formatter,binary=self.binary)) == self.profile_sha256
@@ -71,11 +72,12 @@ class VMLocalStorageFactory:
             self.definitions._fence(definition);self.definitions._session(definition)
             directory = self.directories.observe(operation)
             require(directory['phase'] == 'ready', 'original ready directory required before storage factory')
-            taps = self.taps.read(operation)
-            reference = self.runtime.reference(worker_command(taps))
-            # bind() checks the original actor on retry. It never replaces a
-            # lost actor, even when names and retained kernel resources match.
-            self.taps.endpoints.bind(operation,reference)
+            if not isinstance(self.taps,PersistentVMTaps):
+                taps = self.taps.read(operation)
+                reference = self.runtime.reference(worker_command(taps))
+                # The earlier experimental FD protocol retains its actor. A
+                # standard persistent TAP has no actor to bind to disk creation.
+                self.taps.endpoints.bind(operation,reference)
             if operation not in self._storage:
                 self._storage[operation] = DirectoryVMStorage(self.directories,operation,
                     assets=self._assets,writers=self._writers,binary=deepcopy(self.binary),runner_factory=self._runner)

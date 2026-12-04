@@ -19,9 +19,10 @@ from .vm_template import digest, fields, require
 
 
 class _QualifiedBoot(VMBootDriver):
-    def __init__(self, definitions, *, prerequisites, handoff=None, **providers):
+    def __init__(self, definitions, *, prerequisites, handoff=None, persistent_taps=None, **providers):
         self.prerequisites = prerequisites
         self.handoff = handoff
+        self.persistent_taps = persistent_taps
         super().__init__(definitions,**providers)
 
     def _check(self, value, *, resources=True):
@@ -37,6 +38,7 @@ class _QualifiedBoot(VMBootDriver):
 
     def _before_resume(self, value):
         if self.handoff is not None:self.handoff.acquire(value['birth']['creator_operation_id'])
+        if self.persistent_taps is not None:self.persistent_taps.verify_attachment(value)
 
     def _before_exit_publication(self, value):
         if self.handoff is not None:self.handoff.drain_for_exit(value['birth']['creator_operation_id'])
@@ -52,7 +54,7 @@ class _QualifiedBoot(VMBootDriver):
 class VMQEMUBootFactory:
     def __init__(self, definitions, source, runtime, qemu_sdk, *, qemu, policy, verify_qemu,
                  correlator=QEMUCreationProcess, process_factory=PinnedQEMUProcess, handoff=None,
-                 managed_save_observer=None):
+                 managed_save_observer=None, persistent_taps=None):
         require(isinstance(source,LibvirtBootEvents) and source.definitions is definitions
                 and source.runtime is runtime and runtime.journal is definitions.journal
                 and all(callable(fn) for fn in (verify_qemu,correlator,process_factory)),
@@ -79,6 +81,12 @@ class VMQEMUBootFactory:
             require(isinstance(handoff,(VMTapHandoff,ReobservedTapEndpoints)) and handoff.definitions is definitions
                     and handoff.monitor.runtime is runtime, 'original VM TAP handoff capability required')
         self.handoff = handoff
+        if persistent_taps is not None:
+            from .vm_taps import PersistentVMTaps
+            require(handoff is None and isinstance(persistent_taps,PersistentVMTaps)
+                    and persistent_taps.definitions is definitions,
+                    'one original persistent TAP controller without creator handoff required')
+        self.persistent_taps = persistent_taps
         self.qemu,self.policy,self.verify_qemu = deepcopy(qemu),deepcopy(policy),verify_qemu
         self.qemu_sha256,self.policy_sha256 = fingerprint(qemu),fingerprint(policy)
         self.epoch,self.observer = fingerprint(runtime.check()),source.observer
@@ -87,7 +95,8 @@ class VMQEMUBootFactory:
                                       preflight=source.query_preflight)
         self.creation = VMQEMUCreation(definitions,self.queries,runtime,request_for=source.creation_request,
             policy_for=self._policy,correlator=correlator,process_factory=process_factory)
-        self.driver = _QualifiedBoot(definitions,prerequisites=self._guard,handoff=handoff,source=source,
+        self.driver = _QualifiedBoot(definitions,prerequisites=self._guard,handoff=handoff,
+                                     persistent_taps=persistent_taps,source=source,
                                      capture_started=self._capture,observer=self.observer,
                                      managed_save_observer=managed_save_observer)
 

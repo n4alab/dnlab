@@ -1,0 +1,171 @@
+"""Ordinary persistent TAP coordinator; real VM journal, synthetic kernel only."""
+from contextlib import contextmanager
+from copy import deepcopy
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
+from dnlab_runtime.vm_taps import PersistentVMTaps
+from test_vm_definition import definition, template, instance
+from test_vm_directories import directories
+
+
+@pytest.fixture
+def persistent(definition):
+    return persistent_case(definition)
+
+
+def persistent_case(definition):
+    definitions,birth,xml,_,_,_=definition
+    scope=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=12345)
+    state=dict(scope=deepcopy(scope),writer=False,admissions=0,creates=0,links={},lost=False,deletes=0,lost_delete=False)
+    class Kernel:
+        def create(self,spec,context,*,uid,gid,alias,record):
+            state['creates']+=1;index=500+state['creates']
+            kernel=dict(context=deepcopy(context),request_sha256=fingerprint(spec),
+                        link=dict(ifname=spec['name'],ifindex=index))
+            identity=dict(device=53,inode=index+1000)
+            for phase in ('opened','create_requested','created','persistent_requested','persistent','alias_requested'):
+                value=dict(phase=phase)
+                if phase=='created':value.update(request=spec,context=context,proof=kernel,kernel_identity=identity)
+                record(deepcopy(value))
+            proof=dict(context=deepcopy(context),spec_sha256=fingerprint(spec),kernel_identity=identity,
+                birth_sha256=fingerprint(kernel),uid=uid,gid=gid,alias=alias,
+                link=dict(ifname=spec['name'],ifindex=index,alias=alias,
+                          tun=dict(user=uid,group=gid,persist=True)))
+            state['links'][spec['name']]=deepcopy(proof)
+            if state['lost']:raise OSError('lost persistent creation reply')
+            return proof
+        def observe(self,spec,context,proof):
+            if state['links'].get(spec['name'])!=proof:raise Conflict('original kernel TAP changed')
+            return deepcopy(proof)
+        @contextmanager
+        def pin(self,*args,**kwargs):yield
+        def delete(self,spec,context,proof):
+            self.observe(spec,context,proof);state['links'].pop(spec['name']);state['deletes']+=1
+            if state['lost_delete']:state['lost_delete']=False;raise OSError('lost delete reply')
+        def absent(self,spec,context,proof):
+            return not any(name==spec['name'] or row['link']['ifindex']==proof['link']['ifindex'] for name,row in state['links'].items())
+    def preflight(value):
+        state['admissions']+=1
+        return dict(definition_sha256=value['definition_sha256'],
+            session_sha256=definitions.read(value['id'])['session_sha256'],
+            context_sha256=fingerprint(scope),session_namespace_verified=True,
+            guest_writers_absent=not state['writer'])
+    kernel=Kernel()
+    taps=PersistentVMTaps(definitions,kernel=kernel,read_context=lambda:deepcopy(state['scope']),preflight=preflight)
+    requests=[dict(name=target.get('dev'),ifindex=None,nonce=f'{i+1:032x}',vnet_header=True)
+              for i,target in enumerate(ET.fromstring(xml).findall('devices/interface/target'))]
+    return SimpleNamespace(taps=taps,definitions=definitions,kernel=kernel,state=state,
+                           operation=birth['creator_operation_id'],scope=scope,requests=requests,original_definition=definition)
+
+
+def test_kernel_indices_are_claimed_at_birth_and_full_admission_brackets_batch(persistent):
+    e=persistent;prepared=e.taps.prepare(e.operation,e.scope,e.requests)
+    assert prepared['phase']=='prepared'
+    assert e.definitions.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices').fetchone()[0]==0
+    e.state['admissions']=0
+    retained=e.taps.apply(e.operation)
+    assert retained['phase']=='retained' and e.state['creates']==len(e.requests)
+    assert e.state['admissions']==2  # once before the batch, once on completion
+    indices={row[0] for row in e.definitions.journal.db.execute('SELECT ifindex FROM vm_tap_ifindices')}
+    assert indices=={item['proof']['link']['ifindex'] for item in retained['items']}
+    assert all(item['spec']['tap']['ifindex'] is None for item in retained['items'])
+    assert e.taps.apply(e.operation)==retained and e.state['creates']==len(e.requests)
+
+
+def test_foreign_writer_blocks_before_any_kernel_create(persistent):
+    e=persistent;original=e.taps.prepare(e.operation,e.scope,e.requests);e.state['writer']=True
+    with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)
+    assert e.state['creates']==0 and e.taps.read(e.operation)==original
+
+
+def test_lost_reply_keeps_original_birth_and_refuses_another_create(persistent):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.state['lost']=True
+    with pytest.raises(OSError):e.taps.apply(e.operation)
+    original=e.taps.read(e.operation)
+    assert original['items'][0]['birth'] is not None and original['items'][0]['proof'] is None
+    e.state['lost']=False
+    with pytest.raises(RuntimeErrorBase,match='uncertain'):e.taps.apply(e.operation)
+    assert e.state['creates']==1 and e.taps.read(e.operation)==original
+
+
+def test_changed_namespace_refuses_allocation_without_mutation(persistent):
+    e=persistent;original=e.taps.prepare(e.operation,e.scope,e.requests);e.state['scope']['inode']+=1
+    with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)
+    assert e.state['creates']==0 and e.taps.read(e.operation)==original
+
+
+def test_saved_ready_receipt_does_not_adopt_replaced_endpoint(persistent):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);original=e.taps.apply(e.operation)
+    e.state['links'][e.requests[0]['name']]['alias']='foreign'
+    with pytest.raises(Conflict):e.taps.observe(e.operation)
+    assert e.taps.read(e.operation)==original and e.state['creates']==len(e.requests)
+
+
+def test_changed_request_preserves_original_intent(persistent):
+    e=persistent;original=e.taps.prepare(e.operation,e.scope,e.requests)
+    changed=deepcopy(e.requests);changed[0]['nonce']='f'*32
+    with pytest.raises(RuntimeErrorBase):e.taps.prepare(e.operation,e.scope,changed)
+    assert e.taps.read(e.operation)==original and e.state['creates']==0
+
+
+def test_missing_kernel_index_claim_blocks_observation(persistent):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);original=e.taps.apply(e.operation)
+    e.definitions.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE ifindex=?',
+                                    (original['items'][0]['proof']['link']['ifindex'],))
+    with pytest.raises(RuntimeErrorBase):e.taps.observe(e.operation)
+    assert e.taps.read(e.operation)==original
+
+
+@pytest.mark.parametrize('lost',[False,True])
+def test_retirement_uses_existing_domain_receipt_and_never_resends_delete(persistent,lost):
+    from test_vm_definition_retirement import retirement as definition_retirement
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.taps.apply(e.operation)
+    retire,*_=definition_retirement.__wrapped__(e.original_definition)
+    retire.prepare('retire',e.operation)
+    with pytest.raises(RuntimeErrorBase):e.taps.retire(e.operation,retire,'retire')
+    assert e.state['deletes']==0
+    retire.apply('retire');e.state['lost_delete']=lost
+    if lost:
+        with pytest.raises(OSError):e.taps.retire(e.operation,retire,'retire')
+    removed=e.taps.retire(e.operation,retire,'retire')
+    assert removed['phase']=='removed' and not e.state['links']
+    assert e.state['deletes']==len(e.requests)
+    assert e.definitions.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices').fetchone()[0]==0
+    assert e.taps.retire(e.operation,retire,'retire')==removed
+
+
+def test_ordinary_initial_start_uses_persistent_taps_without_creator_handoff(directories,definition,template,monkeypatch):
+    from dnlab_runtime.vm_initial_start import VMInitialStart
+    from dnlab_runtime.vm_resources import VMResourceRegistry
+    from test_vm_directory_storage import storage as storage_fixture
+    from test_vm_boot import boot as boot_fixture
+    directory,definitions,birth,*_=directories
+    local=(definitions,birth,definitions.read(birth['creator_operation_id'])['xml'],*definition[3:])
+    e=persistent_case(local);registry=VMResourceRegistry(e.definitions)
+    e.definitions.preflight=registry;state=dict(storage=None,boot=None)
+    def writers(value):
+        record=e.definitions.read(e.operation).get('boot',{}).get('process_record')
+        return [deepcopy(record)] if record else []
+    original=e.taps.preflight
+    def preflight(value):
+        result=original(value);result['guest_writers_absent']=not bool(writers(value));return result
+    e.taps.preflight=preflight;e.taps.writers=writers
+    def storage(operation):
+        if state['storage'] is None:
+            state['storage']=storage_fixture.__wrapped__(directories,template,monkeypatch)[0]
+            state['storage'].writers=writers
+        return state['storage']
+    def boot(operation):
+        if state['boot'] is None:state['boot']=boot_fixture.__wrapped__(local,monkeypatch)[0]
+        return state['boot']
+    assets=SimpleNamespace(verify=lambda **request:dict(template_sha256=e.definitions.read(e.operation)['birth']['template_sha256'],assets_verified=True))
+    start=VMInitialStart(directory,e.taps,resources=registry,assets=assets,storage_factory=storage,boot_factory=boot)
+    start.prepare(e.operation,template,'/templates/synthetic',e.scope,e.requests)
+    result=start.apply(e.operation)
+    assert result['phase']=='running' and e.state['creates']==len(e.requests)
+    assert e.taps.read(e.operation)['phase']=='retained'
+    assert start.apply(e.operation)==result and e.state['creates']==len(e.requests)

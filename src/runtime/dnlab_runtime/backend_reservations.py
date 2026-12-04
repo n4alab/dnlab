@@ -27,10 +27,16 @@ def verify_vm_tap_claims(journal):
             for row in journal.db.execute('SELECT * FROM vm_tap_intents'):
                 value=json.loads(row['payload'])
                 if fingerprint(value)!=row['fingerprint'] or value['id']!=row['id']:raise ValueError('integrity')
+                persistent=value.get('protocol')=='linux-persistent-tap-v1'
                 for item in value['items']:
                     tap=item['spec']['tap']
-                    if type(tap['ifindex']) is not int or tap['ifindex']<=0:raise ValueError('ifindex')
-                    wanted.add((tap['ifindex'],value['id'],tap['name']))
+                    if persistent:
+                        if tap['ifindex'] is not None:raise ValueError('kernel-assigned ifindex')
+                        if item['birth'] is None or value['phase']=='removed':continue
+                        index=item['birth']['kernel']['link']['ifindex']
+                    else:index=tap['ifindex']
+                    if type(index) is not int or index<=0:raise ValueError('ifindex')
+                    wanted.add((index,value['id'],tap['name']))
         actual=set()
         if 'vm_tap_ifindices' in tables:
             actual={tuple(row) for row in journal.db.execute('SELECT ifindex,operation_id,interface_name FROM vm_tap_ifindices')}

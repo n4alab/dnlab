@@ -22,8 +22,7 @@ def local(definition,kernel):
     all_devices=[]
     inventory=lambda:deepcopy(list(state['links'].values()))
     def device_factory(spec,scope,record):
-        device=factory(RetainedTapDevice);device.spec=deepcopy(spec);device.context=deepcopy(scope)
-        device.record=record;all_devices.append(device)
+        device=factory(RetainedTapDevice,requested=spec,scope=scope,recorder=record);all_devices.append(device)
         return device
     def verify(reference,command):
         state['actor_checks']+=1

@@ -5,7 +5,11 @@ cannot be replaced from a matching interface. Release only removes persistence
 on this same descriptor; explicit post-close observation confirms absence.
 """
 from copy import deepcopy
+from contextlib import contextmanager, ExitStack
 import json
+import os
+import socket
+import struct
 
 from .manifest import Conflict,canonical,fingerprint,identifier
 from .vm_tap_device import EphemeralTap
@@ -53,6 +57,123 @@ class RetainedTapDevice(EphemeralTap):
         require(self._birth_proof is not None, 'original creator TAP acknowledgement required')
         self._iff()
         self.ioctl(self._fd, command, target)
+
+
+class PersistentTapKernel:
+    """Standard persistent Linux TAPs; no long-lived creator or collector.
+
+    The VM controller owns intent, reservations and execution serialization.
+    This provider pins a current sysfs identity only for the operation using it.
+    """
+    def __init__(self, *, inventory, read_context):
+        require(callable(inventory) and callable(read_context), 'live TAP kernel providers required')
+        self.inventory,self.read_context=inventory,read_context
+
+    def _scope(self, expected):
+        current=os.stat('/proc/thread-self/ns/net')
+        require(self.read_context()==expected
+                and (current.st_dev,current.st_ino)==(expected['device'],expected['inode']),
+                'original persistent TAP namespace changed')
+
+    @contextmanager
+    def pin(self, spec, scope, identity=None, *, removing=False):
+        from .vm_tap_device import request
+        request(spec);self._scope(scope)
+        fd=os.open('/sys/class/net/'+spec['name'],os.O_PATH|os.O_DIRECTORY|os.O_CLOEXEC)
+        try:
+            info=os.fstat(fd);observed=dict(device=info.st_dev,inode=info.st_ino)
+            require(identity is None or observed==identity, 'original persistent TAP kernel identity changed')
+            self._scope(scope)
+            yield observed
+            try:visible=os.stat('/sys/class/net/'+spec['name'])
+            except FileNotFoundError:
+                require(removing, 'original persistent TAP disappeared during operation')
+            else:
+                require((visible.st_dev,visible.st_ino)==(info.st_dev,info.st_ino),
+                        'original persistent TAP replaced during operation')
+            self._scope(scope)
+        finally:os.close(fd)
+
+    @staticmethod
+    def projection(link):
+        data=link.get('linkinfo',{}).get('info_data',{})
+        return {key:link.get(key) for key in ('ifname','ifindex','address','mtu','master')} | dict(
+            alias=link.get('ifalias',''),kind=link.get('linkinfo',{}).get('info_kind'),
+            tun={key:data.get(key) for key in ('type','pi','vnet_hdr','multi_queue','persist','user','group')})
+
+    def _link(self, spec, scope):
+        self._scope(scope)
+        rows=[link for link in self.inventory() if link['ifname']==spec['name']]
+        require(len(rows)==1 and rows[0].get('linkinfo',{}).get('info_kind')=='tun',
+                'original persistent TAP missing or foreign')
+        self._scope(scope)
+        return rows[0]
+
+    def _netlink(self, scope, packet):
+        from .kernel_endpoint import acknowledgement
+        self._scope(scope)
+        with socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE) as stream:
+            stream.settimeout(5);stream.bind((0,0));port=stream.getsockname()[0]
+            sequence=int.from_bytes(os.urandom(4),'little') or 1
+            self._scope(scope);stream.sendto(packet(sequence,port),(0,0))
+            data,sender=stream.recvfrom(65536);acknowledgement(data,sender,sequence,port)
+        self._scope(scope)
+
+    def create(self, spec, scope, *, uid, gid, alias, record):
+        require(spec['ifindex'] is None and isinstance(alias,str) and alias.startswith('dnlab-vm:')
+                and 0<len(alias.encode())<256 and '\0' not in alias and callable(record),
+                'kernel-assigned TAP and explicit VM ownership marker required')
+        identity=None;birth=None
+        with ExitStack() as stack:
+            def progress(value):
+                nonlocal identity,birth
+                if value['phase']=='created':
+                    identity=stack.enter_context(self.pin(spec,scope))
+                    birth=deepcopy(value['proof'])
+                    value=dict(value,kernel_identity=deepcopy(identity))
+                record(value)
+            with RetainedTapDevice(spec,scope,read_context=self.read_context,
+                                   inventory=self.inventory,record=progress) as device:
+                device.create();persistent=device.persist_for_libvirt(uid=uid,gid=gid)
+            # The creator is already closed: single-queue QEMU can now attach.
+            record(dict(phase='alias_requested',alias=alias))
+            index=persistent['link']['ifindex']
+            def packet(sequence,port):
+                data=alias.encode()+b'\0';size=4+len(data)
+                attr=struct.pack('=HH',size,20)+data+b'\0'*((-size)%4)
+                body=struct.pack('=BBHiII',socket.AF_UNSPEC,0,0,index,0,0)+attr
+                return struct.pack('=IHHII',16+len(body),16,5,sequence,port)+body
+            self._netlink(scope,packet)
+            link=self._link(spec,scope)
+            require(link['ifindex']==index and link.get('ifalias')==alias
+                    and ownership(dict(flags=PERSIST,link=link))==[uid,gid,1],
+                    'original persistent TAP owner or marker differs')
+            return dict(context=deepcopy(scope),spec_sha256=fingerprint(spec),
+                kernel_identity=deepcopy(identity),birth_sha256=fingerprint(birth),
+                link=self.projection(link),uid=uid,gid=gid,alias=alias)
+
+    def observe(self, spec, scope, proof):
+        require(proof['context']==scope and proof['spec_sha256']==fingerprint(spec),
+                'original persistent TAP proof differs')
+        with self.pin(spec,scope,proof['kernel_identity']):
+            require(self.projection(self._link(spec,scope))==proof['link'],
+                    'original persistent TAP configuration changed')
+        return deepcopy(proof)
+
+    def delete(self, spec, scope, proof):
+        from .kernel_endpoint import delete_packet
+        with self.pin(spec,scope,proof['kernel_identity'],removing=True):
+            self.observe(spec,scope,proof)
+            self._netlink(scope,lambda seq,port:delete_packet(proof['link']['ifindex'],seq,port))
+            require(not any(link['ifname']==spec['name'] or link['ifindex']==proof['link']['ifindex']
+                            for link in self.inventory()), 'owned persistent TAP removal incomplete')
+
+    def absent(self, spec, scope, proof):
+        self._scope(scope)
+        result=not any(link['ifname']==spec['name'] or link['ifindex']==proof['link']['ifindex']
+                       for link in self.inventory())
+        self._scope(scope)
+        return result
 
 
 def signature(proof):

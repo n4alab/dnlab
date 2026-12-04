@@ -68,3 +68,26 @@ def test_lost_query_reply_is_not_reissued_by_factory(factory):
     with pytest.raises(OSError,match='lost fixed'):driver.apply(e.p.events.operation)
     with pytest.raises(RuntimeErrorBase):driver.recover_creation(e.p.events.operation)
     assert e.p.control['queries'] == 1 and e.p.events.state['starts'] == 1 and e.p.events.state['resumes'] == 0
+
+
+@pytest.mark.parametrize('conflict',[False,True])
+def test_persistent_taps_are_verified_on_original_paused_qemu_before_resume(factory,conflict):
+    from dnlab_runtime.vm_taps import PersistentVMTaps
+    from dnlab_runtime.manifest import Conflict
+    e=factory;seen=[]
+    class PausedTaps(PersistentVMTaps):
+        def __init__(self):self.definitions=e.p.driver.definitions
+        def verify_attachment(self,value):
+            assert value['boot']['phase']=='monitored_paused'
+            assert e.p.events.state['resumes']==0
+            seen.append(value['boot']['source_id'])
+            if conflict:raise Conflict('original persistent TAP changed')
+            return dict(verified=True)
+    driver=e.make(persistent_taps=PausedTaps())(e.p.events.operation)
+    if conflict:
+        with pytest.raises(Conflict,match='persistent TAP changed'):driver.apply(e.p.events.operation)
+        assert e.p.events.state['starts']==1 and e.p.events.state['resumes']==0
+    else:
+        assert driver.apply(e.p.events.operation)['boot']['phase']=='running'
+        assert e.p.events.state['starts']==e.p.events.state['resumes']==1
+    assert len(seen)==1
