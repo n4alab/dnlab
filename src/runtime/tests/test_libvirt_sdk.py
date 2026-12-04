@@ -214,3 +214,16 @@ def test_loop_must_belong_to_the_same_sdk_before_open(case):
     with pytest.raises(RuntimeErrorBase,match='original event loop SDK'):
         with case.connect(event_loop=loop):pytest.fail('foreign SDK loop accepted')
     assert not case.calls
+
+
+
+def test_original_managed_save_and_once_getters_remain_readonly_and_scoped(case):
+    case.domain.autostartOnce=lambda:0
+    case.domain.managedSaveGetXMLDesc=lambda flags:XML if flags==0 else pytest.fail('unqualified XML flags')
+    with case.connect(readonly=True) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        assert domain.autostartOnce()==0
+        assert domain.managedSaveGetXMLDesc(0)==XML
+        with pytest.raises(RuntimeErrorBase,match='XML flags'):domain.managedSaveGetXMLDesc(2)
+    with pytest.raises(RuntimeErrorBase,match='expired'):domain.autostartOnce()
+    assert not any(call[0] in ('start','resume','shutdown','stop','define','undefine') for call in case.calls)

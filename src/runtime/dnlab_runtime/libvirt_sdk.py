@@ -51,6 +51,11 @@ class Domain:
         return self._call('hasManagedSaveImage', flags)
 
     def autostart(self):return self._call('autostart')
+    def autostartOnce(self):return self._call('autostartOnce')
+
+    def managedSaveGetXMLDesc(self, flags=0):
+        require(type(flags) is int and flags==0,'qualified managed-save XML flags required')
+        return self._call('managedSaveGetXMLDesc',flags)
 
     def snapshotNum(self, flags=0):
         require(type(flags) is int and flags == 0, 'complete snapshot inventory required')

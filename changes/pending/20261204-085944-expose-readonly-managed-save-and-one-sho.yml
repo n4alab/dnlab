@@ -1,0 +1,14 @@
+id: 20261204-085944-expose-readonly-managed-save-and-one-sho
+type: change
+title: Expose readonly managed-save and one-shot autostart SDK observations
+description: Allow the dedicated libvirt domain wrapper to read one-shot autostart
+  and managed-save XML with flag zero, retaining connection lifetime, UUID, readonly
+  and service-generation checks. Do not expose new mutations.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
