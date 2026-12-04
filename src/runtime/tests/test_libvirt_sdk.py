@@ -123,6 +123,36 @@ def test_inactive_snapshot_brackets_all_readonly_fields_with_fresh_guards(case,m
             assert len(calls)==4
 
 
+@pytest.mark.parametrize('fault', ['', 'session', 'uuid', 'inactive', 'lookup'])
+def test_running_configuration_uses_two_fresh_guards_without_mutation(case, monkeypatch, fault):
+    state = dict(active=1)
+    monkeypatch.setattr(case.domain, 'isActive', lambda:state['active'], raising=False)
+    def xml(flags):
+        assert flags in (0, 2)
+        if flags == 0:
+            if fault == 'session':case.proof['daemon']['pid'] += 1
+            if fault == 'uuid':case.domain.uuid = '00000000-0000-4000-8000-000000000002'
+            if fault == 'inactive':state['active'] = 0
+        return XML
+    monkeypatch.setattr(case.domain, 'XMLDesc', xml, raising=False)
+    with case.connect() as connection:
+        check, calls = connection._check, []
+        def guarded():calls.append(True);return check()
+        monkeypatch.setattr(connection, '_check', guarded)
+        if fault == 'lookup':case.raw.error = ValueError('synthetic lookup failure')
+        if fault:
+            with pytest.raises((RuntimeErrorBase, ValueError)):
+                connection.running_configuration(UUID)
+            if fault == 'session':case.proof['daemon']['pid'] -= 1
+        else:
+            expected = dict(uri='qemu:///session', uuid=UUID, persistent_xml=XML, live_xml=XML)
+            assert connection.running_configuration(UUID) == expected
+            assert len(calls) == 2
+            assert connection.running_configuration(UUID) == expected
+            assert len(calls) == 4
+        assert not any(call[0] in ('define', 'start', 'resume', 'stop', 'shutdown') for call in case.calls)
+
+
 @pytest.mark.parametrize('action', ['define', 'start', 'resume', 'undefine', 'shutdown', 'stop'])
 def test_readonly_mutation_rejected_before_sdk(case, action):
     with case.connect() as connection:

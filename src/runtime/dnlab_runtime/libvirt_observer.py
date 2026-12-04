@@ -130,6 +130,17 @@ class LibvirtDomainObserver:
 
     def _configuration(self):
         reference = self.reference; birth = reference['birth']
+        snapshot = getattr(self.connection, 'running_configuration', None)
+        if callable(snapshot):
+            value = snapshot(birth['uuid'])
+            fields(value, ('uri', 'uuid', 'persistent_xml', 'live_xml'), 'running domain configuration')
+            if value['uri'] != reference['uri'] or value['uuid'] != birth['uuid']:
+                raise Conflict('original running domain or hypervisor differs')
+            persistent = xml_fingerprint(value['persistent_xml'], birth)
+            live = xml_fingerprint(value['live_xml'], birth)
+            if persistent != reference['persistent_sha256'] or live != reference['live_sha256']:
+                raise Conflict('original persistent or live VM configuration changed')
+            return fingerprint([persistent, live])
         if self.connection.getURI() != reference['uri']:raise Conflict('original hypervisor URI differs')
         domain = self.connection.lookupByUUIDString(birth['uuid'])
         if domain.UUIDString() != birth['uuid'] or domain.isActive() != 1:

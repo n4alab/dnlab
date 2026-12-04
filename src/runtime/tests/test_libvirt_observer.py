@@ -52,6 +52,28 @@ def test_observer_reads_only_original_uuid_both_configs_and_pinned_process(obser
     assert calls[-1]==('pidfd-exit',)
 
 
+@pytest.mark.parametrize('fault', ['', 'uri', 'uuid', 'xml'])
+def test_batched_configuration_still_brackets_original_process(observer, monkeypatch, fault):
+    value, birth, state, calls = observer
+    snapshots = []
+    def snapshot(uuid):
+        assert uuid == birth['uuid']
+        snapshots.append(True)
+        result = dict(uri=state['uri'], uuid=uuid,
+                      persistent_xml=state['xml'][2], live_xml=state['xml'][0])
+        if fault == 'uri':result['uri'] = 'qemu:///foreign'
+        if fault == 'uuid':result['uuid'] = '22345678-1234-4234-8234-123456789abc'
+        if fault == 'xml':result['live_xml'] = result['live_xml'].replace('dt-mgmt0','foreign0')
+        return result
+    monkeypatch.setattr(value.connection, 'running_configuration', snapshot, raising=False)
+    if fault:
+        with pytest.raises(RuntimeErrorBase):value(birth)
+    else:
+        assert value(birth)['process'] == state['process']
+        assert len(snapshots) == 2
+        assert calls == [('pidfd-enter',), ('pidfd-exit',)]
+
+
 @pytest.mark.parametrize('fault',['uri','uuid','nonce','persistent-disk','live-nic','inactive','pid','starttime','executable'])
 def test_observer_refuses_replacements_instead_of_learning_them(observer,fault):
     value,birth,state,_=observer

@@ -1,0 +1,15 @@
+id: 20261204-211912-batch-native-vm-configuration-observatio
+type: bugfix
+title: Batch native VM configuration observations between session checks
+description: Read the original running UUID and both XML configurations in one bounded
+  readonly SDK snapshot. Keep fresh session checks around each snapshot and separate
+  snapshots around the original QEMU process observation, reducing repeated qualification
+  per field.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

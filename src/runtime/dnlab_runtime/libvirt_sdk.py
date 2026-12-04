@@ -148,6 +148,32 @@ class Connection:
         return result
 
     def getURI(self):return self._check()
+
+    def running_configuration(self, uuid):
+        """One readonly UUID/XML observation between fresh session checks.
+
+        The process observer still brackets its pidfd capture with two separate
+        calls. No result or session qualification is cached across calls.
+        """
+        WorkloadReference('libvirt', 'vm', uuid)
+        uri = self._check()
+        try:
+            domain = self._raw.lookupByUUIDString(uuid)
+            require(domain.UUIDString() == uuid and domain.isActive() == 1,
+                    'original running domain unavailable')
+            value = dict(uri=uri, uuid=uuid, persistent_xml=domain.XMLDesc(2),
+                         live_xml=domain.XMLDesc(0))
+            require(domain.UUIDString() == uuid and domain.isActive() == 1,
+                    'original running domain changed during configuration observation')
+        except Exception as error:
+            try:self._check()
+            except Exception:raise Conflict('session changed during failed running observation') from error
+            raise
+        require(self._check() == uri, 'hypervisor changed during configuration observation')
+        require(domain.UUIDString() == uuid and domain.isActive() == 1,
+                'original running domain changed at configuration completion')
+        return value
+
     def getType(self):return self._call(self._raw, 'getType')
     def getLibVersion(self):return self._call(self._raw, 'getLibVersion')
     def getCapabilities(self):return self._call(self._raw, 'getCapabilities')
