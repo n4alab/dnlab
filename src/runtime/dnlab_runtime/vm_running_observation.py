@@ -8,6 +8,7 @@ definition preflight, including the single-writer census.
 """
 from copy import deepcopy
 
+from .backend_reservations import available
 from .manifest import fingerprint
 from .vm_boot import VMBootDriver
 from .vm_template import fields, require
@@ -59,6 +60,17 @@ class VMRunningObservation:
     def _observer(self, value):
         require(value==self.original, 'original reconciled VM generation required')
         return self.observer(deepcopy(value['boot']['reference']),deepcopy(value['boot']['process_record']))
+
+    def _console_check(self, value):
+        # Full interval/TAP admission brackets the serial transaction. Its
+        # held peer cannot be redirected by a network change; keep original
+        # journal lineage fresh without recapturing every NIC per byte.
+        require(value == self.original and fingerprint(self.original) == self.original_sha256
+                and self.definitions.read(value['birth']['creator_operation_id']) == self.original
+                and fingerprint(self.interval) == self.interval_sha256,
+                'original console observation lineage changed')
+        self.definitions._fence(value)
+        available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
 
     def _instance(self, value, state, *, resources=True):
         require(state==1, 'reobserved VM capability is running-only')

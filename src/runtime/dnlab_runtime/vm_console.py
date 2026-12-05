@@ -27,6 +27,13 @@ def socket_identity(parent, name):
                 gid=info.st_gid, mode=info.st_mode)
 
 
+def directory_path_identity(path):
+    info = os.stat(path, follow_symlinks=False)
+    require(stat.S_ISDIR(info.st_mode), 'original console directory path changed')
+    return dict(device=info.st_dev, inode=info.st_ino, uid=info.st_uid,
+                gid=info.st_gid, mode=stat.S_IMODE(info.st_mode))
+
+
 class ConsoleStream:
     def __init__(self, stream, verify, *, expected_exit=False):
         self._stream, self._verify, self._active = stream, verify, True
@@ -34,18 +41,26 @@ class ConsoleStream:
 
     def _check(self):
         require(self._active, 'original VM console session closed')
-        self._verify()
+        try:self._verify()
+        except BaseException:
+            self._active = False
+            raise
 
     def recv(self, size=65536):
         require(type(size) is int and 0 < size <= 65536, 'bounded console read required')
         self._check()
         try:
             result = self._stream.recv(size)
-            self._check()
-            return result
+        except TimeoutError:
+            # No bytes were received. The next I/O still checks the original
+            # process/endpoint; inactivity does not invalidate this connection.
+            raise
         except BaseException:
             self._active = False
             raise
+        self._check()
+        if result == b'':self._active = False
+        return result
 
     def send(self, data):
         require(type(data) is bytes and 0 < len(data) <= 65536, 'bounded console bytes required')
@@ -137,22 +152,23 @@ class VMConsole:
                         require(exit_witness.reference() == reference
                                 and exit_witness.verify_live() == record['process'],
                                 'original console shutdown witness changed')
-                    if definitions.read(self.operation) != original or self.directories.observe(self.operation) != directory:
+                    read_directory = getattr(self.directories, 'read', self.directories.observe)
+                    if definitions.read(self.operation) != original or read_directory(self.operation) != directory:
                         raise Conflict('original console generation or directory changed')
-                    require(directory_identity(fd) == parent and socket_identity(fd, path.name) == endpoint,
+                    definitions._fence(original)
+                    require(directory_identity(fd) == parent
+                            and directory_path_identity(str(path.parent)) == parent
+                            and socket_identity(fd, path.name) == endpoint,
                             'original console endpoint replaced')
-                    # Admit the complete resource set at entry and before
-                    # exposing the stream. Individual serial reads/writes
-                    # retain fresh generation/event/process/XML/CPU checks,
-                    # rather than recensus every disk and NIC per byte.
-                    if events:self.boot._instance(original, 1, resources=resources)
-                    else:
-                        # Event-source verification may pump its own journal.
-                        # Inside this transaction use readonly resource, process
-                        # and CPU checks; run the full event check outside it.
-                        self.boot._check(original,resources=False)
-                        self.boot._observer(original)(original['birth'])
-                        require(self.boot._domain(original).state(0)[0] == 1, 'original console VM stopped during publication')
+                    # The original peer/pidfd and endpoint remain fresh for
+                    # every byte. Complete hypervisor/XML/resource admission
+                    # brackets the transaction instead of recapturing it per
+                    # read, including every period with no serial data.
+                    if resources:self.boot._instance(original, 1)
+                    elif events:self.boot._console_check(original)
+                    if exit_witness is None:
+                        with process.capture(deepcopy(original['birth'])) as proof:
+                            require(proof == record['process'], 'original console QEMU process changed')
                     if connected:
                         credentials = stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
                         require(struct.unpack('3i', credentials) == peer, 'console peer is not original QEMU')
@@ -168,5 +184,8 @@ class VMConsole:
             lease = ConsoleStream(stream, verify, expected_exit=exit_witness is not None)
             try:
                 yield lease
+                if exit_witness is None and lease._active:
+                    self.boot._instance(original, 1, resources=False)
+                    verify()
             finally:
                 lease._active = False

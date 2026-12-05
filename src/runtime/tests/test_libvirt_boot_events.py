@@ -83,6 +83,16 @@ def test_real_boot_contract_consumes_durable_feed_before_cpu_resume(event_boot):
     assert e.state['starts']==e.state['resumes']==1
 
 
+def test_console_event_check_keeps_original_feed_without_recapturing_domain(event_boot,monkeypatch):
+    e=event_boot;value=e.driver.apply(e.operation)
+    def forbidden(*args):raise AssertionError('serial polling must use its held original process')
+    monkeypatch.setattr(e.source,'_observe_birth',forbidden)
+    assert e.source.verify_console(value['boot']['activation_ack']) is True
+    e.feed.lost=True
+    with pytest.raises(OSError,match='connection lost'):
+        e.source.verify_console(value['boot']['activation_ack'])
+
+
 def test_lost_queue_ack_resumes_committed_batch_without_duplicate_reboot(event_boot):
     e=event_boot;result=e.driver.apply(e.operation)
     e.feed.emit(kind='reboot');e.control['fail_ack']=True

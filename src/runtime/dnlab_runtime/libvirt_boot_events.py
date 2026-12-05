@@ -435,12 +435,23 @@ class LibvirtBootEvents:
         return self.observer(deepcopy(value['boot']['reference']),deepcopy(value['boot']['process_record']))(deepcopy(source['birth']))
 
     def verify(self, ack):
+        return self._verify(ack, observe_domain=True)
+
+    def verify_console(self, ack):
+        """Drain the original event source for an already pinned serial peer.
+
+        VMConsole separately checks its held original QEMU and socket. Full
+        XML/session admission brackets the serial transaction, not each byte.
+        """
+        return self._verify(ack, observe_domain=False)
+
+    def _verify(self, ack, *, observe_domain):
         with self.journal.execution_lock:
             source=self._drain(ack['source_id'])
             require(ack in (self._armed_ack(source),self._active_ack(source)), 'original event acknowledgement differs')
             self._definition(source)
             if source['phase']=='active':
-                self._observe_birth(source['birth'])
+                if observe_domain:self._observe_birth(source['birth'])
                 tracked=self.tracker.read(source['id'])
                 require(tracked['monitor_id']==self.tracker.monitor_id and tracked['phase']=='active',
                         'original VM tracker continuity differs')

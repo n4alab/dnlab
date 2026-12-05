@@ -74,13 +74,36 @@ def test_expired_deadline_stops_before_guest_command():
     assert serial.sent == [b'\n']
 
 
-def test_console_timeout_does_not_reuse_the_invalidated_stream():
-    serial = Serial([TimeoutError('synthetic console timeout'), b'root@OpenWrt:/# '])
+def test_real_openwrt_prompt_and_wrapped_echo_survive_seven_idle_polls():
+    # Actual OpenWrt console: CRLF prompt, CR CR LF visual wrapping, and
+    # seven idle socket polls before activation; no command is resent.
+    serial = Serial([*[TimeoutError('no serial data') for _ in range(7)],
+        b'\r\nroot@OpenWrt:~# ',
+        b"printf '%s%s\\n' '__DNLAB_VM_'\r\r\n 'echo only'; uname -r\r\n",
+        ('__DNLAB_VM_' + NONCE + '__\r\n6.12.74\r\n' + BOOT + '\r\nroot@OpenWrt:~# ').encode()])
     records = []
-    with pytest.raises(TimeoutError):
-        observe_shell(serial, NONCE, record=records.append)
-    assert serial.sent == [b'\n'] and len(serial.blocks) == 1
+    result = observe_shell(serial, NONCE, record=records.append)
+    assert result['guest_boot_id'] == BOOT and len(serial.sent) == 2
+    assert serial.sent[0] == b'\n' and not serial.blocks
+    assert '\r\r\n' not in records[-1]['console']
+    assert b'\r\r\n' in bytes.fromhex(records[-1]['raw_hex'])
+    assert records[-1]['temporary_read_timeouts'] == 7
+
+
+def test_repeated_idle_polls_expire_only_at_overall_deadline():
+    serial = Serial([TimeoutError('idle'), TimeoutError('idle')])
+    times = iter([0, .2, .7, 1.1])
+    records = []
+    with pytest.raises(TemplateError, match='deadline'):
+        observe_shell(serial, NONCE, record=records.append, timeout=1, clock=lambda:next(times))
+    assert serial.sent == [b'\n'] and not serial.blocks
     assert records[-1]['phase'] == 'failed'
+
+
+def test_actual_socket_failure_is_not_an_idle_poll():
+    serial = Serial([ConnectionResetError('connection reset'), b'root@OpenWrt:~# '])
+    with pytest.raises(ConnectionResetError):observe_shell(serial, NONCE, record=lambda value:None)
+    assert serial.sent == [b'\n'] and len(serial.blocks) == 1
 
 
 @pytest.mark.parametrize('response', ['6.12.1\nnot-a-boot-id\n', 'not-a-kernel\n' + BOOT + '\n'])
@@ -157,3 +180,10 @@ def test_shutdown_activation_refuses_a_continuation_prompt_without_poweroff():
     with pytest.raises(TemplateError,match='primary shell prompt'):
         await_primary_prompt(serial)
     assert serial.sent==[b'\n']
+
+
+def test_primary_prompt_wait_survives_temporary_inactivity_without_reactivation():
+    from openwrt_vm_probe import await_primary_prompt
+    serial=Serial([TimeoutError('idle'), b'\r\nroot@Open', b'Wrt:~# '])
+    await_primary_prompt(serial)
+    assert serial.sent==[b'\n'] and not serial.blocks

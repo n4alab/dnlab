@@ -29,6 +29,7 @@ def console(boot, tmp_path, monkeypatch):
     observed = dict(endpoint=dict(device=4, inode=10, uid=1001, gid=1001, mode=stat.S_IFSOCK|0o600),
                     peer=(process['pid'],1001,1001), connects=[], sends=[], closed=0, pinned=0,
                     hook=None, send_error=None)
+    observed['parent_path'] = deepcopy(parent)
     directories = SimpleNamespace(definitions=driver.definitions, journal=driver.journal,
                                   observe=lambda op:deepcopy(directory))
     @contextmanager
@@ -38,6 +39,7 @@ def console(boot, tmp_path, monkeypatch):
         try:yield fd
         finally:observed['pinned']-=1;os.close(fd)
     monkeypatch.setattr(vm_console,'directory_identity',lambda fd:deepcopy(parent))
+    monkeypatch.setattr(vm_console,'directory_path_identity',lambda path:deepcopy(observed['parent_path']))
     monkeypatch.setattr(vm_console,'socket_identity',lambda fd,name:deepcopy(observed['endpoint']))
     class Socket:
         def __init__(self,family,kind):assert (family,kind)==(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -49,7 +51,10 @@ def console(boot, tmp_path, monkeypatch):
         def getsockopt(self,level,key,size):
             assert (level,key,size)==(socket.SOL_SOCKET,socket.SO_PEERCRED,12)
             return struct.pack('3i',*observed['peer'])
-        def recv(self,size):return b'guest prompt'
+        def recv(self,size):
+            value = observed['recv_blocks'].pop(0) if observed.get('recv_blocks') else b'guest prompt'
+            if isinstance(value,BaseException):raise value
+            return value
         def send(self,data):
             observed['sends'].append(data)
             if observed['send_error']:raise observed['send_error']
@@ -81,6 +86,47 @@ def test_full_resources_are_admitted_at_connection_boundaries_not_per_serial_io(
         stream.recv();stream.send(b'command');stream.recv()
         assert len(calls)==2
     with value.connect():assert len(calls)==4
+
+
+def test_serial_polls_reuse_admission_but_refresh_live_peer_and_generation(console,monkeypatch):
+    value,observed,_,_,_=console
+    original=value.boot._instance;calls=[]
+    def checked(*args,**kwargs):calls.append(True);return original(*args,**kwargs)
+    monkeypatch.setattr(value.boot,'_instance',checked)
+    with value.connect() as stream:
+        assert len(calls)==2
+        stream.recv();stream.send(b'command');stream.recv()
+        assert len(calls)==2
+    assert len(calls)==3  # Full original XML/process check at transaction completion.
+
+
+def test_idle_socket_timeout_preserves_connection_and_does_not_replay_input(console):
+    value,observed,_,_,_=console
+    observed['recv_blocks']=[TimeoutError('no data yet'),b'\r\nroot@OpenWrt:~# ']
+    with value.connect() as stream:
+        with pytest.raises(TimeoutError):stream.recv()
+        assert stream._active and not observed['sends']
+        assert stream.recv()==b'\r\nroot@OpenWrt:~# '
+    assert len(observed['connects'])==1
+
+
+@pytest.mark.parametrize('fault',[ConnectionResetError('broken'),b''])
+def test_socket_failure_or_eof_invalidates_stream(console,fault):
+    value,observed,_,_,_=console;observed['recv_blocks']=[fault]
+    with value.connect() as stream:
+        if isinstance(fault,BaseException):
+            with pytest.raises(ConnectionResetError):stream.recv()
+        else:assert stream.recv()==b''
+        with pytest.raises(RuntimeErrorBase,match='closed'):stream.recv()
+
+
+def test_identity_change_after_idle_poll_is_rejected_before_next_read(console):
+    value,observed,_,_,_=console;observed['recv_blocks']=[TimeoutError('idle')]
+    with value.connect() as stream:
+        with pytest.raises(TimeoutError):stream.recv()
+        observed['parent_path']['inode']+=1
+        with pytest.raises(RuntimeErrorBase,match='replaced'):stream.recv()
+        assert not stream._active and not observed['sends']
 
 
 def test_resource_conflict_after_socket_connect_blocks_stream_admission(console,monkeypatch):

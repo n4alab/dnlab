@@ -22,7 +22,8 @@ def await_primary_prompt(stream, *, timeout=15, clock=time.monotonic):
     require(stream.send(b'\n')==1, 'console activation delivery uncertain')
     output=bytearray();deadline=clock()+timeout
     while clock()<deadline:
-        block=stream.recv(65536)
+        try:block=stream.recv(65536)
+        except TimeoutError:continue
         require(type(block) is bytes and block, 'console closed before primary shell prompt')
         output.extend(block)
         require(len(output)<=1024*1024, 'bounded primary shell prompt required')
@@ -91,6 +92,7 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
     deadline = started + timeout
     last = started
     sent = False
+    idle_polls = 0
     response_start = None
     prepared = dict(phase='prepared', nonce=nonce, command=command.decode(), timeout=timeout)
     if persistent is not None:prepared['persistence'] = persistent
@@ -101,10 +103,13 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
             now = clock()
             require(last <= now < deadline, 'OpenWrt shell probe deadline exceeded or clock changed')
             last = now
-            # VMConsole invalidates its stream after any I/O error, including
-            # timeout. The caller selects its bounded timeout before connect;
-            # this probe never reuses an invalidated console or reconnects.
-            block = stream.recv(65536)
+            # The caller selects a short socket polling interval. Inactivity
+            # is bounded by this overall deadline, with no activation/command
+            # resend and no replacement connection.
+            try:block = stream.recv(65536)
+            except TimeoutError:
+                idle_polls += 1
+                continue
             require(type(block) is bytes and block, 'original OpenWrt console closed')
             output.extend(block)
             require(len(output) <= 1024 * 1024, 'OpenWrt console output exceeds bound')
@@ -143,13 +148,15 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
                     # Do not close a serial transaction while its command is
                     # still producing output or the shell is at continuation >.
                     if not primary_prompt(response):continue
-                    record(dict(phase='observed', result=result, console=text))
+                    record(dict(phase='observed', result=result, console=text,
+                                raw_hex=bytes(output).hex(), temporary_read_timeouts=idle_polls))
                     return result
     except BaseException as error:
         try:
             record(dict(phase='failed', nonce=nonce, command_sent=sent,
                         error_type=type(error).__name__, error=str(error),
-                        console=bytes(output).decode('utf-8', errors='replace')))
+                        console=bytes(output).decode('utf-8', errors='replace'),
+                        raw_hex=bytes(output).hex(), temporary_read_timeouts=idle_polls))
         except BaseException as recording_error:
             error.add_note('console diagnostic persistence failed: ' + str(recording_error))
         raise

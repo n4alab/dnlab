@@ -1,0 +1,15 @@
+id: 20261205-005249-keep-openwrt-console-reads-alive-during
+type: bugfix
+title: Keep OpenWrt console reads alive during temporary inactivity
+description: Distinguish serial read inactivity from EOF, socket failures and original-resource
+  conflicts. Bound readiness with its overall deadline and retain live generation,
+  event and endpoint checks while moving full hypervisor admission to serial transaction
+  boundaries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

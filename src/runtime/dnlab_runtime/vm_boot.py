@@ -83,6 +83,19 @@ class VMBootDriver:
         boot = self._boot(value)
         return self.observer(deepcopy(boot['reference']), deepcopy(boot['process_record']))
 
+    def _console_check(self, value):
+        """Fresh lineage/events for the serial peer already pinned by VMConsole."""
+        self.definitions._fence(value)
+        boot = self._boot(value)
+        available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
+        verify = getattr(self.source, 'verify_console', self.source.verify)
+        expected = dict(source_id=boot['source_id'], collector_id=boot['source_ack']['collector_id'],
+                        reference_sha256=fingerprint(boot['reference']),
+                        process_record_sha256=fingerprint(boot['process_record']), active=True)
+        require(boot['phase'] == 'running' and boot['activation_ack'] == expected
+                and verify(deepcopy(boot['activation_ack'])) is True,
+                'original console event source changed')
+
     def _check(self, value, *, resources=True):
         self.definitions._fence(value)
         available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
