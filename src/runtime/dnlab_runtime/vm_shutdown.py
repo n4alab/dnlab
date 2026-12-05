@@ -2,8 +2,10 @@
 
 Guest shutdown requires a qualified NOS capability. Explicit Stop VD requires
 its separate approved policy and never certifies guest shutdown or guest flush.
-Neither operation retries uncertain requests, escalates to SIGKILL, retires
-resources or renews a lost witness. Exit publication and final readonly resource
+Normal apply never retries uncertain requests or renews a lost witness. One
+explicit OpenWrt administrative recovery can retain the complete predecessor
+and bind a fresh live witness to the same recorded QEMU before a new request.
+No operation escalates to SIGKILL. Exit publication and final readonly resource
 checks share one journal transaction.
 """
 from copy import deepcopy
@@ -14,6 +16,52 @@ from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
 from .vm_shutdown_observation import VMShutdownObservation, VMStopObservation
 from .vm_template import digest, fields, require
+
+SHUTDOWN_FIELDS = ('id','definition_id','birth','original','original_sha256','capability',
+                   'witness','phase','request_ack','proof','error_type')
+
+
+def _reference(reference, value):
+    fields(reference,('kind','id','birth','process_record_sha256'),'original VM shutdown witness')
+    require(reference['kind']=='original-qemu-exit-witness-v1'
+            and isinstance(reference['id'],str) and re.fullmatch('[0-9a-f]{32}',reference['id'])
+            and reference['birth']==value['birth']
+            and reference['process_record_sha256']==fingerprint(value['original']['boot']['process_record']),
+            'original shutdown pidfd witness differs')
+
+
+def _administrative(value):
+    if 'administrative_recovery' not in value:return None
+    recovery = value['administrative_recovery']
+    fields(recovery,('id','explicit','prior','prior_sha256','witness','phase','request_ack'),
+           'explicit administrative serial recovery')
+    prior = recovery['prior'];fields(prior,SHUTDOWN_FIELDS,'preserved original shutdown attempt')
+    immutable = ('id','definition_id','birth','original','original_sha256','capability','witness','request_ack')
+    require(value['capability']['method']=='openwrt-serial-poweroff' and recovery['explicit'] is True
+            and isinstance(recovery['id'],str) and re.fullmatch('[0-9a-f]{32}',recovery['id'])
+            and recovery['id']!=value['id'] and prior['phase']=='requested' and prior['proof'] is None
+            and prior['request_ack']=={'return_code':0}
+            and type(prior['request_ack']['return_code']) is int
+            and fingerprint(prior)==recovery['prior_sha256']
+            and all(value[key]==prior[key] for key in immutable),
+            'original administrative shutdown predecessor changed')
+    _reference(recovery['witness'],value)
+    require(recovery['witness']!=value['witness']
+            and recovery['phase'] in ('prepared','requested','completed')
+            and ((recovery['phase']=='completed' and value['phase']=='completed')
+                 or (recovery['phase'] in ('prepared','requested') and value['phase']=='requested')),
+            'administrative shutdown phase or witness differs')
+    ack = recovery['request_ack']
+    require((ack is None or (type(ack) is dict and set(ack)=={'return_code'}
+                            and type(ack['return_code']) is int and ack['return_code']==0))
+            and (recovery['phase']!='prepared' or ack is None),
+            'administrative shutdown acknowledgement differs')
+    return recovery
+
+
+def _active_reference(value):
+    recovery = _administrative(value)
+    return value['witness'] if recovery is None else recovery['witness']
 
 
 def _capability(value, original, method='acpi'):
@@ -36,8 +84,8 @@ def _read(journal, operation):
     row = journal.db.execute('SELECT * FROM vm_shutdown_intents WHERE id=?',(operation,)).fetchone()
     if row is None:raise Conflict('original VM shutdown intent missing')
     value = json.loads(row['payload'])
-    fields(value,('id','definition_id','birth','original','original_sha256','capability',
-                  'witness','phase','request_ack','proof','error_type'), 'VM shutdown intent')
+    names = (*SHUTDOWN_FIELDS,'administrative_recovery') if isinstance(value,dict) and 'administrative_recovery' in value else SHUTDOWN_FIELDS
+    fields(value,names,'VM shutdown intent')
     original = value['original'];reference = value['witness']
     method = value['capability'].get('method')
     observation = VMStopObservation if method == 'libvirt-sigterm' else VMShutdownObservation
@@ -50,12 +98,8 @@ def _read(journal, operation):
             and record['birth'] == value['birth']
             and value['phase'] in ('prepared','requested','completed'), 'original VM shutdown lineage differs')
     _capability(value['capability'],original,method)
-    fields(reference,('kind','id','birth','process_record_sha256'),'original VM shutdown witness')
-    require(reference['kind'] == 'original-qemu-exit-witness-v1'
-            and isinstance(reference['id'],str) and re.fullmatch('[0-9a-f]{32}',reference['id'])
-            and reference['birth'] == value['birth']
-            and reference['process_record_sha256'] == fingerprint(original['boot']['process_record']),
-            'original shutdown pidfd witness differs')
+    _reference(reference,value)
+    reference = _active_reference(value)
     ack = value['request_ack']
     require((ack is None or (type(ack) is dict and set(ack) == {'return_code'}
                             and type(ack['return_code']) is int and ack['return_code'] == 0))
@@ -150,7 +194,7 @@ class VMShutdownDriver:
 
     @staticmethod
     def _witness(value, witness):
-        require(witness is not None and witness.reference() == value['witness'],
+        require(witness is not None and witness.reference() == _active_reference(value),
                 'original held shutdown pidfd required; no reacquisition')
 
     def _live(self, value, witness):
@@ -186,8 +230,90 @@ class VMShutdownDriver:
                     (operation,definition_id,original['boot']['source_id'],canonical(value),fingerprint(value)))
             return self.read(operation)
 
+    def prepare_administrative_recovery(self, operation, recovery_id, witness, *, explicit=False):
+        """Authorize one distinct serial request after original-observer loss.
+
+        The previous payload and witness stay intact. This is never called by
+        normal apply, and a prepared/requested recovery cannot acquire another
+        witness or issue another request on retry.
+        """
+        from .vm_running_observation import VMRunningObservation
+        require(explicit is True and self.METHOD=='openwrt-serial-poweroff'
+                and isinstance(self.boot,VMRunningObservation)
+                and isinstance(recovery_id,str) and re.fullmatch('[0-9a-f]{32}',recovery_id)
+                and recovery_id!=operation, 'explicit owned serial recovery required')
+        with self.journal.execution_lock:
+            value=self.read(operation);self._source(value)
+            require(self.boot.original==value['original'], 'same original running generation required')
+            prior=_administrative(value)
+            if prior is not None:
+                require(prior['id']==recovery_id, 'original administrative recovery ID differs')
+                if value['phase']!='completed':self._witness(value,witness)
+                return value
+            require(value['phase']=='requested' and value['request_ack']=={'return_code':0}
+                    and value['proof'] is None and witness is not None,
+                    'original delivered but uncompleted serial request required')
+            reference=witness.reference();_reference(reference,value)
+            require(reference!=value['witness']
+                    and witness.verify_live()==value['original']['boot']['process_record']['process'],
+                    'fresh witness of the same original live QEMU required')
+            self.boot._instance(value['original'],1)
+            candidate=deepcopy(value)
+            candidate['administrative_recovery']=dict(id=recovery_id,explicit=True,prior=deepcopy(value),
+                prior_sha256=fingerprint(value),witness=deepcopy(reference),phase='prepared',request_ack=None)
+            _administrative(candidate)
+            with self.journal.transaction():
+                require(self.read(operation)==value, 'original shutdown changed before administrative intent')
+                self._live(candidate,witness)
+                self._write(candidate)
+            return self.read(operation)
+
+    def apply_administrative_recovery(self, operation, recovery_id, witness):
+        """One explicitly prepared request; uncertain delivery is observed only."""
+        with self.journal.execution_lock:
+            value=self.read(operation);recovery=_administrative(value)
+            require(recovery is not None and recovery['id']==recovery_id,
+                    'original explicit administrative recovery required')
+            if value['phase']=='completed':return self.apply(operation)
+            try:
+                self._witness(value,witness)
+                if recovery['phase']=='prepared':
+                    self._live(value,witness)
+                    with self.journal.transaction():
+                        current=self.read(operation);self._source(current);self._witness(current,witness)
+                        require(current['administrative_recovery']['id']==recovery_id
+                                and current['administrative_recovery']['phase']=='prepared',
+                                'administrative shutdown checkpoint changed')
+                        witness.verify_live()
+                        current['administrative_recovery']['phase']='requested';self._write(current)
+                    value=self.read(operation)
+                    domain=self._live(value,witness)
+                    require(self._request_with_witness(domain,witness)==0,self.REQUEST_ERROR)
+                    with self.journal.transaction():
+                        current=self.read(operation);self._witness(current,witness)
+                        require(current['administrative_recovery']['id']==recovery_id
+                                and current['administrative_recovery']['phase']=='requested',
+                                'administrative shutdown acknowledgement changed')
+                        current['administrative_recovery']['request_ack']={'return_code':0};self._write(current)
+                    value=self.read(operation)
+                return self._complete(value,witness)
+            except Exception as error:
+                self._record_error(operation,error)
+                raise
+
+    def _record_error(self, operation, error):
+        try:
+            with self.journal.transaction():
+                current=self.read(operation)
+                if current['phase']!='completed':
+                    current['error_type']=type(error).__name__;self._write(current)
+        except Exception as recording_error:
+            error.add_note('shutdown diagnostic persistence also failed: '+str(recording_error))
+
     def _complete(self, value, witness):
         original = self._source(value);self._witness(value,witness)
+        recovery = _administrative(value)
+        if recovery is not None and recovery['phase']=='prepared':return self.read(value['id'])
         proof = self.observe_exit(original,witness)
         if proof is None:return self.read(value['id'])
         before_publication = getattr(self.boot,'_before_exit_publication',None)
@@ -196,7 +322,9 @@ class VMShutdownDriver:
             current = self.read(value['id']);self._source(current);self._witness(current,witness)
             require(current['phase'] == 'requested', 'original shutdown checkpoint changed')
             require(self.observe_exit(original,witness) == proof, 'original shutdown changed before publication')
-            current.update(phase='completed',proof=proof,error_type='');self._write(current)
+            current.update(phase='completed',proof=proof,error_type='')
+            if recovery is not None:current['administrative_recovery']['phase']='completed'
+            self._write(current)
             # Readers see the candidate completed proof in the same transaction.
             # A changed overlay, TAP or foreign writer rolls back publication.
             self.definitions._resources(original)
@@ -229,13 +357,7 @@ class VMShutdownDriver:
                 # Requested includes a lost reply: only observe, never resend.
                 return self._complete(value,witness)
             except Exception as error:
-                try:
-                    with self.journal.transaction():
-                        current = self.read(operation)
-                        if current['phase'] != 'completed':
-                            current['error_type'] = type(error).__name__;self._write(current)
-                except Exception as recording_error:
-                    error.add_note('shutdown diagnostic persistence also failed: '+str(recording_error))
+                self._record_error(operation,error)
                 raise
 
 

@@ -323,3 +323,95 @@ def test_shutdown_authority_survives_missing_child_metadata(shutdown):
         with pytest.raises(RuntimeErrorBase):available(journal,birth['lab_id'],birth['node_id'],'docker')
         assert cleanup_inventory(journal,birth['lab_id'])['blocked']==['vm_shutdown_intents']
         assert e.driver.read(e.operation)==value and e.control['calls']==0
+
+
+@pytest.fixture
+def administrative_shutdown(shutdown,monkeypatch):
+    e=shutdown;control=dict(calls=0,lost_reply=False)
+    class SerialDriver(VMShutdownDriver):
+        METHOD='openwrt-serial-poweroff'
+        def _request_with_witness(self,domain,witness):
+            control['calls']+=1
+            if control['calls']>1:
+                e.finish()
+                if control['lost_reply']:raise OSError('administrative response lost')
+            return 0
+    def capability(value):
+        return dict(method='openwrt-serial-poweroff',template_sha256=value['birth']['template_sha256'],
+                    policy_sha256='a'*64,explicit=True)
+    first=SerialDriver(e.p.driver,capability=capability)
+    with e.process.exit_witness(e.running['birth']) as old_witness:
+        e.control['witness']=old_witness
+        first.prepare(e.operation,e.p.events.operation,old_witness)
+        prior=first.apply(e.operation,old_witness)
+        assert prior['phase']=='requested' and prior['request_ack']=={'return_code':0}
+    view,interval=reobserved_running(e,monkeypatch)
+    driver=SerialDriver(view,capability=capability)
+    return SimpleNamespace(e=e,driver=driver,control=control,prior=deepcopy(prior),
+                           interval=interval,recovery_id='b'*32)
+
+
+@pytest.mark.parametrize('lost_reply',[False,True])
+def test_administrative_serial_request_preserves_predecessor_and_is_not_replayed(administrative_shutdown,lost_reply):
+    a=administrative_shutdown;e=a.e;driver=a.driver;a.control['lost_reply']=lost_reply
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        value=driver.prepare_administrative_recovery(e.operation,a.recovery_id,witness,explicit=True)
+        assert value['administrative_recovery']['prior']==a.prior and value['witness']==a.prior['witness']
+        assert value['administrative_recovery']['witness']==witness.reference()
+        assert driver.apply(e.operation,witness)['phase']=='requested' and a.control['calls']==1
+        if lost_reply:
+            with pytest.raises(OSError,match='response lost'):
+                driver.apply_administrative_recovery(e.operation,a.recovery_id,witness)
+            assert driver.read(e.operation)['administrative_recovery']['phase']=='requested'
+            result=driver.apply(e.operation,witness)  # Observation only, including after a lost response.
+        else:result=driver.apply_administrative_recovery(e.operation,a.recovery_id,witness)
+        assert result['phase']=='completed' and result['administrative_recovery']['phase']=='completed'
+        assert result['administrative_recovery']['prior']==a.prior and result['witness']==a.prior['witness']
+        assert result['proof']['exit']['reference']==witness.reference()!=a.prior['witness']
+        assert driver.apply_administrative_recovery(e.operation,a.recovery_id,witness)==result
+        assert a.control['calls']==2 and a.interval['old_collector_reads']==0
+    assert driver.apply(e.operation)==result and a.control['calls']==2
+
+
+@pytest.mark.parametrize('fault',['not-explicit','foreign-witness','interval-before-release','interval-after-checkpoint'])
+def test_administrative_serial_conflicts_never_issue_a_new_command(administrative_shutdown,monkeypatch,fault):
+    a=administrative_shutdown;e=a.e;driver=a.driver
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        if fault=='not-explicit':
+            with pytest.raises(RuntimeErrorBase,match='explicit'):
+                driver.prepare_administrative_recovery(e.operation,a.recovery_id,witness)
+            assert driver.read(e.operation)==a.prior
+        elif fault=='foreign-witness':
+            reference=witness.reference;foreign=deepcopy(reference());foreign['birth']['generation']+=1
+            monkeypatch.setattr(witness,'reference',lambda:deepcopy(foreign))
+            with pytest.raises(RuntimeErrorBase,match='witness'):
+                driver.prepare_administrative_recovery(e.operation,a.recovery_id,witness,explicit=True)
+            assert driver.read(e.operation)==a.prior
+        else:
+            driver.prepare_administrative_recovery(e.operation,a.recovery_id,witness,explicit=True)
+            if fault=='interval-before-release':a.interval['current']=False
+            else:
+                write=driver._write
+                def changed(value):
+                    result=write(value)
+                    if value.get('administrative_recovery',{}).get('phase')=='requested':a.interval['current']=False
+                    return result
+                monkeypatch.setattr(driver,'_write',changed)
+            with pytest.raises(RuntimeError,match='interval lost'):
+                driver.apply_administrative_recovery(e.operation,a.recovery_id,witness)
+            assert driver.read(e.operation)['administrative_recovery']['prior']==a.prior
+        assert a.control['calls']==1 and e.p.events.state['starts']==e.p.events.state['resumes']==1
+
+
+def test_administrative_recovery_rejects_rewritten_historical_witness(administrative_shutdown):
+    from dnlab_runtime.manifest import fingerprint
+    a=administrative_shutdown;e=a.e;driver=a.driver
+    with e.process.exit_witness(e.running['birth']) as witness:
+        value=driver.prepare_administrative_recovery(e.operation,a.recovery_id,witness,explicit=True)
+        value['administrative_recovery']['prior']['witness']['id']='c'*32
+        value['administrative_recovery']['prior_sha256']=fingerprint(value['administrative_recovery']['prior'])
+        with driver.journal.transaction():driver._write(value)
+        with pytest.raises(RuntimeErrorBase,match='predecessor changed'):driver.read(e.operation)
+    assert a.control['calls']==1

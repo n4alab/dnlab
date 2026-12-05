@@ -1,0 +1,15 @@
+id: 20261205-011347-track-explicit-administrative-recovery-o
+type: bugfix
+title: Track explicit administrative recovery of an uncertain OpenWrt shutdown
+description: Preserve the complete original attempt and witness in the existing shutdown
+  journal. An explicitly prepared recovery binds a fresh live witness to the same
+  recorded QEMU and authorizes one distinct serial request; normal apply and uncertain-response
+  retries only observe, without adopting another VM or rewriting predecessor evidence.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
