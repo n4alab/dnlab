@@ -1,0 +1,14 @@
+id: 20261205-010141-retain-the-original-serial-connection-un
+type: bugfix
+title: Retain the original serial connection until OpenWrt exits
+description: Keep the qualified console open after its single poweroff write until
+  the original QEMU pidfd verifies exit. A queued write is not guest consumption;
+  timeout preserves requested state without command replay or forced stop.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

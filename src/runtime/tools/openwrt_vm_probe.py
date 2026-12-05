@@ -58,6 +58,14 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
         with self.console.connect(timeout=5,exit_witness=witness) as stream:
             await_primary_prompt(stream)
             require(stream.send_final(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
+            # A successful Unix send only queues input. Closing this QEMU
+            # chardev immediately can discard the tail before ash consumes
+            # it. Retain the same connection until the original pidfd exits;
+            # expiry remains requested, with no second command or signal.
+            deadline=time.monotonic()+30
+            while witness.exited() is None:
+                require(time.monotonic()<deadline, 'original serial shutdown pending; no resend')
+                time.sleep(.05)
         return 0
 
 

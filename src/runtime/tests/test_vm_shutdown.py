@@ -149,11 +149,11 @@ def test_reobserved_running_vm_refuses_new_interval_loss_before_guest_action(shu
     assert driver.definitions.read(e.p.events.operation)==e.running
 
 
-@pytest.mark.parametrize('delivery',['complete','lost-reply','short','hypervisor-exit'])
+@pytest.mark.parametrize('delivery',['complete','buffered','lost-reply','short','hypervisor-exit'])
 def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdown,delivery):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
     from openwrt_vm_probe import OpenWrtSerialShutdown
-    e=shutdown;sent=[]
+    e=shutdown;sent=[];serial=dict(open=False,queued=False,consumed_while_open=False)
     class Stream:
         def send(self,data):
             assert data==b'\n';return len(data)
@@ -164,6 +164,7 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
             assert driver.read(e.operation)['phase']=='requested'
             sent.append(data)
             if delivery=='short':return len(data)-1
+            if delivery=='buffered':serial['queued']=True;return len(data)
             e.finish()
             if delivery=='hypervisor-exit':e.p.events.state['shutdown_reason']=2
             if delivery=='lost-reply':raise OSError('console closed after delivery')
@@ -171,12 +172,20 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
     @contextmanager
     def connect(*,timeout,exit_witness):
         assert timeout==5 and exit_witness is e.control['witness']
-        yield Stream()
+        serial['open']=True
+        try:yield Stream()
+        finally:serial['open']=False
     console=SimpleNamespace(boot=e.p.driver,operation=e.p.events.operation,connect=connect)
     driver=OpenWrtSerialShutdown(e.p.driver,console=console,capability=lambda value:dict(
         method='openwrt-serial-poweroff',template_sha256=value['birth']['template_sha256'],
         policy_sha256='a'*64,explicit=True))
     with e.process.exit_witness(e.running['birth']) as witness:
+        original_exited=witness.exited
+        def exited():
+            if serial['queued'] and serial['open']:
+                e.finish();serial['consumed_while_open']=True;serial['queued']=False
+            return original_exited()
+        witness.exited=exited
         e.control['witness']=witness;driver.prepare(e.operation,e.p.events.operation,witness)
         if delivery=='hypervisor-exit':
             with pytest.raises(RuntimeErrorBase,match='ordinary guest shutdown'):
@@ -184,7 +193,7 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
             assert driver.read(e.operation)['phase']=='requested'
             assert len(sent)==1 and e.control['calls']==0
             return
-        if delivery=='complete':result=driver.apply(e.operation,witness)
+        if delivery in ('complete','buffered'):result=driver.apply(e.operation,witness)
         else:
             with pytest.raises((OSError,RuntimeErrorBase)):driver.apply(e.operation,witness)
             assert driver.read(e.operation)['phase']=='requested'
@@ -193,6 +202,7 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
                 e.finish()
             result=driver.apply(e.operation,witness)
         assert result['phase']=='completed' and result['proof']['reason']=='guest-shutdown'
+        if delivery=='buffered':assert serial['consumed_while_open']
         assert result['proof']['kind']=='ordinary-qemu-shutdown-v1'
         assert stopped_proof(driver.definitions,e.running)==result['proof']
         assert driver.apply(e.operation)==result
