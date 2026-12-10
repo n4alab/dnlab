@@ -1,0 +1,14 @@
+id: 20261210-104702-preserve-the-shared-vm-writer-census-in
+type: bugfix
+title: Preserve the shared VM writer census in local storage wiring
+description: Pass the original writer capability through local storage so complete
+  resource observations use the existing bounded writer observation pass. Keep formatter
+  and runtime guards at asset and allocation boundaries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

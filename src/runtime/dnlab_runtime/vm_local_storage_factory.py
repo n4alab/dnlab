@@ -56,10 +56,6 @@ class VMLocalStorageFactory:
         self._guard()
         return self.assets(deepcopy(value))
 
-    def _writers(self, value):
-        self._guard()
-        return self.writers(deepcopy(value))
-
     def _runner(self):
         self._guard()
         return OverlayProcessRunner(self.journal,profile=deepcopy(self.formatter),
@@ -80,9 +76,10 @@ class VMLocalStorageFactory:
                 self.taps.endpoints.bind(operation,reference)
             if operation not in self._storage:
                 self._storage[operation] = DirectoryVMStorage(self.directories,operation,
-                    assets=self._assets,writers=self._writers,binary=deepcopy(self.binary),runner_factory=self._runner)
+                    assets=self._assets,writers=self.writers,binary=deepcopy(self.binary),runner_factory=self._runner)
             storage = self._storage[operation]
             require(storage.directories is self.directories and storage.operation == operation
-                    and storage.directory == directory, 'original VM storage factory capability changed')
+                    and storage.directory == directory and storage.writers is self.writers,
+                    'original VM storage factory capability changed')
             self._guard()
             return storage

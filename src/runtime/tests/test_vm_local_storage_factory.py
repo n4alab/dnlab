@@ -40,6 +40,7 @@ def factory(directories,definition,template,kernel,monkeypatch):
 
 def test_original_storage_and_actor_are_reused_without_spawning_taps_or_workers(factory):
     e = factory;storage = e.driver(e.operation)
+    assert storage.writers is e.driver.writers is e.driver.taps.writers
     assert e.driver(e.operation) is storage and e.devices == []
     prepared = storage.prepare(e.operation,storage.read(e.operation)['template'],'/templates/synthetic')
     ready = storage.apply(e.operation)
@@ -88,6 +89,7 @@ def test_persistent_taps_do_not_bind_a_creator_actor_during_disk_allocation(fact
         writers=source.writers,formatter=source.formatter,binary=source.binary,
         verify_formatter=source.verify_formatter)
     storage=driver(e.operation)
+    assert storage.writers is driver.writers is taps.writers
     assert driver(e.operation) is storage and e.state['references']==0
     assert storage.apply(e.operation)['phase']=='ready'
     assert e.state['references']==0 and e.files['creates']==1 and e.devices==[]
