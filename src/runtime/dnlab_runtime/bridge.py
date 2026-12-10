@@ -42,9 +42,14 @@ class BridgeLinux(VxlanLinux):
 
 
 class BridgeManager:
-    def __init__(self,journal,linux,*,check=None):
+    def __init__(self,journal,linux,*,check=None,vm_taps=None):
         self.journal,self.linux=journal,linux
         self.check=check or (lambda:None)
+        if vm_taps is not None:
+            from .vm_taps import PersistentVMTaps
+            if not isinstance(vm_taps,PersistentVMTaps) or vm_taps.journal is not journal:
+                raise Conflict('original VM TAP controller in the bridge journal required')
+        self.vm_taps=vm_taps
         # Serialize bridge and VXLAN primitives on their shared journal resources.
         self.resource_lock=VxlanManager(journal,linux)
         with journal.transaction():
@@ -102,7 +107,15 @@ class BridgeManager:
             if value.get('master') not in (None,identity.kernel_name,bridge['ifindex'] if bridge else None):
                 raise Conflict('source attached to foreign bridge')
             found.append(value)
+        if 'vm_ports' in payload['config']:self.vm_sources(identity,payload,found)
         return found
+
+    def vm_sources(self,identity,payload,sources=None):
+        if self.vm_taps is None:raise Conflict('original VM port authority required')
+        names={source['ifname'] for source in payload['config']['sources']}
+        if sources is None:sources=[row for row in self.linux.links() if row['ifname'] in names]
+        if self.vm_taps.bridge_ports(identity.lab_id,sources)!=payload['config']['vm_ports']:
+            raise Conflict('original VM bridge port generation changed')
 
     def clsact(self,name):
         ingress=[q for q in self.linux.qdiscs(name) if q.get('kind') in ('ingress','clsact')]
@@ -122,6 +135,7 @@ class BridgeManager:
         self.sources(identity,payload,missing_ok=deleting)
         payload['step']=step;self.save(identity,payload,'deleting' if deleting else 'creating')
         if not deleting:self.check()
+        if 'vm_ports' in payload['config']:self.vm_sources(identity,payload)
         self.linux.run(argv)
 
     def create(self,identity,*,sources,mtu=1500):
@@ -135,6 +149,10 @@ class BridgeManager:
             fence=get(self.journal,identity.lab_id)
             if fence and fence['phase']!='open':raise Conflict('lab is closing or closed')
             require_available(self.journal,[s['ifname'] for s in config['sources']],owner_table='local_bridges',owner_id=identity.digest)
+            native=all(source.get('linkinfo',{}).get('info_kind')=='tun' for source in sources)
+            if native:
+                if self.vm_taps is None:raise Conflict('original VM port authority required')
+                config['vm_ports']=self.vm_taps.bridge_ports(identity.lab_id,sources)
             prior=self.row(identity.digest)
             if prior and prior['phase']=='active':
                 if prior['payload']['config']!=config:raise Conflict('active bridge cannot be reconfigured')
@@ -145,11 +163,11 @@ class BridgeManager:
             actual=self.linux.links()
             for source in sources:
                 found=next((v for v in actual if v.get('ifname')==source['ifname']),None)
-                if (not found or link_signature(found)!=link_signature(source)
-                        or found.get('linkinfo',{}).get('info_kind')!='veth'
-                        or not found.get('ifalias','').startswith('dnlab-runtime:')
+                qualified=(found is not None and (native or found.get('linkinfo',{}).get('info_kind')=='veth'
+                            and found.get('ifalias','').startswith('dnlab-runtime:')))
+                if (not qualified or link_signature(found)!=link_signature(source)
                         or found.get('master') is not None or found.get('mtu')!=mtu):
-                    raise Conflict('bridge source is not a qualified free runtime veth')
+                    raise Conflict('bridge source is not a qualified free runtime endpoint')
                 self.clsact(source['ifname'])
                 if any(r.get('pref') in (49140,49141) for r in self.linux.filters(source['ifname'])):
                     raise Conflict('bridge TC priority occupied')
@@ -158,6 +176,7 @@ class BridgeManager:
             payload={'lab_id':identity.lab_id,'config':config,'creator':creator,'creator_mac':':'.join(f'{b:02x}' for b in mac),
                      'alias_committed':False,'bridge_index':None,'network_identity':self.linux.network_identity(),
                      'qdisc_created':{s['ifname']:not self.clsact(s['ifname']) for s in sources},'step':'validated'}
+            if native:payload['source_up']={source['ifname']:'UP' in source.get('flags',[]) for source in sources}
             payload['tc_proofs']={source['ifname']+':'+str(pref):reserve(source,next(s for s in config['sources'] if s!=source))
                                   for source in config['sources'] for _,pref in PROTOCOLS}
             self.save(identity,payload,'creating')
@@ -172,6 +191,7 @@ class BridgeManager:
                 for source in config['sources']:
                     name=source['ifname'];target=next(s['ifname'] for s in config['sources'] if s['ifname']!=name)
                     self.intent(identity,payload,'attach',['ip','link','set','dev',name,'master',identity.kernel_name])
+                    if native:self.intent(identity,payload,'source_up',['ip','link','set','dev',name,'up'])
                     if payload['qdisc_created'][name]:self.intent(identity,payload,'qdisc',['tc','qdisc','add','dev',name,'clsact'])
                     for protocol,pref in PROTOCOLS:
                         self.intent(identity,payload,'redirect',['tc','filter','add','dev',name,'ingress','pref',str(pref),'protocol',protocol,'handle','1',
@@ -200,6 +220,7 @@ class BridgeManager:
         for source in sources:
             name=source['ifname'];target=next(s['ifname'] for s in payload['config']['sources'] if s['ifname']!=name)
             if source.get('master') not in (identity.kernel_name,bridge['ifindex']) or not self.clsact(name):raise Conflict('bridge source not attached')
+            if 'vm_ports' in payload['config'] and 'UP' not in source.get('flags',[]):raise Conflict('VM bridge port not up')
             for protocol,pref in PROTOCOLS:
                 if not self.owned_redirect(payload,[r for r in self.linux.filters(name) if r.get('pref')==pref],protocol,pref,target,name):raise Conflict('bridge redirect verification failed')
         expected,actual=self.rules(identity,payload)
@@ -235,6 +256,8 @@ class BridgeManager:
                 if len(members)==1 and members[0]['ifname']==name:
                     payload['detach_complete_intent']=True
                 self.intent(identity,payload,'detach',['ip','link','set','dev',name,'nomaster'],deleting=True)
+            if name in payload.get('source_up',{}) and not payload['source_up'][name]:
+                self.intent(identity,payload,'source_down',['ip','link','set','dev',name,'down'],deleting=True)
         for rule in rules:self.intent(identity,payload,'delete_forward',['iptables','-D',*rule[1:]],deleting=True)
         if bridge:self.intent(identity,payload,'delete_bridge',['ip','link','delete','dev',identity.kernel_name],deleting=True)
         if self.bridge(identity,payload) is not None or self.rules(identity,payload)[1]:raise Conflict('bridge cleanup incomplete')

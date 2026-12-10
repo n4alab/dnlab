@@ -398,6 +398,79 @@ class PersistentVMTaps(VMTaps):
                 and proof['link']['tun']['user']==proof['uid'] and proof['link']['tun']['group']==proof['gid']
                 and proof['link']['tun']['persist'] is True, 'original persistent TAP ownership differs')
 
+    @staticmethod
+    def _bridge_port(value, item):
+        return dict(operation=value['id'],birth_sha256=fingerprint(value['birth']),
+                    proof_sha256=fingerprint(item['proof']))
+
+    def _bridge_masters(self, value, item):
+        """Resolve only the journalled bridge of this exact retained port."""
+        if self.journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='local_bridges'").fetchone() is None:
+            return None
+        name=item['spec']['tap']['name'];matches=[]
+        for row in self.journal.db.execute("SELECT id,payload,phase FROM local_bridges WHERE phase!='cleaned'"):
+            payload=json.loads(row['payload'])
+            if name in {source['ifname'] for source in payload['config']['sources']}:
+                matches.append((row['id'],payload,row['phase']))
+        require(len(matches)<=1,'VM TAP reserved by multiple bridges')
+        if not matches:return None
+        key,payload,phase=matches[0]
+        require(payload['lab_id']==value['birth']['lab_id']
+                and payload['network_identity']==value['context']
+                and payload['config'].get('vm_ports',{}).get(name)==self._bridge_port(value,item),
+                'bridge does not own this original VM port generation')
+        require(phase in ('creating','active','deleting','recovery_required'), 'invalid VM bridge phase')
+        bridge_name='br-rt-'+key[:9];rows=self.kernel.inventory()
+        candidates=[row for row in rows if row['ifname']==bridge_name or row.get('ifalias')==payload['creator']]
+        if not candidates:
+            require(phase!='active','original VM bridge disappeared')
+            return (None,)
+        require(len(candidates)==1,'ambiguous original VM bridge')
+        bridge=candidates[0]
+        require(payload['creator'].startswith('dnlab-runtime:bridge:'+key+':')
+                and bridge['ifname']==bridge_name and bridge.get('address')==payload['creator_mac']
+                and bridge.get('linkinfo',{}).get('info_kind')=='bridge'
+                and (payload['bridge_index'] is None or bridge['ifindex']==payload['bridge_index'])
+                and (bridge.get('ifalias')==payload['creator'] or not payload['alias_committed']
+                     and bridge.get('ifalias') in (None,'')), 'original VM bridge identity changed')
+        ports={source['ifname'] for source in payload['config']['sources']}
+        require(all(row['ifname'] in ports for row in rows
+                    if row.get('master') in (bridge_name,bridge['ifindex'])), 'VM bridge contains a foreign member')
+        return (bridge_name,bridge['ifindex']) if phase=='active' else (None,bridge_name,bridge['ifindex'])
+
+    def _observe_item(self, value, item):
+        masters=self._bridge_masters(value,item)
+        if masters is None:return self.kernel.observe(item['spec']['tap'],value['context'],item['proof'])
+        result=self.kernel.observe(item['spec']['tap'],value['context'],item['proof'],masters=masters)
+        require(self._bridge_masters(value,item)==masters,'original VM bridge changed during port observation')
+        return result
+
+    def bridge_ports(self, lab_id, sources):
+        """Qualify retained VM ports for the existing local bridge primitive."""
+        with self.journal.execution_lock:
+            require(type(sources) is list and len(sources)==2
+                    and len({source['ifname'] for source in sources})==2,'two distinct VM bridge ports required')
+            result={}
+            for source in sources:
+                matches=[]
+                for row in self.journal.db.execute('SELECT id,payload FROM vm_tap_intents'):
+                    saved=json.loads(row['payload'])
+                    if any(item['spec']['tap']['name']==source['ifname'] for item in saved['items']):
+                        value=self.read(row['id'])
+                        matches.extend((value,item) for item in value['items'] if item['spec']['tap']['name']==source['ifname'])
+                require(len(matches)==1,'original VM bridge port intent missing or ambiguous')
+                value,item=matches[0];self._local(value)
+                require(value['phase']=='retained' and value['birth']['lab_id']==lab_id
+                        and item['proof'] is not None,'retained VM port in the original lab required')
+                proof=item['proof'];link=proof['link']
+                require(source.get('linkinfo',{}).get('info_kind')=='tun'
+                        and source['ifindex']==link['ifindex'] and source.get('ifalias')==proof['alias']
+                        and source.get('address')==link['address'] and source.get('mtu')==link['mtu']
+                        and source.get('link_index') is None,'original VM TAP source identity differs')
+                self._observe_item(value,item)
+                result[source['ifname']]=self._bridge_port(value,item)
+            return result
+
     def _local(self, value, *, held=True):
         require(self.kernel is self._kernel and self.endpoints is self.kernel,
                 'original persistent TAP kernel capability changed')
@@ -484,7 +557,7 @@ class PersistentVMTaps(VMTaps):
         with self.journal.execution_lock:
             value=self.read(operation);self._host(value,mutating=False)
             require(value['phase']=='retained', 'complete persistent TAP set required')
-            for item in value['items']:self.kernel.observe(item['spec']['tap'],value['context'],item['proof'])
+            for item in value['items']:self._observe_item(value,item)
             self._local(value)
             return value
 
@@ -512,8 +585,7 @@ class PersistentVMTaps(VMTaps):
                 def verify_links(wanted,scope):
                     require(wanted==names and scope==value['context'] and self._local(value)==definition,
                             'original persistent TAP acquisition changed')
-                    for item in value['items']:
-                        self.kernel.observe(item['spec']['tap'],scope,item['proof'])
+                    for item in value['items']:self._observe_item(value,item)
                     return dict(names=names,context_sha256=fingerprint(scope),continuity_verified=True)
                 proof=QEMUTapDescriptors(PinnedQEMUProcess(definition['boot']['process_record']),
                     verify_links=verify_links).observe(names,value['context'])
@@ -538,6 +610,8 @@ class PersistentVMTaps(VMTaps):
                 self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
                 self.definitions._absent(self.definitions.connection.lookupByName,receipt['definition']['ack']['name'])
             source();self._host(value,mutating=True)
+            require(all(self._bridge_masters(value,item) is None for item in value['items']),
+                    'remove original VM links before retiring their TAPs')
             if value['phase']=='removed':
                 require(all(self.kernel.absent(item['spec']['tap'],value['context'],item['proof'])
                             for item in value['items']), 'removed persistent TAP identity reappeared')

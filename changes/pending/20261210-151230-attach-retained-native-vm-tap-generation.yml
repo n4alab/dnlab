@@ -1,0 +1,14 @@
+id: 20261210-151230-attach-retained-native-vm-tap-generation
+type: feature
+title: Attach retained native VM TAP generations to local lab bridges
+description: Extend the existing journalled bridge with explicit native VM port authority,
+  generation and kernel identity checks. Track bridge membership separately from TAP
+  birth and restore owned port state during link cleanup.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

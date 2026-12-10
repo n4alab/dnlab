@@ -33,6 +33,7 @@ class Linux:
             value=next(v for v in self.records if v['ifname']==args[4])
             if args[5]=='alias':value['ifalias']=args[6]
             elif args[5]=='up':value['flags']=['UP']
+            elif args[5]=='down':value['flags']=[]
             elif args[5]=='master':value['master']=args[6]
             elif args[5]=='nomaster':
                 master=value.pop('master',None)

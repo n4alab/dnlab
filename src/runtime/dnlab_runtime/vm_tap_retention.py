@@ -152,11 +152,16 @@ class PersistentTapKernel:
                 kernel_identity=deepcopy(identity),birth_sha256=fingerprint(birth),
                 link=self.projection(link),uid=uid,gid=gid,alias=alias)
 
-    def observe(self, spec, scope, proof):
+    def observe(self, spec, scope, proof, *, masters=None):
         require(proof['context']==scope and proof['spec_sha256']==fingerprint(spec),
                 'original persistent TAP proof differs')
         with self.pin(spec,scope,proof['kernel_identity']):
-            require(self.projection(self._link(spec,scope))==proof['link'],
+            observed=self.projection(self._link(spec,scope))
+            if masters is not None:
+                require(type(masters) is tuple and masters and observed['master'] in masters,
+                        'persistent TAP attached to an unqualified bridge')
+                observed['master']=proof['link']['master']
+            require(observed==proof['link'],
                     'original persistent TAP configuration changed')
         return deepcopy(proof)
 
