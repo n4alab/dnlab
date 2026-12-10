@@ -19,9 +19,11 @@ def inputs():
                                first_nic=dict(bus=0, slot=5, function=0), disk=dict(bus=0, slot=6, function=0)))
 
 
-def test_vios_retains_resolved_resources_and_all_ports_are_data(inputs):
+@pytest.mark.parametrize('kind',['vios-l2-v2','vios-l3-v2'])
+def test_vios_retains_resolved_resources_and_all_ports_are_data(inputs,kind):
     before = deepcopy(inputs)
-    value = sample_template('vios-l2-v2', **inputs)
+    value = sample_template(kind, **inputs)
+    assert value['id']=='cisco-'+kind
     assert inputs == before
     assert value['hardware']['memory_mib'] == 2048
     assert value['hardware']['disks'][0]['bus'] == 'virtio'
@@ -30,6 +32,17 @@ def test_vios_retains_resolved_resources_and_all_ports_are_data(inputs):
     assert all(nic['role'] == 'data' for nic in value['hardware']['nics'])
     assert value['management'] == dict(mode='selected-data', eligible_ports=[f'p{i:02d}' for i in range(9)])
     assert value['profiles']['shutdown'] == 'unqualified'
+
+
+def test_vios_l3_reference_profile_preserves_all_sixteen_port_mappings(inputs):
+    inputs.update(resources=dict(memory_mib=1024,vcpus=1,cpu='host'),nic_count=16)
+    value=sample_template('vios-l3-v2',**inputs)
+    assert value['source']['launcher']=='cisco/vios_V2/docker/launch.py'
+    assert value['hardware']['memory_mib']==1024 and value['hardware']['vcpus']==1
+    assert len(value['hardware']['nics'])==16
+    assert all(nic['model']=='e1000' and nic['role']=='data' for nic in value['hardware']['nics'])
+    assert value['hardware']['nics'][-1]['guest_name']=='GigabitEthernet0/15'
+    assert value['management']['eligible_ports']==[f'p{i:02d}' for i in range(16)]
 
 
 def test_n9kv_retains_source_bridges_sata_rom_and_oob_at_boundary(inputs):

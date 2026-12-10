@@ -1,0 +1,14 @@
+id: 20261210-230956-generate-explicit-native-iosv-l3-candida
+type: feature
+title: Generate explicit native IOSv L3 candidate templates
+description: Reuse the reviewed IOSv V2 hardware generator for L3 candidates with
+  explicit resources, virtio disks, e1000 NIC mapping and selected data-port management;
+  guest qualification remains required.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

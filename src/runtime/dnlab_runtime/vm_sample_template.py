@@ -15,7 +15,7 @@ def sample_template(kind, *, source, base, machine, resources, nic_count, placem
     if kind == 'openwrt-v2':
         return _openwrt_template(source=source, base=base, machine=machine, resources=resources,
                                  nic_count=nic_count, placement=placement, firmware=firmware)
-    require(kind in ('n9kv-9500-v2', 'vios-l2-v2'), 'unsupported initial VM sample')
+    require(kind in ('n9kv-9500-v2', 'vios-l2-v2', 'vios-l3-v2'), 'unsupported initial VM sample')
     fields(source, ('repository', 'branch', 'commit'), 'sample source revision')
     fields(resources, ('memory_mib', 'vcpus', 'cpu'), 'sample resources')
     fields(placement, ('bridges', 'first_nic', 'disk'), 'explicit sample root PCI placement')
