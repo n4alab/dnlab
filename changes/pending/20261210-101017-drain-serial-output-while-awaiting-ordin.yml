@@ -1,0 +1,14 @@
+id: 20261210-101017-drain-serial-output-while-awaiting-ordin
+type: bugfix
+title: Drain serial output while awaiting ordinary guest shutdown
+description: Keep shutdown input one-shot while draining the original serial connection
+  under a bounded exit wait. Preserve the guest transcript and use the original process
+  witness as the exit authority.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -38,6 +38,7 @@ class ConsoleStream:
     def __init__(self, stream, verify, *, expected_exit=False):
         self._stream, self._verify, self._active = stream, verify, True
         self._expected_exit = expected_exit
+        self._final_input = False
 
     def _check(self):
         require(self._active, 'original VM console session closed')
@@ -81,10 +82,23 @@ class ConsoleStream:
         require(type(data) is bytes and 0 < len(data) <= 65536, 'bounded console bytes required')
         self._check()
         self._active = False
+        self._final_input = True
         # A connected Unix socket cannot change peer. The lifecycle retains
         # its original pidfd and must separately qualify shutdown after this
         # send; requiring running state afterwards would reject a fast exit.
         return self._stream.send(data)
+
+    def recv_after_final(self, size=65536):
+        """Drain the same shutdown socket; EOF is never an exit proof.
+
+        Final input permanently disables writes. The connected Unix peer
+        cannot change, and the caller retains its original exit witness;
+        requiring a live guest here would reject its final output/EOF.
+        """
+        require(self._expected_exit and self._final_input,
+                'original final shutdown input required before draining')
+        require(type(size) is int and 0 < size <= 65536, 'bounded console read required')
+        return self._stream.recv(size)
 
 
 class VMConsole:

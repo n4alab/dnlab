@@ -43,10 +43,12 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
     REQUEST_ERROR='original OpenWrt serial poweroff delivery did not complete'
     COMMAND=b'\nsync && /sbin/poweroff\n'
 
-    def __init__(self, boot, *, capability, console):
+    def __init__(self, boot, *, capability, console, record=None):
         require(console.boot is boot and callable(getattr(console,'connect',None)),
                 'original OpenWrt console provider required')
         self.console=console
+        require(record is None or callable(record), 'shutdown console recorder required')
+        self.record = record or (lambda value: None)
         super().__init__(boot,capability=capability)
 
     def _request_with_witness(self, domain, witness):
@@ -55,17 +57,30 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
                 and domain.UUIDString()==original['birth']['uuid']
                 and domain.name()==original['ack']['name'] and domain.isPersistent()==1,
                 'original OpenWrt shutdown console/domain differs')
-        with self.console.connect(timeout=5,exit_witness=witness) as stream:
+        with self.console.connect(timeout=.1,exit_witness=witness) as stream:
             await_primary_prompt(stream)
             require(stream.send_final(self.COMMAND)==len(self.COMMAND),self.REQUEST_ERROR)
             # A successful Unix send only queues input. Closing this QEMU
             # chardev immediately can discard the tail before ash consumes
             # it. Retain the same connection until the original pidfd exits;
             # expiry remains requested, with no second command or signal.
-            deadline=time.monotonic()+30
-            while witness.exited() is None:
-                require(time.monotonic()<deadline, 'original serial shutdown pending; no resend')
-                time.sleep(.05)
+            deadline=time.monotonic()+90
+            output=bytearray();eof=False;started=time.monotonic()
+            try:
+                while witness.exited() is None:
+                    require(time.monotonic()<deadline, 'original serial shutdown pending; no resend')
+                    if eof:
+                        time.sleep(.05)
+                        continue
+                    try:block=stream.recv_after_final(65536)
+                    except TimeoutError:continue
+                    require(type(block) is bytes, 'shutdown console bytes required')
+                    eof=not block
+                    output.extend(block)
+                    require(len(output)<=1024*1024, 'bounded shutdown console output required')
+            finally:
+                self.record(dict(phase='shutdown-console',console=output.decode(errors='replace'),
+                    raw_hex=bytes(output).hex(),eof=eof,seconds=time.monotonic()-started))
         return 0
 
 

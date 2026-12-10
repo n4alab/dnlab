@@ -218,6 +218,21 @@ def test_final_console_short_write_is_returned_once_and_stream_is_closed(console
     assert observed['sends']==[b'poweroff\n']
 
 
+def test_shutdown_output_can_be_drained_after_final_input_and_guest_exit(console):
+    value,observed,_,_,_=console;witness,state=shutdown_witness(value)
+    observed['full_send']=True
+    observed['recv_blocks']=[TimeoutError('idle'),b'shutdown complete\r\n',b'']
+    with value.connect(exit_witness=witness) as stream:
+        with pytest.raises(RuntimeErrorBase,match='final shutdown input'):
+            stream.recv_after_final()
+        stream.send_final(b'poweroff\n');state['live']=False
+        with pytest.raises(TimeoutError):stream.recv_after_final()
+        assert stream.recv_after_final()==b'shutdown complete\r\n'
+        assert stream.recv_after_final()==b''
+        with pytest.raises(RuntimeErrorBase,match='closed'):stream.send(b'again')
+    assert observed['sends']==[b'poweroff\n'] and observed['closed']==1
+
+
 def test_exited_shutdown_witness_refuses_console_before_input(console):
     value,observed,_,_,_=console;witness,state=shutdown_witness(value);state['live']=False
     with pytest.raises(OSError,match='guest already exited'):

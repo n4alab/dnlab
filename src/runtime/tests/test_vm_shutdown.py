@@ -149,11 +149,16 @@ def test_reobserved_running_vm_refuses_new_interval_loss_before_guest_action(shu
     assert driver.definitions.read(e.p.events.operation)==e.running
 
 
-@pytest.mark.parametrize('delivery',['complete','buffered','lost-reply','short','hypervisor-exit'])
-def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdown,delivery):
+@pytest.mark.parametrize('delivery',['complete','buffered','drained','slow-drained','timed-out','lost-reply','short','hypervisor-exit'])
+def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdown,delivery,monkeypatch):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
     from openwrt_vm_probe import OpenWrtSerialShutdown
     e=shutdown;sent=[];serial=dict(open=False,queued=False,consumed_while_open=False)
+    elapsed=[0.0];records=[]
+    if delivery in ('slow-drained','timed-out'):
+        import openwrt_vm_probe
+        monkeypatch.setattr(openwrt_vm_probe,'time',SimpleNamespace(
+            monotonic=lambda:elapsed[0],sleep=lambda seconds:None))
     class Stream:
         def send(self,data):
             assert data==b'\n';return len(data)
@@ -164,25 +169,38 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
             assert driver.read(e.operation)['phase']=='requested'
             sent.append(data)
             if delivery=='short':return len(data)-1
-            if delivery=='buffered':serial['queued']=True;return len(data)
+            if delivery in ('buffered','drained','slow-drained','timed-out'):
+                serial['queued']=True;return len(data)
             e.finish()
             if delivery=='hypervisor-exit':e.p.events.state['shutdown_reason']=2
             if delivery=='lost-reply':raise OSError('console closed after delivery')
             return len(data)
+        def recv_after_final(self,size):
+            assert size==65536 and serial['open'] and len(sent)==1
+            if delivery=='timed-out':
+                elapsed[0]=91
+                raise TimeoutError('no exit yet')
+            if delivery in ('drained','slow-drained'):
+                if delivery=='slow-drained' and elapsed[0]==0:
+                    elapsed[0]=31
+                    raise TimeoutError('guest services still stopping')
+                e.finish();serial['consumed_while_open']=True;serial['queued']=False
+                return b'procd: shutdown complete\r\n'
+            return b''
     @contextmanager
     def connect(*,timeout,exit_witness):
-        assert timeout==5 and exit_witness is e.control['witness']
+        assert timeout==.1 and exit_witness is e.control['witness']
         serial['open']=True
         try:yield Stream()
         finally:serial['open']=False
     console=SimpleNamespace(boot=e.p.driver,operation=e.p.events.operation,connect=connect)
-    driver=OpenWrtSerialShutdown(e.p.driver,console=console,capability=lambda value:dict(
+    driver=OpenWrtSerialShutdown(e.p.driver,console=console,record=records.append,capability=lambda value:dict(
         method='openwrt-serial-poweroff',template_sha256=value['birth']['template_sha256'],
         policy_sha256='a'*64,explicit=True))
     with e.process.exit_witness(e.running['birth']) as witness:
         original_exited=witness.exited
         def exited():
-            if serial['queued'] and serial['open']:
+            if delivery=='buffered' and serial['queued'] and serial['open']:
                 e.finish();serial['consumed_while_open']=True;serial['queued']=False
             return original_exited()
         witness.exited=exited
@@ -193,16 +211,20 @@ def test_openwrt_serial_poweroff_uses_original_guest_exit_without_resend(shutdow
             assert driver.read(e.operation)['phase']=='requested'
             assert len(sent)==1 and e.control['calls']==0
             return
-        if delivery in ('complete','buffered'):result=driver.apply(e.operation,witness)
+        if delivery in ('complete','buffered','drained','slow-drained'):result=driver.apply(e.operation,witness)
         else:
             with pytest.raises((OSError,RuntimeErrorBase)):driver.apply(e.operation,witness)
             assert driver.read(e.operation)['phase']=='requested'
-            if delivery=='short':
+            if delivery in ('short','timed-out'):
                 assert driver.apply(e.operation,witness)['phase']=='requested'
                 e.finish()
             result=driver.apply(e.operation,witness)
         assert result['phase']=='completed' and result['proof']['reason']=='guest-shutdown'
-        if delivery=='buffered':assert serial['consumed_while_open']
+        if delivery in ('buffered','drained','slow-drained'):assert serial['consumed_while_open']
+        if delivery in ('drained','slow-drained'):
+            assert records[-1]['console']=='procd: shutdown complete\r\n'
+            assert bytes.fromhex(records[-1]['raw_hex'])==b'procd: shutdown complete\r\n'
+        if delivery=='slow-drained':assert records[-1]['seconds']==31
         assert result['proof']['kind']=='ordinary-qemu-shutdown-v1'
         assert stopped_proof(driver.definitions,e.running)==result['proof']
         assert driver.apply(e.operation)==result
