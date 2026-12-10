@@ -136,6 +136,7 @@ class Connection:
 
     def _call(self, target, method, *args, mutate=False, uuid=None):
         if mutate and self._readonly:raise Conflict('readonly libvirt connection cannot mutate')
+        if mutate:self._session.require_mutation()
         self._check()
         if uuid is not None and target.UUIDString() != uuid:raise Conflict('original libvirt domain UUID differs')
         try:result = getattr(target, method)(*args)

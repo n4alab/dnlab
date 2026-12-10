@@ -19,7 +19,7 @@ class VMResourcePreflight:
         self.operation = storage.operation
 
     def __call__(self, value):
-        with self.journal.execution_lock:
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(value['session_sha256']):
             require(value['birth']['creator_operation_id'] == self.operation
                     and self.definitions.read(self.operation) == value,
                     'original persisted VM resource owner required')

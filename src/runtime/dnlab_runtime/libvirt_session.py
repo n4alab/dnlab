@@ -1,7 +1,9 @@
 """Dedicated non-root session contract; host observation is supplied explicitly."""
 from copy import deepcopy
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 import stat
+from threading import local
 
 from .libvirt_xml import absolute
 from .manifest import Conflict, fingerprint, identifier
@@ -20,6 +22,7 @@ class DedicatedSession:
                 and profile['socket'] != profile['runtime_root']
                 and profile['state_root'] != profile['runtime_root'], 'separate state and private runtime/socket paths required')
         self.profile, self.observe = deepcopy(profile), observe
+        self._reads = local()
 
     def proof(self):
         value = self.observe()
@@ -44,6 +47,38 @@ class DedicatedSession:
 
     def verify(self, expected_sha256):
         require(digest(expected_sha256), 'pinned session proof required')
-        value = self.proof()
+        borrowed = getattr(self._reads, 'value', None)
+        if borrowed is None:
+            value = self.proof()
+        else:
+            require(self.observe is borrowed['observer']
+                    and fingerprint(self.profile) == borrowed['proof']['profile_sha256'],
+                    'original readonly session provider or profile changed')
+            value = deepcopy(borrowed['proof'])
         if fingerprint(value) != expected_sha256:raise Conflict('original libvirt session generation changed')
         return value
+
+    @contextmanager
+    def readonly_observation(self, expected_sha256):
+        """Share one proof only inside a bounded, readonly resource pass.
+
+        Fresh complete observations bracket the pass. Each SDK call retains
+        its connection/socket/event guards; no SDK mutation is allowed while
+        the proof is borrowed. Nothing is retained by another pass or thread.
+        """
+        original = self.verify(expected_sha256)
+        if getattr(self._reads, 'value', None) is not None:
+            yield
+            return
+        observer = self.observe
+        self._reads.value = dict(proof=original, observer=observer)
+        try:
+            yield
+        finally:
+            self._reads.value = None
+        require(self.observe is observer and self.verify(expected_sha256) == original,
+                'original session changed during readonly resource observation')
+
+    def require_mutation(self):
+        require(getattr(self._reads, 'value', None) is None,
+                'libvirt mutation forbidden during readonly resource observation')

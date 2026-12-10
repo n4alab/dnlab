@@ -1,0 +1,14 @@
+id: 20261210-145918-share-session-admission-only-within-read
+type: bugfix
+title: Share session admission only within readonly VM resource observations
+description: Bracket each readonly resource pass with fresh complete session observations
+  while retaining per-call connection, socket and event checks. Reject SDK mutations
+  inside the pass and isolate borrowed proofs by thread.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

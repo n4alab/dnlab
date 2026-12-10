@@ -98,6 +98,61 @@ def test_write_connection_defines_once_and_starts_paused(case):
     assert [call[0] for call in case.calls] == ['open', 'define', 'start', 'resume', 'close']
 
 
+def test_readonly_resource_pass_brackets_shared_proof_and_rejects_all_mutations(case):
+    with case.connect(False) as connection:
+        session=connection._session;original=session.observe;reads=[]
+        def observe():
+            reads.append(True)
+            return original()
+        session.observe=observe;expected=fingerprint(case.proof)
+        with session.readonly_observation(expected):
+            for _ in range(5):assert connection.lookupByUUIDString(UUID).name()=='sample'
+            domain=connection.lookupByUUIDString(UUID)
+            for mutate in (lambda:connection.defineXMLFlags(XML,1),lambda:domain.createWithFlags(1),
+                           domain.resume,lambda:domain.shutdownFlags(1),lambda:domain.destroyFlags(1),
+                           lambda:domain.undefineFlags(0)):
+                with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):mutate()
+            assert len(reads)==1
+        assert len(reads)==2 and not any(call[0] in ('define','start','resume','shutdown','stop','undefine') for call in case.calls)
+        connection.defineXMLFlags(XML,1)
+        assert sum(call[0]=='define' for call in case.calls)==1
+
+
+@pytest.mark.parametrize('change',['daemon','configuration','directory'])
+def test_readonly_resource_pass_rechecks_complete_generation_before_return(case,change):
+    with case.connect() as connection:
+        session=connection._session;expected=fingerprint(case.proof)
+        with pytest.raises(RuntimeErrorBase,match='generation changed'):
+            with session.readonly_observation(expected):
+                if change=='daemon':case.proof['daemon']['start_ticks']+=1
+                elif change=='configuration':case.proof['config_sha256']='c'*64
+                else:case.proof['directories']['state']['inode']+=1
+                assert session.verify(expected)['config_sha256']=='a'*64
+
+
+def test_failed_readonly_resource_pass_never_leaves_a_cached_proof(case):
+    with case.connect() as connection:
+        session=connection._session;expected=fingerprint(case.proof)
+        with pytest.raises(ValueError,match='resource rejected'):
+            with session.readonly_observation(expected):raise ValueError('resource rejected')
+        case.proof['config_sha256']='c'*64
+        with pytest.raises(RuntimeErrorBase,match='generation changed'):session.verify(expected)
+
+
+def test_readonly_proof_is_not_borrowed_by_another_thread(case):
+    from threading import Thread
+    with case.connect() as connection:
+        session=connection._session;expected=fingerprint(case.proof);errors=[]
+        def other_reader():
+            try:session.verify(expected)
+            except RuntimeErrorBase as error:errors.append(str(error))
+        with session.readonly_observation(expected):
+            case.proof['config_sha256']='c'*64
+            worker=Thread(target=other_reader);worker.start();worker.join(2)
+            assert not worker.is_alive() and errors==['original libvirt session generation changed']
+            case.proof['config_sha256']='a'*64
+
+
 @pytest.mark.parametrize('fault',[None,'session','uuid'])
 def test_inactive_snapshot_brackets_all_readonly_fields_with_fresh_guards(case,monkeypatch,fault):
     monkeypatch.setattr(case.domain,'isPersistent',lambda:1,raising=False)
