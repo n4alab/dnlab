@@ -1,0 +1,14 @@
+id: 20261210-152836-probe-native-openwrt-guest-link-configur
+type: feature
+title: Probe native OpenWrt guest link configuration and traffic
+description: Extend the existing serial probe with MAC-selected data NIC configuration,
+  persisted configuration checks and bounded peer ping; retain actual serial output
+  and reject uncertain delivery.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

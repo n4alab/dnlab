@@ -8,6 +8,7 @@ Neither path retries uncertain input or substitutes a host signal.
 import re
 import time
 import uuid
+import ipaddress
 
 from dnlab_runtime.vm_template import fields, require
 from dnlab_runtime.vm_shutdown import VMShutdownDriver
@@ -84,8 +85,45 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
         return 0
 
 
+def _link_command(link):
+    fields(link, ('mode', 'mac', 'address', 'peer'), 'explicit OpenWrt native link probe')
+    require(link['mode'] in ('configure', 'read', 'ping')
+            and isinstance(link['mac'], str) and re.fullmatch(r'02(:[0-9a-f]{2}){5}', link['mac']),
+            'explicit native link mode and unicast guest MAC required')
+    network = ipaddress.IPv4Interface(link['address'])
+    peer = ipaddress.IPv4Address(link['peer'])
+    require(str(network) == link['address'] and str(peer) == link['peer']
+            and peer in network.network and peer != network.ip and network.network.prefixlen == 30
+            and network.ip not in (network.network.network_address, network.network.broadcast_address)
+            and peer not in (network.network.network_address, network.network.broadcast_address),
+            'two distinct usable guest addresses in the same /30 required')
+    # Select the actual PCI NIC by MAC, excluding guest bridges with copied MACs.
+    select = ("d=; n=0; for p in /sys/class/net/*; do if [ -e \"$p/device\" ] && "
+              "[ \"$(cat \"$p/address\")\" = '" + link['mac'] + "' ]; then "
+              "d=${p##*/}; n=$((n+1)); fi; done; [ \"$n\" = 1 ]")
+    if link['mode'] == 'configure':
+        action = ("! uci -q get network.dnlabp1 >/dev/null && "
+            "[ \"$(uci get firewall.@zone[0].name)\" = lan ] && "
+            "[ \"$(uci get firewall.@zone[0].input)\" = ACCEPT ] && "
+            "uci set network.dnlabp1=interface && uci set network.dnlabp1.device=\"$d\" && "
+            "uci set network.dnlabp1.proto=static && uci set network.dnlabp1.ipaddr='" + str(network.ip)
+            + "' && uci set network.dnlabp1.netmask='255.255.255.252' && "
+            "uci add_list firewall.@zone[0].network=dnlabp1 && uci commit network && "
+            "uci commit firewall && sync && ifup dnlabp1 && /etc/init.d/firewall reload")
+    elif link['mode'] == 'read':
+        action = ("[ \"$(uci get network.dnlabp1.device)\" = \"$d\" ] && "
+            "[ \"$(uci get network.dnlabp1.proto)\" = static ] && "
+            "[ \"$(uci get network.dnlabp1.ipaddr)\" = '" + str(network.ip) + "' ] && "
+            "[ \"$(uci get network.dnlabp1.netmask)\" = 255.255.255.252 ]")
+    else:
+        action = "ping -I \"$d\" -c 3 -W 2 '" + str(peer) + "'"
+    return ("; { " + select + " && { " + action
+            + "; } && printf '%s\\n' \"$d\" '__DNLAB_LINK_OK__'; } || "
+              "printf '%s\\n' '__DNLAB_LINK_FAILED__'\n").encode()
+
+
 def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
-                  persistence=None):
+                  persistence=None, native_link=None):
     require(isinstance(nonce, str) and re.fullmatch('[0-9a-f]{32}', nonce)
             and callable(record) and callable(clock)
             and type(timeout) in (int, float) and 0 < timeout <= 120,
@@ -94,6 +132,10 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
     # Neither this command nor its terminal echo contains the complete marker.
     command = ("printf '%s%s\\n' '__DNLAB_VM_' '" + nonce
                + "__'; uname -r; cat /proc/sys/kernel/random/boot_id\n").encode()
+    require(persistence is None or native_link is None, 'separate persistence and native link transactions required')
+    if native_link is not None:
+        command = command[:-1] + _link_command(native_link)
+        require(len(command) <= 1200, 'bounded native link shell command required')
     persistent = None
     if persistence is not None:
         fields(persistence, ('mode', 'nonce'), 'explicit OpenWrt persistence probe')
@@ -119,6 +161,7 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
     response_start = None
     prepared = dict(phase='prepared', nonce=nonce, command=command.decode(), timeout=timeout)
     if persistent is not None:prepared['persistence'] = persistent
+    if native_link is not None:prepared['native_link'] = dict(native_link)
     record(prepared)
     try:
         require(stream.send(b'\n') == 1, 'initial console input delivery uncertain; no resend')
@@ -171,6 +214,15 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
                     # Do not close a serial transaction while its command is
                     # still producing output or the shell is at continuation >.
                     if not primary_prompt(response):continue
+                    if native_link is not None:
+                        payload = lines[matches[0]+3:]
+                        require('__DNLAB_LINK_FAILED__' not in payload
+                                and payload.count('__DNLAB_LINK_OK__') == 1,
+                                'OpenWrt native link command failed; inspect serial transcript')
+                        index = payload.index('__DNLAB_LINK_OK__')
+                        require(index > 0 and re.fullmatch(r'eth[0-9]+', payload[index-1]),
+                                'original guest PCI network interface required')
+                        result['native_link'] = dict(native_link, device=payload[index-1], verified=True)
                     record(dict(phase='observed', result=result, console=text,
                                 raw_hex=bytes(output).hex(), temporary_read_timeouts=idle_polls))
                     return result

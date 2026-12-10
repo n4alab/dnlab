@@ -187,3 +187,43 @@ def test_primary_prompt_wait_survives_temporary_inactivity_without_reactivation(
     serial=Serial([TimeoutError('idle'), b'\r\nroot@Open', b'Wrt:~# '])
     await_primary_prompt(serial)
     assert serial.sent==[b'\n'] and not serial.blocks
+
+
+@pytest.mark.parametrize('mode', ['configure', 'read', 'ping'])
+def test_native_link_uses_original_guest_mac_and_actual_command_completion(mode):
+    link=dict(mode=mode,mac='02:00:00:00:01:02',address='198.18.42.1/30',peer='198.18.42.2')
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT+'\n'
+         '3 packets transmitted, 3 packets received, 0% packet loss\neth2\n__DNLAB_LINK_OK__\nroot@OpenWrt:/# ').encode()])
+    result=observe_shell(serial,NONCE,record=lambda value:None,native_link=link)
+    assert result['native_link']==dict(link,device='eth2',verified=True)
+    command=serial.sent[1]
+    assert b'/device' in command and b'02:00:00:00:01:02' in command
+    assert len(command)<=1200 and len(serial.sent)==2
+    if mode=='configure':assert b'uci commit network' in command and b'! uci -q get' in command
+    elif mode=='read':assert b'uci set' not in command and b'uci commit' not in command
+    else:assert b'ping -I "$d" -c 3 -W 2' in command
+
+
+@pytest.mark.parametrize('payload', [
+    'eth2\n__DNLAB_LINK_FAILED__\n', 'eth2\n',
+    'eth2\n__DNLAB_LINK_OK__\n__DNLAB_LINK_OK__\n', 'br-lan\n__DNLAB_LINK_OK__\n'])
+def test_native_link_failure_or_echo_cannot_pass(payload):
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT+'\n'+payload+'root@OpenWrt:/# ').encode()])
+    records=[]
+    with pytest.raises(TemplateError):
+        observe_shell(serial,NONCE,record=records.append,native_link=dict(
+            mode='ping',mac='02:00:00:00:01:02',address='198.18.42.1/30',peer='198.18.42.2'))
+    assert records[-1]['phase']=='failed' and payload in records[-1]['console']
+    assert len(serial.sent)==2
+
+
+@pytest.mark.parametrize('change', [dict(mac="02:00:00:00:01:02'; poweroff"),
+    dict(mode='exec'),dict(address='198.18.42.1/24'),dict(peer='198.18.43.2'),dict(peer='198.18.42.1')])
+def test_invalid_native_link_request_never_reaches_serial(change):
+    serial=Serial([])
+    with pytest.raises((TemplateError,ValueError)):
+        observe_shell(serial,NONCE,record=lambda value:None,native_link=dict(
+            dict(mode='configure',mac='02:00:00:00:01:02',address='198.18.42.1/30',peer='198.18.42.2'),**change))
+    assert serial.sent==[]
