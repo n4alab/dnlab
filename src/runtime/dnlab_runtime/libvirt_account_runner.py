@@ -220,6 +220,9 @@ class AccountProcessRunner:
             self._send_release(value,live)
             value['phase']='released';self._save(value)
 
+    def _verify_outcome_waiter(self,reference,command):
+        if not self.verify(reference,command):raise Conflict('original account worker outcome is unqualified')
+
     def outcome(self,reference):
         with self.journal.execution_lock:
             value=self._read(reference)
@@ -228,7 +231,7 @@ class AccountProcessRunner:
                 self._retire(reference)
                 return deepcopy(value['outcome'])
             if value['phase'] not in ('release_requested','released'):return None
-            if not self.verify(reference,value['command']):raise Conflict('original account worker outcome is unqualified')
+            self._verify_outcome_waiter(reference,value['command'])
             live=self.live[reference['token']];process=live['process']
             result=self.read_output(process,live)
             if result is None:return None

@@ -8,6 +8,38 @@ from dnlab_runtime.journal import Journal
 from dnlab_runtime.manifest import Conflict, canonical, fingerprint
 from dnlab_runtime.vm_overlay_runner import OverlayProcessRunner
 from dnlab_runtime.vm_overlay_worker import command_plan
+from test_libvirt_account_runner import runner, request_profile
+
+
+@pytest.mark.parametrize('exit_qualified', [True, False])
+def test_formatter_collects_original_waiter_without_racy_exec_snapshot(runner, monkeypatch, exit_qualified):
+    driver, command, state, _ = runner
+    reference = driver.arm(command)
+    driver.release(reference)
+    monkeypatch.setattr(driver, '_verify_outcome_waiter',
+        OverlayProcessRunner._verify_outcome_waiter.__get__(driver))
+    def unexpected_snapshot(*args):
+        raise AssertionError('released formatter must not sample exe/argv during exec or exit')
+    monkeypatch.setattr(driver.observer, 'verify', unexpected_snapshot)
+    monkeypatch.setattr(driver.observer, 'exit', lambda *args: exit_qualified)
+    if exit_qualified:
+        assert driver.outcome(reference)['exit_code'] == 0
+        assert driver._read(reference)['phase'] == 'completed'
+    else:
+        with pytest.raises(Conflict, match='exit is not qualified'):
+            driver.outcome(reference)
+        assert driver._read(reference)['outcome'] is None
+
+
+def test_formatter_missing_waiter_is_not_reconstructed(runner, monkeypatch):
+    driver, command, _, _ = runner
+    reference = driver.arm(command)
+    driver.release(reference)
+    monkeypatch.setattr(driver, '_verify_outcome_waiter',
+        OverlayProcessRunner._verify_outcome_waiter.__get__(driver))
+    driver.live.clear()
+    with pytest.raises(Conflict, match='waiter unavailable'):
+        driver.outcome(reference)
 
 
 @pytest.fixture

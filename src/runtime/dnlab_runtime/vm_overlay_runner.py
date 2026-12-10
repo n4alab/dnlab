@@ -19,6 +19,14 @@ class OverlayProcessRunner(AccountProcessRunner):
     worker_table = 'vm_overlay_workers'
     command_validator = staticmethod(validate_command)
 
+    def _verify_outcome_waiter(self, reference, command):
+        # The fixed worker execs the already pinned formatter after release.
+        # Reading exe and argv during that transition is not atomic. Collect
+        # only from the retained Popen; outcome() still requires observer.exit
+        # on its original pidfd before committing any successful completion.
+        if reference['token'] not in self.live:
+            raise Conflict('original formatter waiter unavailable; no PID adoption')
+
     def original_reference(self, command):
         """Read the sole original arm receipt after a lost caller response."""
         validate_command(command)

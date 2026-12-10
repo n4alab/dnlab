@@ -1,0 +1,14 @@
+id: 20261210-232956-collect-formatter-completion-from-the-or
+type: bugfix
+title: Collect formatter completion from the original waiter
+description: Avoid non-atomic executable and argv snapshots after the fixed overlay
+  formatter has been released. Preserve original waiter and pidfd exit verification
+  before recording completion; account helper checks are unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
