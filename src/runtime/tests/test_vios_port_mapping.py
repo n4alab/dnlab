@@ -9,6 +9,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 probe = importlib.import_module('vios_port_mapping')
 
 
+class NativeSerial:
+    def __init__(self, chunks, short=False):
+        self.chunks=iter(chunks);self.sent=[];self.short=short
+    def send(self, data):
+        self.sent.append(data);return len(data)-int(self.short)
+    def recv(self, size):
+        item=next(self.chunks)
+        if isinstance(item,BaseException):raise item
+        return item
+
+
+def test_native_command_retains_raw_output_and_waits_through_idle_timeout():
+    stream=NativeSerial([TimeoutError(),b'Router#show ver',b'sion\r\nCisco IOS Software\r\nRou',b'ter#'])
+    records=[]
+    result=probe.serial_command(stream,'show version',record=records.append)
+    assert 'Cisco IOS Software' in result and stream.sent==[b'show version\r']
+    assert bytes.fromhex(records[0]['raw_hex']).endswith(b'Router#')
+
+
+def test_native_command_does_not_accept_buffered_prompt_before_command_echo():
+    stream=NativeSerial([b'Router#',b'show version\r\nCisco IOS Software\r\nRouter#'])
+    assert 'Cisco IOS Software' in probe.serial_command(stream,'show version',record=lambda v:None)
+
+
+@pytest.mark.parametrize('chunks,short,error',[
+    ([b'show version\r\npartial',b''],False,'closed'),
+    ([b'show bogus\r\n% Invalid input detected\r\nRouter#'],False,'rejected'),
+    ([],True,'delivery uncertain'),
+])
+def test_native_command_preserves_failure_transcript_without_resend(chunks,short,error):
+    stream=NativeSerial(chunks,short=short);records=[]
+    with pytest.raises(RuntimeError,match=error):
+        probe.serial_command(stream,'show bogus' if error=='rejected' else 'show version',record=records.append)
+    assert len(stream.sent)==len(records)==1
+    assert records[0]['response']==b''.join(chunks).decode()
+
+
 class QueryConsole:
     def __init__(self, fail=None, wrong=False):
         self.commands = []

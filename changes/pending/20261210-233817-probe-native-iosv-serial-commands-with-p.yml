@@ -1,0 +1,15 @@
+id: 20261210-233817-probe-native-iosv-serial-commands-with-p
+type: feature
+title: Probe native IOSv serial commands with preserved transcripts
+description: Extend the existing IOSv qualification helper to issue bounded commands
+  through an already qualified native VM serial connection, preserving partial raw
+  output and refusing uncertain writes, EOF and guest CLI errors without resending
+  input.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

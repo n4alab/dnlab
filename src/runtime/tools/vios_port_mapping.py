@@ -1,6 +1,40 @@
 """Read-only qualification of vIOS guest names against QEMU NIC MACs."""
 import json
 import re
+import time
+
+
+_PROMPT = re.compile(r'(?:^|\n)[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#]\s*$')
+
+
+def serial_command(stream, command, *, record, timeout=30, clock=time.monotonic):
+    """One IOS command on an already qualified native VM serial connection.
+
+    The VMConsole caller retains ownership and peer checks. No TCP connection,
+    reconnect or input retry is performed here. Preserve partial raw output on
+    all failures, as for the existing interface queries.
+    """
+    if (not isinstance(command,str) or len(command)>240 or any(c in command for c in '\r\n\0')
+            or not callable(record) or not 0<timeout<=300):
+        raise ValueError('bounded single IOS command and transcript recorder required')
+    packet=command.encode()+b'\r';output=bytearray();started=clock()
+    try:
+        if stream.send(packet)!=len(packet):raise RuntimeError('IOS input delivery uncertain; no resend')
+        while clock()-started<timeout:
+            try:part=stream.recv(65536)
+            except TimeoutError:continue
+            if not isinstance(part,bytes) or not part:raise RuntimeError('IOS serial closed before prompt')
+            output.extend(part)
+            if len(output)>1024*1024:raise RuntimeError('IOS serial output exceeds bound')
+            text=output.decode(errors='replace').replace('\r','')
+            if _PROMPT.search(text) and (not command or command in text):
+                if re.search(r'(?:^|\n)%\s*(?:Invalid|Incomplete|Ambiguous|Bad|Error)\b',text):
+                    raise RuntimeError('IOS rejected console command')
+                return text
+        raise RuntimeError('IOS serial prompt timed out')
+    finally:
+        record(dict(command=command,response=output.decode(errors='replace'),raw_hex=bytes(output).hex(),
+                    seconds=clock()-started))
 
 
 def collect_interface_macs(console, root, warm_ports, timeout=20):
