@@ -150,6 +150,29 @@ def test_readonly_pass_exception_cannot_leave_writer_receipt_cached(census):
     assert driver._layout is None and driver(storage)==[]
 
 
+def test_nested_disk_read_uses_the_same_original_writer_pass(census,monkeypatch):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
+    calls=[];inventory=driver.inventory
+    def counted():calls.append(True);return inventory()
+    monkeypatch.setattr(driver,'inventory',counted)
+    with driver.observe_layout(original):
+        with driver.observe_layout(original):assert driver(storage)==[]
+        assert len(calls)==2
+    assert len(calls)==4 and driver._layout is None
+
+
+@pytest.mark.parametrize('fault',['owner','generation'])
+def test_nested_writer_pass_cannot_change_vm_or_generation(census,fault):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
+    changed=deepcopy(original)
+    if fault=='owner':changed['birth']['creator_operation_id']='b'*32
+    else:changed['lab_generation']+=1
+    with pytest.raises(TemplateError,match='owner or generation'):
+        with driver.observe_layout(original):
+            with driver.observe_layout(changed):pytest.fail('foreign read was admitted')
+    assert driver._layout is None
+
+
 @pytest.mark.parametrize('native_inventory', [False, True])
 def test_census_reuses_entry_proof_but_rechecks_each_call(census, monkeypatch, native_inventory):
     driver, storage, state, _, definitions = census

@@ -61,6 +61,30 @@ def test_directory_receipt_binds_overlay_creation_and_reopen(storage):
     assert driver.files.parent_identity['inode']==ready['proof']['identity']['inode']
 
 
+def test_standalone_disk_observation_brackets_the_full_session_only_once(storage,monkeypatch):
+    driver,operation,_,_,_,_,definitions,_=storage;ready=driver.apply(operation)
+    calls=[];observe=definitions.session.observe
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(definitions.session,'observe',counted)
+    assert driver.observe(operation)==ready and len(calls)==2
+    assert driver.observe(operation)==ready and len(calls)==4
+
+
+def test_session_change_at_end_of_standalone_disk_read_preserves_resources(storage,monkeypatch):
+    driver,operation,state,_,_,_,definitions,_=storage;ready=driver.apply(operation)
+    files=deepcopy(state['files']);observe=definitions.session.observe;assets=driver.assets;drift=[]
+    def changed():
+        value=deepcopy(observe())
+        if drift:value['daemon']['start_ticks']+=1
+        return value
+    def during_read(value):drift.append(True);return assets(value)
+    monkeypatch.setattr(definitions.session,'observe',changed)
+    driver.assets=during_read;before=driver.journal.db.total_changes
+    with pytest.raises(Conflict,match='session generation changed'):driver.observe(operation)
+    assert state['files']==files and driver.read(operation)==ready
+    assert driver.journal.db.total_changes==before
+
+
 def test_lost_overlay_reply_recovers_under_same_directory_birth(storage):
     driver,operation,state,make,directory,_,_,ready = storage
     state['lost'] = True

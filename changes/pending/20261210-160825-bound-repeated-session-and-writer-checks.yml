@@ -1,0 +1,14 @@
+id: 20261210-160825-bound-repeated-session-and-writer-checks
+type: change
+title: Bound repeated session and writer checks during native disk reads
+description: Reuse the existing readonly session and writer observation scopes for
+  standalone directory-bound disk reads; retain fresh boundary checks, all file checks
+  and owner-specific nested admission without caching across calls.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

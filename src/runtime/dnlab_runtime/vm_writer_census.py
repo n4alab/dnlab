@@ -150,6 +150,15 @@ class SessionWriterCensus:
         with self.journal.execution_lock:
             operation=definition['birth']['creator_operation_id']
             before=self._definitions()
+            if self._layout is not None:
+                original=self._layout
+                require(original['operation']==operation and original['definitions']==before
+                        and before.get(operation)==definition,
+                        'nested readonly writer observation changed owner or generation')
+                yield
+                require(self._layout is original and self._definitions()==before,
+                        'VM changed during nested readonly writer observation')
+                return
             require(self._layout is None and before.get(operation)==definition,
                     'one original readonly writer observation pass required')
             source=dict(id=operation,birth=deepcopy(definition['birth']),

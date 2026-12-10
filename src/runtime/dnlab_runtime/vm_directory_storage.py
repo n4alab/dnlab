@@ -5,6 +5,7 @@ creates no directories and does not define/start a domain. Native callers must
 supply qualified assets, writer census and formatter providers.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
@@ -27,6 +28,17 @@ class DirectoryVMStorage(VMStorage):
         files = OverlayFiles(directories.journal,root=directory['spec']['path'],parent_identity=parent,
                              binary=binary,runner_factory=runner_factory,preflight=self._overlay_preflight)
         super().__init__(directories.definitions,assets=assets,files=files,writers=writers)
+
+    def observe(self, operation):
+        # Standalone disk reads use the same bounded admission as whole VM
+        # resource reads. Keep every file observation; avoid repeating the
+        # complete daemon/writer census for each nested readonly guard.
+        with self.journal.execution_lock:
+            definition=self.definitions.read(operation)
+            with self.definitions.session.readonly_observation(definition['session_sha256']):
+                observation=getattr(self.writers,'observe_layout',None)
+                with observation(definition) if callable(observation) else nullcontext():
+                    return super().observe(operation)
 
     def _directory(self):
         require(self.directories.definitions is self.definitions
