@@ -224,6 +224,31 @@ def test_exit_after_release_can_be_observed_without_proc_pid_reopening(observed)
     assert provider._read(reference)['exit']['exit_code']==0
 
 
+@pytest.mark.parametrize('phase',['release_requested','released'])
+def test_exit_after_valid_snapshot_uses_original_waiter_and_pidfd(observed,monkeypatch,phase):
+    provider,process,command,state,_,_,bind,_,_=observed;reference=bind();snapshot=provider._snapshot
+    def exits(original):
+        value=snapshot(original)
+        state.update(status=0,events=[('original',select.POLLIN)])
+        return value
+    monkeypatch.setattr(provider,'_snapshot',exits)
+    assert provider.verify(reference,process,command,phase) is True
+    assert provider._read(reference)['exit']['exit_code']==0
+
+
+def test_identity_conflict_is_not_hidden_by_simultaneous_exit(observed,monkeypatch):
+    provider,process,command,state,_,_,bind,_,_=observed;reference=bind();snapshot=provider._snapshot
+    def substituted(original):
+        value=snapshot(original);value['record']['start_ticks']+=1
+        state.update(status=0,events=[('original',select.POLLIN)])
+        return value
+    monkeypatch.setattr(provider,'_snapshot',substituted)
+    with pytest.raises(Conflict,match='original helper process differs') as error:
+        provider.verify(reference,process,command,'released')
+    assert 'expected' in error.value.__notes__[0] and 'observed' in error.value.__notes__[0]
+    assert provider._read(reference)['exit'] is None
+
+
 @pytest.fixture
 def composed(observed,runner):
     """The real parent and observer share one journal; only the child is fake."""

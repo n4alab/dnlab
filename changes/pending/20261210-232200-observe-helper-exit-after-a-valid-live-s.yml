@@ -1,0 +1,14 @@
+id: 20261210-232200-observe-helper-exit-after-a-valid-live-s
+type: bugfix
+title: Observe helper exit after a valid live snapshot
+description: Distinguish a validated helper exiting during final observation from
+  a genuine identity conflict; require the original waiter and pidfd for exit and
+  retain hashed snapshot diagnostics for mismatches.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -182,8 +182,15 @@ class AccountWorkerObserver:
         expected=deepcopy(original);expected['record']['executable_sha256']=executable
         # useradd may scrub its argv; only the blocked interpreter must retain its exact argv.
         if executable!=original['record']['executable_sha256']:expected['cmdline_sha256']=observed['cmdline_sha256']
-        if observed!=expected or self._events(live) or live['process'].poll() is not None:
-            raise Conflict('original helper process differs')
+        if observed!=expected:
+            error=Conflict('original helper process differs')
+            # Snapshots contain hashes and kernel identities, never raw argv
+            # (account helpers can carry credentials there).
+            error.add_note(canonical(dict(phase=phase,expected=expected,observed=observed)))
+            raise error
+        if self._events(live) or live['process'].poll() is not None:
+            if phase in ('release_requested','released'):return False
+            raise Conflict('helper exited before release verification completed')
         return True
 
     def verify(self,reference,process,command,phase):
@@ -199,7 +206,10 @@ class AccountWorkerObserver:
                 raise Conflict('original helper waiter unavailable; no PID adoption')
             if phase in ('release_requested','released') and process.poll() is not None:
                 return self.exit(process,reference)
-            return self._verify_live(live,command,phase)
+            if self._verify_live(live,command,phase):return True
+            # The validated original snapshot may be followed immediately by
+            # exit. Use the same held waiter and pidfd, not another proc read.
+            return self.exit(process,reference)
 
     def exit(self,process,reference):
         with self.journal.execution_lock:
