@@ -90,7 +90,26 @@ def test_conflict_after_requested_checkpoint_prevents_undefine(retirement,monkey
         if value['phase'] == 'undefine_requested':domain.active = 1
     monkeypatch.setattr(retire,'_save',save)
     with pytest.raises(Conflict):retire.apply('retire')
-    assert ('undefine',) not in state['calls'] and retire.read('retire')['phase'] == 'undefine_requested'
+    assert ('undefine',) not in state['calls'] and retire.read('retire')['phase'] == 'prepared'
+    monkeypatch.setattr(retire,'_save',original);domain.active=0
+    assert retire.apply('retire')['phase']=='retired'
+    assert state['calls'].count(('undefine',))==1
+
+
+def test_crash_after_checkpoint_remains_uncertain_without_resend(retirement,monkeypatch):
+    retire,_,birth,state,_,_=retirement
+    retire.prepare('retire',birth['creator_operation_id'])
+    original=retire._domain
+    class Crash(BaseException):pass
+    def domain(value,**kwargs):
+        if value['phase']=='undefine_requested':raise Crash()
+        return original(value,**kwargs)
+    monkeypatch.setattr(retire,'_domain',domain)
+    with pytest.raises(Crash):retire.apply('retire')
+    assert retire.read('retire')['phase']=='undefine_requested'
+    monkeypatch.setattr(retire,'_domain',original)
+    with pytest.raises(Conflict,match='no resend'):retire.apply('retire')
+    assert ('undefine',) not in state['calls']
 
 
 def test_original_creation_receipt_is_not_backfilled(retirement):

@@ -183,7 +183,19 @@ class UnstartedDefinitionRetirement:
             with self.journal.transaction():
                 self._source(value)
                 value['phase'] = 'undefine_requested';self._save(value)
-            domain = self._domain(value)
+            try:domain = self._domain(value)
+            except Exception as error:
+                # This recheck is strictly before the SDK call. A rejected
+                # preflight has not sent undefine and can remain prepared.
+                # A crash or any exception from undefine itself stays pending.
+                try:
+                    with self.journal.transaction():
+                        current = self.read(operation)
+                        require(current == value, 'retirement changed during rejected preflight')
+                        current['phase'] = 'prepared';self._save(current)
+                except Exception as recording_error:
+                    error.add_note('pre-call retirement rejection could not be saved: '+str(recording_error))
+                raise
             result = domain.undefineFlags(0)
             require(type(result) is int and result == 0, 'original undefine response uncertain; recover without resend')
             value['call_ack'] = {'return_code':0}

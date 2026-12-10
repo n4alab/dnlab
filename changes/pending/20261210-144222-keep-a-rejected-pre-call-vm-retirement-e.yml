@@ -1,0 +1,14 @@
+id: 20261210-144222-keep-a-rejected-pre-call-vm-retirement-e
+type: bugfix
+title: Keep a rejected pre-call VM retirement eligible for ordinary retry
+description: Distinguish a failed preflight before undefine from an uncertain SDK
+  call. Preserve the prepared intent when no command was sent, while crashes and failures
+  from the call remain pending without automatic resend.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
