@@ -111,22 +111,17 @@ class QEMUExitWitness:
         return self._verify()
 
     def exited(self):
-        """None means still live; errors/ambiguous events never mean exit."""
+        """None means exit is not observed; only this held pidfd proves exit.
+
+        Do not requalify a live /proc image while waiting for termination:
+        a dying task can already be a zombie before the pidfd is readable.
+        Live identity remains mandatory in verify_live() before guest input.
+        """
         reference = self.reference()
         self._context()
         events = self._poll.poll(0)
         if not events:
-            try:
-                self.verify_live()
-            except (Conflict, FileNotFoundError):
-                # Exit may become observable between poll and procfs reads.
-                # Only this same pinned pidfd can resolve that race; a missing
-                # or zombie proc entry alone is never evidence of exit.
-                events = self._poll.poll(0)
-                if not events:
-                    raise
-            else:
-                return None
+            return None
         valid = (len(events) == 1 and events[0][0] == self._fd
                  and events[0][1] & select.POLLIN
                  and not events[0][1] & ~(select.POLLIN | select.POLLHUP))

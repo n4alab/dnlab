@@ -154,15 +154,21 @@ def test_original_exit_witness_is_acquired_live_and_retired_without_signals(proc
     with pytest.raises(RuntimeErrorBase,match='retired'):witness.exited()
 
 
-@pytest.mark.parametrize('error',[Conflict('original live QEMU stat differs'),FileNotFoundError('stat')])
-def test_exit_during_live_observation_is_resolved_only_by_original_pidfd(process,error):
-    provider,record,state,_,_,_,_=process
+@pytest.mark.parametrize('transition',['zombie','missing-stat'])
+def test_dying_process_remains_pending_until_original_pidfd_is_readable(process,transition):
+    provider,record,state,root,_,_,_=process
     with provider.exit_witness(record['birth']) as witness:
         reference=witness.reference()
-        def exit_during_read():
-            state['events']=[(state['fds'][-1],select.POLLIN)]
-            raise error
-        witness._verify=exit_during_read
+        if transition=='zombie':
+            path=root/'stat';path.write_bytes(path.read_bytes().replace(b') S ',b') Z '))
+        else:(root/'stat').unlink()
+        # A live check must still fail; an exit wait must not mistake that
+        # transitional /proc failure for exit or discard the held descriptor.
+        with pytest.raises((Conflict,FileNotFoundError)):witness.verify_live()
+        witness._verify=lambda:pytest.fail('exit polling must not read live procfs')
+        assert witness.exited() is None
+        assert witness.exited() is None
+        state['events']=[(state['fds'][-1],select.POLLIN)]
         assert witness.exited()==dict(reference=reference,process=record['process'],exited=True)
     closed(state)
 
@@ -171,11 +177,11 @@ def test_exit_during_live_observation_is_resolved_only_by_original_pidfd(process
 def test_failed_live_observation_without_original_pidfd_exit_is_not_exit(process,events):
     provider,record,state,_,_,_,_=process
     with provider.exit_witness(record['birth']) as witness:
-        def failed_read():
-            state['events']=events
-            raise Conflict('synthetic identity conflict')
-        witness._verify=failed_read
-        with pytest.raises(Conflict):witness.exited()
+        witness._verify=lambda:pytest.fail('exit polling must not read live procfs')
+        state['events']=events
+        if not events:assert witness.exited() is None
+        else:
+            with pytest.raises(RuntimeErrorBase,match='ambiguous or erroneous'):witness.exited()
     closed(state)
 
 

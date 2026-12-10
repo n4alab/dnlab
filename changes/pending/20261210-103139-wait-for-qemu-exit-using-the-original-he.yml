@@ -1,0 +1,14 @@
+id: 20261210-103139-wait-for-qemu-exit-using-the-original-he
+type: bugfix
+title: Wait for QEMU exit using the original held pidfd
+description: Avoid live procfs revalidation during exit polling, where a dying task
+  may be a zombie before pidfd readiness. Keep live identity checks before commands
+  and require a valid event from the original descriptor for shutdown completion.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
