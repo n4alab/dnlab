@@ -199,10 +199,23 @@ def test_native_link_uses_original_guest_mac_and_actual_command_completion(mode)
     assert result['native_link']==dict(link,device='eth2',verified=True)
     command=serial.sent[1]
     assert b'/device' in command and b'02:00:00:00:01:02' in command
-    assert len(command)<=1200 and len(serial.sent)==2
+    assert len(command)<=1600 and len(serial.sent)==2
+    assert command.startswith(b'{ ') and all(len(line)<=240 for line in command.splitlines())
     if mode=='configure':assert b'uci commit network' in command and b'! uci -q get' in command
     elif mode=='read':assert b'uci set' not in command and b'uci commit' not in command
     else:assert b'ping -I "$d" -c 3 -W 2' in command
+
+
+def test_native_link_multiline_compound_parses_before_emitting_the_marker():
+    import subprocess
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT+'\neth2\n__DNLAB_LINK_OK__\nroot@OpenWrt:/# ').encode()])
+    observe_shell(serial,NONCE,record=lambda value:None,native_link=dict(
+        mode='configure',mac='02:00:00:00:01:02',address='198.18.42.1/30',peer='198.18.42.2'))
+    command=serial.sent[1]
+    # Syntax only: no guest command, lookup or network action is executed.
+    assert subprocess.run(['/bin/sh','-n'],input=command,capture_output=True,timeout=5).returncode==0
+    assert command.count(b'\n')>10 and command.rstrip().endswith(b';\n}')
 
 
 @pytest.mark.parametrize('payload', [

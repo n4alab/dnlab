@@ -135,7 +135,14 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
     require(persistence is None or native_link is None, 'separate persistence and native link transactions required')
     if native_link is not None:
         command = command[:-1] + _link_command(native_link)
-        require(len(command) <= 1200, 'bounded native link shell command required')
+        # OpenWrt ash truncates long edited serial lines (observed at 512
+        # bytes). Parse the entire compound before emitting the response
+        # marker; short physical lines also keep continuation echoes outside
+        # the framed result. This is one delivery, never an input retry.
+        command = b'{ ' + command.rstrip(b'\n') + b'; }\n'
+        command = command.replace(b'; ', b';\n').replace(b' && ', b' &&\n').replace(b' || ', b' ||\n')
+        require(len(command) <= 1600 and all(len(line) <= 240 for line in command.splitlines()),
+                'bounded native link shell lines required')
     persistent = None
     if persistence is not None:
         fields(persistence, ('mode', 'nonce'), 'explicit OpenWrt persistence probe')

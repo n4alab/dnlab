@@ -1,0 +1,14 @@
+id: 20261210-155122-keep-openwrt-native-link-commands-within
+type: bugfix
+title: Keep OpenWrt native link commands within serial line limits
+description: Use one compound shell transaction with short physical lines so the OpenWrt
+  serial line editor cannot truncate configuration commands; preserve one-shot delivery
+  and framed output.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
