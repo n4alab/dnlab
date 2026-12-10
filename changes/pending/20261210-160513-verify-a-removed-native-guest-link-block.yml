@@ -1,0 +1,14 @@
+id: 20261210-160513-verify-a-removed-native-guest-link-block
+type: feature
+title: Verify a removed native guest link blocks reference traffic
+description: 'Add an explicit negative ping observation for live link modification:
+  accept only the guest ping no-reply exit status, preserving output, deadlines and
+  one-shot delivery.'
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

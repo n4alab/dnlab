@@ -242,7 +242,7 @@ def test_invalid_native_link_request_never_reaches_serial(change):
     assert serial.sent==[]
 
 
-@pytest.mark.parametrize('mode',['configure','read','ping','forwarding'])
+@pytest.mark.parametrize('mode',['configure','read','ping','ping-blocked','forwarding'])
 def test_forwarding_reference_lab_keeps_sections_and_next_hops_explicit(mode):
     link=dict(mode=mode,mac='02:00:00:00:01:02',address='198.18.42.1/30',
               peer='198.18.43.2',section='dnlabp2a',gateway='198.18.42.2')
@@ -254,6 +254,7 @@ def test_forwarding_reference_lab_keeps_sections_and_next_hops_explicit(mode):
     if mode=='configure':assert b"network.dnlabp2a.gateway='198.18.42.2'" in command
     if mode=='read':assert b'uci set' not in command and b'network.dnlabp2a.gateway' in command
     if mode=='ping':assert b"'198.18.43.2'" in command
+    if mode=='ping-blocked':assert b'r=$?' in command and b'[ "$r" = 1 ]' in command
     if mode=='forwarding':assert b'/proc/sys/net/ipv4/ip_forward' in command
 
 

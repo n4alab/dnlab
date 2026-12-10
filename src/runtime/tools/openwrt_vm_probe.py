@@ -92,7 +92,7 @@ def _link_command(link):
     section = link.get('section', 'dnlabp1')
     require(isinstance(section,str) and re.fullmatch(r'dnlabp[12][ab]?',section),
             'dedicated reference-lab network section required')
-    require(link['mode'] in ('configure', 'read', 'ping', 'forwarding')
+    require(link['mode'] in ('configure', 'read', 'ping', 'ping-blocked', 'forwarding')
             and isinstance(link['mac'], str) and re.fullmatch(r'02(:[0-9a-f]{2}){5}', link['mac']),
             'explicit native link mode and unicast guest MAC required')
     network = ipaddress.IPv4Interface(link['address'])
@@ -134,6 +134,7 @@ def _link_command(link):
                 "[ \"$(uci get firewall.@zone[0].forward)\" = ACCEPT ]")
     else:
         action = "ping -I \"$d\" -c 3 -W 2 '" + str(peer) + "'"
+        if link['mode']=='ping-blocked':action += '; r=$?; [ "$r" = 1 ]'
     action=action.replace('dnlabp1',section)
     return ("; { " + select + " && { " + action
             + "; } && printf '%s\\n' \"$d\" '__DNLAB_LINK_OK__'; } || "
