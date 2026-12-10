@@ -240,3 +240,29 @@ def test_invalid_native_link_request_never_reaches_serial(change):
         observe_shell(serial,NONCE,record=lambda value:None,native_link=dict(
             dict(mode='configure',mac='02:00:00:00:01:02',address='198.18.42.1/30',peer='198.18.42.2'),**change))
     assert serial.sent==[]
+
+
+@pytest.mark.parametrize('mode',['configure','read','ping','forwarding'])
+def test_forwarding_reference_lab_keeps_sections_and_next_hops_explicit(mode):
+    link=dict(mode=mode,mac='02:00:00:00:01:02',address='198.18.42.1/30',
+              peer='198.18.43.2',section='dnlabp2a',gateway='198.18.42.2')
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT+'\neth2\n__DNLAB_LINK_OK__\nroot@OpenWrt:/# ').encode()])
+    assert observe_shell(serial,NONCE,record=lambda v:None,native_link=link)['native_link']['verified']
+    command=serial.sent[1]
+    assert all(len(line)<=240 for line in command.splitlines())
+    if mode=='configure':assert b"network.dnlabp2a.gateway='198.18.42.2'" in command
+    if mode=='read':assert b'uci set' not in command and b'network.dnlabp2a.gateway' in command
+    if mode=='ping':assert b"'198.18.43.2'" in command
+    if mode=='forwarding':assert b'/proc/sys/net/ipv4/ip_forward' in command
+
+
+@pytest.mark.parametrize('change',[dict(section='lan'),dict(section='dnlabp2; poweroff'),
+    dict(gateway='198.18.43.1'),dict(gateway='198.18.42.0'),dict(gateway='198.18.42.1')])
+def test_forwarding_reference_lab_refuses_foreign_sections_and_invalid_next_hops(change):
+    serial=Serial([])
+    with pytest.raises((TemplateError,ValueError)):
+        observe_shell(serial,NONCE,record=lambda v:None,native_link=dict(dict(
+            mode='configure',mac='02:00:00:00:01:02',address='198.18.42.1/30',
+            peer='198.18.43.2',section='dnlabp2a',gateway='198.18.42.2'),**change))
+    assert serial.sent==[]

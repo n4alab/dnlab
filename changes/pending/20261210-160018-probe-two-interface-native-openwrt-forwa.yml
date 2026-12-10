@@ -1,0 +1,14 @@
+id: 20261210-160018-probe-two-interface-native-openwrt-forwa
+type: feature
+title: Probe two-interface native OpenWrt forwarding labs
+description: Extend the existing guest link probe with dedicated reference-lab sections,
+  explicit local next hops, persisted route checks and readonly guest forwarding checks
+  for the three-VM topology.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

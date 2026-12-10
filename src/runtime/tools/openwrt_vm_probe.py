@@ -86,17 +86,25 @@ class OpenWrtSerialShutdown(VMShutdownDriver):
 
 
 def _link_command(link):
-    fields(link, ('mode', 'mac', 'address', 'peer'), 'explicit OpenWrt native link probe')
-    require(link['mode'] in ('configure', 'read', 'ping')
+    require(type(link) is dict and set(link) in (
+            {'mode','mac','address','peer'}, {'mode','mac','address','peer','section'},
+            {'mode','mac','address','peer','section','gateway'}), 'explicit OpenWrt native link fields required')
+    section = link.get('section', 'dnlabp1')
+    require(isinstance(section,str) and re.fullmatch(r'dnlabp[12][ab]?',section),
+            'dedicated reference-lab network section required')
+    require(link['mode'] in ('configure', 'read', 'ping', 'forwarding')
             and isinstance(link['mac'], str) and re.fullmatch(r'02(:[0-9a-f]{2}){5}', link['mac']),
             'explicit native link mode and unicast guest MAC required')
     network = ipaddress.IPv4Interface(link['address'])
     peer = ipaddress.IPv4Address(link['peer'])
+    gateway = ipaddress.IPv4Address(link['gateway']) if 'gateway' in link else peer
     require(str(network) == link['address'] and str(peer) == link['peer']
-            and peer in network.network and peer != network.ip and network.network.prefixlen == 30
+            and ('gateway' not in link or str(gateway)==link['gateway'])
+            and gateway in network.network and peer != network.ip and gateway != network.ip
+            and network.network.prefixlen == 30
             and network.ip not in (network.network.network_address, network.network.broadcast_address)
-            and peer not in (network.network.network_address, network.network.broadcast_address),
-            'two distinct usable guest addresses in the same /30 required')
+            and gateway not in (network.network.network_address, network.network.broadcast_address),
+            'usable guest address and local next hop in the same /30 required')
     # Select the actual PCI NIC by MAC, excluding guest bridges with copied MACs.
     select = ("d=; n=0; for p in /sys/class/net/*; do if [ -e \"$p/device\" ] && "
               "[ \"$(cat \"$p/address\")\" = '" + link['mac'] + "' ]; then "
@@ -110,13 +118,23 @@ def _link_command(link):
             + "' && uci set network.dnlabp1.netmask='255.255.255.252' && "
             "uci add_list firewall.@zone[0].network=dnlabp1 && uci commit network && "
             "uci commit firewall && sync && ifup dnlabp1 && /etc/init.d/firewall reload")
+        if 'gateway' in link:
+            action=action.replace('uci commit network',
+                "uci set network.dnlabp1.gateway='"+str(gateway)+"' && uci commit network",1)
     elif link['mode'] == 'read':
         action = ("[ \"$(uci get network.dnlabp1.device)\" = \"$d\" ] && "
             "[ \"$(uci get network.dnlabp1.proto)\" = static ] && "
             "[ \"$(uci get network.dnlabp1.ipaddr)\" = '" + str(network.ip) + "' ] && "
             "[ \"$(uci get network.dnlabp1.netmask)\" = 255.255.255.252 ]")
+        if 'gateway' in link:
+            action += " && [ \"$(uci get network.dnlabp1.gateway)\" = '"+str(gateway)+"' ]"
+    elif link['mode'] == 'forwarding':
+        action=("[ \"$(cat /proc/sys/net/ipv4/ip_forward)\" = 1 ] && "
+                "[ \"$(uci get firewall.@zone[0].name)\" = lan ] && "
+                "[ \"$(uci get firewall.@zone[0].forward)\" = ACCEPT ]")
     else:
         action = "ping -I \"$d\" -c 3 -W 2 '" + str(peer) + "'"
+    action=action.replace('dnlabp1',section)
     return ("; { " + select + " && { " + action
             + "; } && printf '%s\\n' \"$d\" '__DNLAB_LINK_OK__'; } || "
               "printf '%s\\n' '__DNLAB_LINK_FAILED__'\n").encode()
