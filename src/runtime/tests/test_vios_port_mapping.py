@@ -56,6 +56,17 @@ def test_native_command_does_not_accept_buffered_prompt_before_command_echo():
     assert 'Cisco IOS Software' in probe.serial_command(stream,'show version',record=lambda v:None)
 
 
+def test_native_command_accepts_prompt_before_coalesced_asynchronous_logs():
+    stream=NativeSerial([b'end\r\nRouter#\r\n*Dec 11: %LINK-3-UPDOWN: interface up\r\n'])
+    assert '%LINK-3-UPDOWN' in probe.serial_command(stream,'end',record=lambda v:None)
+    assert stream.sent==[b'end\r']
+
+
+def test_native_command_waits_for_prompt_after_echo_despite_earlier_prompt_line():
+    stream=NativeSerial([b'Router#\r\n',b'show version\r\npartial output',b'\r\ncompleted output\r\nRouter#'])
+    assert 'completed output' in probe.serial_command(stream,'show version',record=lambda v:None)
+
+
 @pytest.mark.parametrize('chunks,short,error',[
     ([b'show version\r\npartial',b''],False,'closed'),
     ([b'show bogus\r\n% Invalid input detected\r\nRouter#'],False,'rejected'),

@@ -4,7 +4,7 @@ import re
 import time
 
 
-_PROMPT = re.compile(r'(?:^|\n)[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#]\s*$')
+_PROMPT = re.compile(r'^[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#][ \t]*$', re.MULTILINE)
 
 
 def bootstrap_console(stream, *, record, timeout=270, clock=time.monotonic):
@@ -64,7 +64,11 @@ def serial_command(stream, command, *, record, timeout=30, clock=time.monotonic)
             output.extend(part)
             if len(output)>1024*1024:raise RuntimeError('IOS serial output exceeds bound')
             text=output.decode(errors='replace').replace('\r','')
-            if _PROMPT.search(text) and (not command or command in text):
+            prompts=list(_PROMPT.finditer(text))
+            # Logs may follow a completed prompt in the same read. A prompt
+            # buffered before this command's echo is not its completion.
+            echo=text.find(command) if command else -1
+            if prompts and (not command or echo>=0 and prompts[-1].start()>=echo+len(command)):
                 if re.search(r'(?:^|\n)%\s*(?:Invalid|Incomplete|Ambiguous|Bad|Error)\b',text):
                     raise RuntimeError('IOS rejected console command')
                 return text

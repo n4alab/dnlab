@@ -1,0 +1,13 @@
+id: 20261211-144609-accept-ios-command-completion-before-asy
+type: bugfix
+title: Accept IOS command completion before asynchronous serial logs
+description: Recognize a complete prompt line after the current command echo even
+  when interface logs follow in the same read; reject older buffered prompts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
