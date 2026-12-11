@@ -1,0 +1,15 @@
+id: 20261211-135709-prepare-the-transport-scoped-qemu-10-0-1
+type: bugfix
+title: Prepare the transport-scoped QEMU 10.0.13 virtqueue backport
+description: Provide a source-only backport of upstream a5cff318 that retains the
+  1024-entry override for legacy virtio-mmio while honoring PCI disk queue sizes.
+  It addresses the unconditional override in stable 10.0.13 without removing its security
+  fix or replacing an installed emulator.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
