@@ -1,0 +1,14 @@
+id: 20261211-000253-reuse-bounded-session-proofs-for-standal
+type: change
+title: Reuse bounded session proofs for standalone TAP reads
+description: Reuse the existing readonly session observation scope when observing
+  retained VM TAPs. Keep fresh complete session checks at both boundaries and retain
+  all kernel, ownership and generation checks; TAP provisioning is unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

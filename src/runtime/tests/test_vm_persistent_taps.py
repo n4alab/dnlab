@@ -17,6 +17,31 @@ def persistent(definition):
     return persistent_case(definition)
 
 
+def test_standalone_tap_read_brackets_session_without_requalifying_each_lookup(persistent,monkeypatch):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    session=e.taps.definitions.session;observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    assert e.taps.observe(e.operation)==ready and len(calls)==2
+    assert e.taps.observe(e.operation)==ready and len(calls)==4
+
+
+def test_standalone_tap_read_refuses_session_change_at_completion(persistent,monkeypatch):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    session=e.taps.definitions.session;observe=session.observe;kernel=e.taps.kernel.observe;drift=[]
+    def current():
+        value=deepcopy(observe())
+        if drift:value['daemon']['start_ticks']+=1
+        return value
+    def changed(*args):
+        result=kernel(*args);drift.append(True);return result
+    monkeypatch.setattr(session,'observe',current);monkeypatch.setattr(e.taps.kernel,'observe',changed)
+    before=e.taps.journal.db.total_changes;links=deepcopy(e.state['links'])
+    with pytest.raises(Conflict,match='session generation changed'):e.taps.observe(e.operation)
+    assert e.taps.read(e.operation)==ready and e.state['links']==links
+    assert e.taps.journal.db.total_changes==before
+
+
 def persistent_case(definition):
     definitions,birth,xml,_,_,_=definition
     scope=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=12345)

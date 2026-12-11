@@ -555,11 +555,14 @@ class PersistentVMTaps(VMTaps):
 
     def observe(self, operation):
         with self.journal.execution_lock:
-            value=self.read(operation);self._host(value,mutating=False)
-            require(value['phase']=='retained', 'complete persistent TAP set required')
-            for item in value['items']:self._observe_item(value,item)
-            self._local(value)
-            return value
+            value=self.read(operation)
+            definition=self.definitions.read(operation)
+            with self.definitions.session.readonly_observation(definition['session_sha256']):
+                self._host(value,mutating=False)
+                require(value['phase']=='retained', 'complete persistent TAP set required')
+                for item in value['items']:self._observe_item(value,item)
+                self._local(value)
+                return value
 
     def verify_attachment(self, definition):
         """Check current owned links and the original paused QEMU descriptors.
