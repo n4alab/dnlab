@@ -27,6 +27,7 @@ def test_vios_retains_resolved_resources_and_all_ports_are_data(inputs,kind):
     assert inputs == before
     assert value['hardware']['memory_mib'] == 2048
     assert value['hardware']['disks'][0]['bus'] == 'virtio'
+    assert value['hardware']['disks'][0]['queue_size'] == 128
     assert value['hardware']['firmware'] == dict(mode='bios')
     assert [nic['guest_name'] for nic in value['hardware']['nics']] == [f'GigabitEthernet0/{i}' for i in range(9)]
     assert all(nic['role'] == 'data' for nic in value['hardware']['nics'])
@@ -43,6 +44,30 @@ def test_vios_l3_reference_profile_preserves_all_sixteen_port_mappings(inputs):
     assert all(nic['model']=='e1000' and nic['role']=='data' for nic in value['hardware']['nics'])
     assert value['hardware']['nics'][-1]['guest_name']=='GigabitEthernet0/15'
     assert value['management']['eligible_ports']==[f'p{i:02d}' for i in range(16)]
+
+
+def test_vios_queue_size_is_part_of_template_identity_and_rendered_driver(inputs):
+    value=sample_template('vios-l3-v2',**inputs)
+    historical=deepcopy(value);historical['hardware']['disks'][0].pop('queue_size')
+    assert validate_template(historical)==historical
+    assert template_digest(value)!=template_digest(historical)
+    domain=dict(name='iosv-test',uuid='12345678-1234-4234-8234-123456789abc',lab_id='lab',
+        node_id='iosv',host_id='worker',generation=1,creator_operation_id='c'*32,nonce='d'*32,management_port='p00')
+    interfaces={n['id']:dict(tap='test'+n['id'],mac=f'02:00:00:00:00:{i:02x}',mtu=1500,link_state='down')
+                for i,n in enumerate(value['hardware']['nics'])}
+    def driver(template):
+        return ET.fromstring(render_domain(template,bundle_root='/templates/iosv',domain=domain,
+            overlays=dict(boot='/persist/iosv/boot.qcow2'),interfaces=interfaces,
+            console_path='/persist/iosv/console.sock',
+            emulator='/usr/bin/qemu-system-x86_64')).find('devices/disk/driver')
+    assert driver(value).get('queue_size')=='128'
+    assert driver(historical).get('queue_size') is None
+
+
+@pytest.mark.parametrize('size',[True,0,15,127,129,2048,'128'])
+def test_vios_disk_queue_size_rejects_ambiguous_or_invalid_values(inputs,size):
+    value=sample_template('vios-l3-v2',**inputs);value['hardware']['disks'][0]['queue_size']=size
+    with pytest.raises(TemplateError,match='queue size'):validate_template(value)
 
 
 def test_n9kv_retains_source_bridges_sata_rom_and_oob_at_boundary(inputs):

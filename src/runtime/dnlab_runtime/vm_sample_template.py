@@ -45,7 +45,11 @@ def sample_template(kind, *, source, base, machine, resources, nic_count, placem
     else:
         require(firmware is None, 'vIOS sample has no source firmware override')
         loader = dict(mode='bios')
-        disk = dict(id='boot', asset='base', bus='virtio', target='vda', address=deepcopy(placement['disk']))
+        # Pin the legacy virtio-blk ring size instead of inheriting newer
+        # QEMU defaults. This is hardware in a new immutable template, not
+        # a rewrite of existing domains or qualified historical bundles.
+        disk = dict(id='boot', asset='base', bus='virtio', target='vda',
+                    address=deepcopy(placement['disk']), queue_size=128)
     nics = []
     for index in range(nic_count):
         address = (deepcopy(placement['first_nic']) if index == 0 else

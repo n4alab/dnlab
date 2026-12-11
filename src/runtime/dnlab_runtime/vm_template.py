@@ -107,7 +107,12 @@ def validate_template(raw):
     require(type(disks) is list and 1 <= len(disks) <= 32, 'explicit VM disks required')
     disk_ids, targets, drive_addresses = set(), set(), set()
     for disk in disks:
-        fields(disk, ('id', 'asset', 'bus', 'target', 'address'), 'disk')
+        disk_keys=('id', 'asset', 'bus', 'target', 'address')
+        fields(disk, (*disk_keys,'queue_size') if 'queue_size' in disk else disk_keys, 'disk')
+        if 'queue_size' in disk:
+            size=disk['queue_size']
+            require(disk['bus']=='virtio' and type(size) is int and 16<=size<=1024
+                    and size & (size-1)==0, 'explicit power-of-two virtio disk queue size required')
         require(token(disk['id']) and disk['id'] not in disk_ids and isinstance(disk['asset'], str) and disk['asset'] in assets
                 and disk['bus'] in ('virtio', 'sata', 'ide') and token(disk['target'])
                 and disk['target'] not in targets, 'invalid or duplicate disk')

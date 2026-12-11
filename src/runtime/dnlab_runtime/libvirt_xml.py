@@ -104,7 +104,8 @@ def render_domain(template, *, bundle_root, domain, overlays, interfaces, consol
         if 'address' in value:pci_element(controller, value['address'])
     for disk in disks:
         element = ET.SubElement(devices, 'disk', type='file', device='disk')
-        ET.SubElement(element, 'driver', name='qemu', type='qcow2')
+        driver=ET.SubElement(element, 'driver', name='qemu', type='qcow2')
+        if 'queue_size' in disk:driver.set('queue_size',str(disk['queue_size']))
         ET.SubElement(element, 'source', file=overlays[disk['id']])
         ET.SubElement(element, 'target', dev=disk['target'], bus=disk['bus'])
         if disk['bus'] == 'virtio':pci_element(element, disk['address'])

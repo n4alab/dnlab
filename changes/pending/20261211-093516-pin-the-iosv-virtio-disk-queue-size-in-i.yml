@@ -1,0 +1,14 @@
+id: 20261211-093516-pin-the-iosv-virtio-disk-queue-size-in-i
+type: bugfix
+title: Pin the IOSv virtio disk queue size in immutable VM templates
+description: Represent the virtio disk queue size explicitly and render it into libvirt
+  XML. New IOSv L3/L2 sample bundles use the legacy 128-entry ring instead of inheriting
+  newer QEMU defaults; existing template hashes and domains are unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
