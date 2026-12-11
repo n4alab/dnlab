@@ -20,6 +20,33 @@ from test_vm_shutdown import (
 )
 
 
+@pytest.mark.parametrize('lost_interval',[False,True])
+def test_explicit_stop_uses_current_interval_without_reviving_old_monitor(shutdown,monkeypatch,lost_interval):
+    from dnlab_runtime.vm_shutdown import VMStopDriver
+    e=shutdown;view,state=reobserved_running(e,monkeypatch);calls=[]
+    def policy(value):
+        return dict(method='libvirt-sigterm',template_sha256=value['birth']['template_sha256'],
+                    policy_sha256='b'*64,explicit=True)
+    driver=VMStopDriver(view,capability=policy)
+    domain=e.p.events.state['domains'][e.running['birth']['uuid']]
+    def request(self,flags):
+        assert flags==1 and driver.read(e.operation)['phase']=='requested'
+        calls.append(flags);e.finish();e.p.events.state['shutdown_reason']=2;return 0
+    monkeypatch.setattr(type(domain),'destroyFlags',request,raising=False)
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        driver.prepare(e.operation,e.p.events.operation,witness)
+        state['current']=not lost_interval
+        if lost_interval:
+            with pytest.raises(RuntimeError,match='interval lost'):driver.apply(e.operation,witness)
+            assert calls==[]
+        else:
+            result=driver.apply(e.operation,witness)
+            assert result['phase']=='completed' and result['proof']['guest_shutdown_verified'] is False
+            assert driver.apply(e.operation)['phase']=='completed' and calls==[1]
+    assert state['old_collector_reads']==0
+
+
 def fresh_collector(e,monkeypatch):
     p=e.p;old=p.events;definitions=p.driver.definitions
     feed=type(old.feed)();feed.id='b'*32;feed.queue=[];feed.sequence=0;feed.acknowledged=0

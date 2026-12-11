@@ -72,6 +72,12 @@ class VMRunningObservation:
         self.definitions._fence(value)
         available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
 
+    def _activation(self, value):
+        # Explicit Stop VD uses this current interval, not a claim that the
+        # historical event collector survived. Its original pidfd and domain
+        # checks remain in VMStopDriver immediately before the single TERM.
+        self._current(value)
+
     def _instance(self, value, state, *, resources=True):
         require(state==1, 'reobserved VM capability is running-only')
         self._check(value,resources=resources)

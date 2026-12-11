@@ -1,0 +1,14 @@
+id: 20261211-093516-use-a-current-owned-vm-observation-for-e
+type: bugfix
+title: Use a current owned VM observation for explicit Stop VD
+description: Allow the existing explicit graceful hypervisor stop to validate a fresh
+  retained running-VM interval after collector loss, preserving original pidfd and
+  process checks and refusing interval loss without a signal.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
