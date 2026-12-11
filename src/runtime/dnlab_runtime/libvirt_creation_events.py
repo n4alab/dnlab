@@ -52,6 +52,9 @@ class LibvirtCreationEvents:
         return value
 
     def matches(self,source,event):
+        if 'observation' in source:
+            if event['kind']=='lifecycle' and event['event'] in (5,8):return True
+            return type(event.get('domain_id')) is int and event['domain_id']==source['observation']['domain_id']
         if self.journal.db.execute('SELECT 1 FROM vm_libvirt_creation_events WHERE id=?',(source['id'],)).fetchone() is None:
             return True
         anchor=self._read(source)

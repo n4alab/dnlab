@@ -1,0 +1,14 @@
+id: 20261211-092010-continue-an-owned-paused-vm-after-boot-c
+type: bugfix
+title: Continue an owned paused VM after boot collector interruption
+description: Reobserve the original never-resumed QEMU with a fresh event interval,
+  retaining original arm and creation evidence and using the existing one-shot CPU
+  resume. Reject changed processes, lifecycle events or a live previous collector.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

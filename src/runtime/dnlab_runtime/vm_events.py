@@ -9,6 +9,7 @@ path is implemented; reopening the journal cannot silently renew it.
 import json
 import re
 import uuid
+from contextlib import nullcontext
 
 from .manifest import Conflict, canonical, fingerprint, identifier
 from .vm_template import digest, fields, require
@@ -109,10 +110,12 @@ class VMEventTracker:
                     'original reconciled predecessor shutdown differs')
         return [r['id'] for r in streams]
 
-    def begin(self, stream_id, birth):
+    def begin(self, stream_id, birth, *, in_transaction=False):
         require(isinstance(stream_id, str) and re.fullmatch(r'[0-9a-f]{32}', stream_id), 'original event source token required')
         validate_birth(birth)
-        with self.journal.transaction():
+        require(not in_transaction or self.journal.db.in_transaction,
+                'original caller transaction required for event registration')
+        with nullcontext() if in_transaction else self.journal.transaction():
             rows = self.journal.db.execute('SELECT id FROM vm_event_streams WHERE domain_uuid=? ORDER BY rowid', (birth['uuid'],)).fetchall()
             row = next((row for row in rows if row['id'] == stream_id), None)
             if row is not None:

@@ -341,6 +341,22 @@ class VMBootDriver:
                 self._error(operation_id,error)
                 raise
 
+    def reobserve_paused(self, operation_id, *, verify_previous_exit):
+        """Attach a fresh event interval to the same never-resumed incarnation.
+
+        The original arm/creation remain history. This does not start or
+        resume CPUs; apply subsequently uses its existing one-shot resume.
+        """
+        require(callable(verify_previous_exit), 'original collector exit verifier required')
+        with self.journal.execution_lock:
+            value = self.definitions.read(operation_id)
+            require(self._boot(value)['phase'] == 'paused' and value.get('retirement') is None,
+                    'original never-resumed paused checkpoint required')
+            self._check(value)
+            self._observer(value)(value['birth'])
+            require(self._domain(value).state(0)[0] == 3, 'original VM is no longer paused')
+            return self.source.reobserve_paused(value, verify_previous_exit=verify_previous_exit)
+
     def apply(self, operation_id):
         with self.journal.execution_lock:
             self.prepare(operation_id)

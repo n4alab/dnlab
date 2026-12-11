@@ -11,6 +11,59 @@ from dnlab_runtime.journal import Journal
 from test_vm_boot import boot, definition, template, instance
 
 
+@pytest.mark.parametrize('fault',[None,'collector_alive','running','process','event','registration','lost_resume'])
+def test_fresh_paused_interval_keeps_original_creation_and_never_restarts(event_boot,monkeypatch,fault):
+    e=event_boot;check=e.driver._check
+    def interrupt(value,**kwargs):
+        check(value,**kwargs)
+        if value.get('boot',{}).get('phase')=='paused':raise OSError('runner ended after paused publication')
+    monkeypatch.setattr(e.driver,'_check',interrupt)
+    with pytest.raises(OSError,match='runner ended'):e.driver.apply(e.operation)
+    original=e.driver.definitions.read(e.operation);old=e.source.read(original['boot']['source_id'])
+    assert e.state['starts']==1 and e.state['resumes']==0 and old['phase']=='armed'
+    monkeypatch.setattr(e.driver,'_check',check)
+    fresh=type(e.feed)();fresh.id='a'*32;fresh.queue=[];fresh.sequence=fresh.acknowledged=0
+    current=LibvirtBootEvents(e.driver.definitions,fresh,
+        runtime=SimpleNamespace(check=lambda:dict(id='b'*32)),observer=e.driver.observer)
+    e.driver.source=current;e.state['tracker']=current.tracker
+    domain=e.state['domains'][original['birth']['uuid']];resume=type(domain).resume
+    def resumed(self):
+        result=resume(self);fresh.emit(4,0);return result
+    monkeypatch.setattr(type(domain),'resume',resumed)
+    if fault=='running':e.state['cpu']=1
+    if fault=='process':e.process['start_ticks']+=1
+    if fault=='event':fresh.emit(3,0)
+    if fault=='registration':
+        def fail(*args,**kwargs):raise OSError('registration interrupted')
+        monkeypatch.setattr(current.tracker,'begin',fail)
+    verify=lambda source:source==old and fault!='collector_alive'
+    if fault in ('collector_alive','running','process','event','registration'):
+        with pytest.raises((RuntimeErrorBase,AssertionError,OSError)):
+            e.driver.reobserve_paused(e.operation,verify_previous_exit=verify)
+        assert e.driver.definitions.read(e.operation)==original
+        assert current._stored_source(old['id'])==old
+        assert e.state['resumes']==0
+        return
+    observed=e.driver.reobserve_paused(e.operation,verify_previous_exit=verify)
+    assert observed['boot']['reference']==original['boot']['reference']
+    assert observed['boot']['process_record']==original['boot']['process_record']
+    saved=current.read(old['id'])
+    assert saved['observation']['original_boot']==original['boot']
+    assert saved['observation']['original_source']==old
+    assert saved['observation']['historical_continuity_verified'] is False
+    assert saved['initial']==dict(started=None,paused=None,resumed=None)
+    if fault=='lost_resume':
+        e.state['lost_resume']=True
+        with pytest.raises(OSError,match='lost resume'):e.driver.apply(e.operation)
+        # A fresh observation of the original running process resolves the
+        # response; it does not send resume twice.
+        fresh.emit(4,0)
+    result=e.driver.apply(e.operation)
+    assert result['boot']['phase']=='running' and e.state['starts']==e.state['resumes']==1
+    assert current.read(old['id'])['initial']==dict(started=None,paused=None,resumed=1)
+    assert current.verify(result['boot']['activation_ack'])
+
+
 @pytest.fixture
 def event_boot(boot,monkeypatch):
     driver,operation,state,process,original=boot
