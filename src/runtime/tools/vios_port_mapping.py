@@ -7,6 +7,43 @@ import time
 _PROMPT = re.compile(r'(?:^|\n)[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#]\s*$')
 
 
+def bootstrap_console(stream, *, record, timeout=270, clock=time.monotonic):
+    """Answer the IOS setup prompts once, retaining coalesced boot output.
+
+    Serial reads are arbitrary chunks: asynchronous logs may follow a request
+    in the same read. A RETURN request therefore need not end the chunk.
+    """
+    if not callable(record) or not 0 < timeout <= 900:
+        raise ValueError('bounded IOS bootstrap and transcript recorder required')
+    raw=bytearray();segment=bytearray();sent=[];handled=set();started=clock()
+    def send(packet):
+        if stream.send(packet)!=len(packet):
+            raise RuntimeError('IOS bootstrap delivery uncertain; no resend')
+        sent.append(packet.hex())
+    try:
+        send(b'\r')
+        while clock()-started<timeout:
+            try:part=stream.recv(65536)
+            except TimeoutError:continue
+            if not isinstance(part,bytes) or not part:
+                raise RuntimeError('IOS serial closed before bootstrap prompt')
+            raw.extend(part);segment.extend(part)
+            if len(raw)>1024*1024:raise RuntimeError('IOS bootstrap output exceeds bound')
+            text=segment.decode(errors='replace').replace('\r','')
+            dialog=re.search(r'Would you like to enter the initial configuration dialog\? \[yes/no\]:',text)
+            if dialog and 'dialog' not in handled:
+                handled.add('dialog');send(b'no\r')
+                text=text[dialog.end():]
+            ready=re.search(r'(?:^|\n)Press RETURN to get started[!.]',text)
+            if ready and 'return' not in handled:
+                handled.add('return');send(b'\r')
+            if _PROMPT.search(text):return text
+        raise RuntimeError('IOS bootstrap prompt timed out')
+    finally:
+        record(dict(raw_hex=bytes(raw).hex(),response=raw.decode(errors='replace'),
+                    sent_hex=sent,seconds=clock()-started))
+
+
 def serial_command(stream, command, *, record, timeout=30, clock=time.monotonic):
     """One IOS command on an already qualified native VM serial connection.
 

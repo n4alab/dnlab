@@ -20,6 +20,29 @@ class NativeSerial:
         return item
 
 
+def test_bootstrap_return_request_followed_by_logs_in_the_same_read():
+    chunks=[b'Would you like to enter the initial configuration dialog? [yes/no]: ',
+            b'no\r\nPress RETURN to get started!\r\n*Dec 11: IOS boot log\r\n',
+            TimeoutError(),b'\r\nRouter>']
+    stream=NativeSerial(chunks);records=[]
+    assert probe.bootstrap_console(stream,record=records.append).endswith('Router>')
+    assert stream.sent==[b'\r',b'no\r',b'\r']
+    assert bytes.fromhex(records[0]['raw_hex'])==b''.join(c for c in chunks if isinstance(c,bytes))
+
+
+def test_bootstrap_existing_prompt_does_not_repeat_setup_inputs():
+    stream=NativeSerial([b'\r\nRouter#']);records=[]
+    assert probe.bootstrap_console(stream,record=records.append).endswith('Router#')
+    assert stream.sent==[b'\r']
+
+
+def test_bootstrap_preserves_partial_transcript_on_eof_without_resending():
+    stream=NativeSerial([b'Press RETURN to get started!\r\nlogs\r\n',b'']);records=[]
+    with pytest.raises(RuntimeError,match='closed'):
+        probe.bootstrap_console(stream,record=records.append)
+    assert stream.sent==[b'\r',b'\r'] and records[0]['response'].endswith('logs\r\n')
+
+
 def test_native_command_retains_raw_output_and_waits_through_idle_timeout():
     stream=NativeSerial([TimeoutError(),b'Router#show ver',b'sion\r\nCisco IOS Software\r\nRou',b'ter#'])
     records=[]

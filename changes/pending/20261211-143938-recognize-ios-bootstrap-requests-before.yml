@@ -1,0 +1,13 @@
+id: 20261211-143938-recognize-ios-bootstrap-requests-before
+type: bugfix
+title: Recognize IOS bootstrap requests before coalesced boot logs
+description: Answer the serial RETURN request even when asynchronous IOS logs follow
+  in the same read, preserving bounded input and raw transcripts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
