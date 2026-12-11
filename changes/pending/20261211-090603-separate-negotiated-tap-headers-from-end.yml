@@ -1,0 +1,15 @@
+id: 20261211-090603-separate-negotiated-tap-headers-from-end
+type: bugfix
+title: Separate negotiated TAP headers from endpoint identity
+description: Allow libvirt to negotiate IFF_VNET_HDR for emulated NIC backends without
+  invalidating the original TAP birth. Preserve all namespace, kernel identity, MAC,
+  MTU, alias, ownership, persistence and queue checks, and reject missing capability
+  metadata.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -127,3 +127,26 @@ def test_kernel_observation_keeps_all_identity_checks_with_an_authorized_master(
     with pytest.raises(RuntimeErrorBase):kernel.observe(spec,e.vm.scope,proof,masters=('owned-bridge',20))
     row['address']=proof['link']['address'];row['master']='foreign-bridge'
     with pytest.raises(RuntimeErrorBase):kernel.observe(spec,e.vm.scope,proof,masters=('owned-bridge',20))
+
+
+@pytest.mark.parametrize('fault',[None,'user','group','persist','pi','multi_queue','missing_header'])
+def test_backend_header_negotiation_keeps_original_birth_and_other_tun_guards(native_bridge,monkeypatch,fault):
+    e=native_bridge;row=e.linux.records[0];spec=e.vm.requests[0]
+    kernel=PersistentTapKernel(inventory=e.linux.links,read_context=lambda:e.vm.scope)
+    monkeypatch.setattr(kernel,'_scope',lambda scope:None)
+    @contextmanager
+    def pin(spec,scope,identity):yield identity
+    monkeypatch.setattr(kernel,'pin',pin)
+    proof=dict(context=e.vm.scope,spec_sha256=fingerprint(spec),kernel_identity=dict(device=1,inode=2),
+               link=kernel.projection(row));original=deepcopy(proof)
+    tun=row['linkinfo']['info_data'];tun['vnet_hdr']=False
+    if fault in ('user','group'):tun[fault]+=1
+    elif fault=='missing_header':tun.pop('vnet_hdr')
+    elif fault:tun[fault]=not tun[fault]
+    if fault:
+        with pytest.raises(RuntimeErrorBase):kernel.observe(spec,e.vm.scope,proof)
+    else:
+        assert kernel.observe(spec,e.vm.scope,proof)==proof
+        tun['vnet_hdr']=True
+        assert kernel.observe(spec,e.vm.scope,proof)==proof
+    assert proof==original

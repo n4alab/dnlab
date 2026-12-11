@@ -161,6 +161,14 @@ class PersistentTapKernel:
                 require(type(masters) is tuple and masters and observed['master'] in masters,
                         'persistent TAP attached to an unqualified bridge')
                 observed['master']=proof['link']['master']
+            # Libvirt selects IFF_VNET_HDR when attaching the backend (e1000
+            # disables it). This is a negotiated IO feature, not netdevice
+            # identity. Keep the immutable birth receipt and every ownership,
+            # queue, namespace, MAC, MTU and persistence check unchanged.
+            require(type(observed['tun']['vnet_hdr']) is bool
+                    and type(proof['link']['tun']['vnet_hdr']) is bool,
+                    'explicit persistent TAP header capability required')
+            observed['tun']['vnet_hdr']=proof['link']['tun']['vnet_hdr']
             require(observed==proof['link'],
                     'original persistent TAP configuration changed')
         return deepcopy(proof)
