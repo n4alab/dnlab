@@ -36,6 +36,22 @@ def test_existing_saved_configuration_uses_login_without_setup():
     assert serial.sent==[b'\r',b'admin\r',b'Native1!synthetic\r']
 
 
+@pytest.mark.parametrize('login',[
+    b'^C\r\n login: 2026 Dec 12 19:16:10 switch %$ VDC-1 %$ %COPP-2-COPP_NO_POLICY: Control-plane is unprotected.\r\r\n',
+    b'\r\n  switch login: ',
+])
+def test_login_whitespace_and_same_line_syslog_do_not_hide_prompt(login):
+    serial=Serial([login,b'Password:',b'switch#']);records=[]
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r',b'admin\r',b'Native1!synthetic\r']
+
+
+def test_syslog_copy_of_login_is_not_interactive():
+    serial=Serial([b'2026 Dec 12 switch %POAP: login: ignored\r\n',b'switch#']);records=[]
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r']
+
+
 def test_rejected_login_keeps_transcript_without_retry():
     serial=Serial([b'switch login:',b'Password:',b'Login incorrect']);records=[]
     with pytest.raises(RuntimeError,match='rejected'):

@@ -25,7 +25,8 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
         ('admin',r'Enter the password for ["\']admin["\']\s*:',password.encode()+b'\r'),
         ('confirm',r'Confirm the password for ["\']admin["\']\s*:',password.encode()+b'\r'),
         ('dialog',r'basic configuration dialog[^\n]*:',b'no\r'),
-        ('login',r'(?:^|\n)(?:[A-Za-z0-9_.-]+ )?login:\s*$',b'admin\r'),
+        # A syslog line may immediately follow the un-terminated login prompt.
+        ('login',r'(?:^|\n)[ \t]*(?:[A-Za-z0-9_.-]+[ \t]+)?login:[ \t]*',b'admin\r'),
         ('authentication',r'(?:^|\n)Password:\s*$',password.encode()+b'\r'),
     ]
     def send(action,packet):

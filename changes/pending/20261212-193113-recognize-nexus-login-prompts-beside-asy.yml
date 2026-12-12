@@ -1,0 +1,14 @@
+id: 20261212-193113-recognize-nexus-login-prompts-beside-asy
+type: bugfix
+title: Recognize Nexus login prompts beside asynchronous logs
+description: Accept whitespace before native NX-OS login prompts and asynchronous
+  output following the prompt on the same line, while rejecting log copies as interactive
+  input.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
