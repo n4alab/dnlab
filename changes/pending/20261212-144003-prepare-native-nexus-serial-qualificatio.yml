@@ -1,0 +1,14 @@
+id: 20261212-144003-prepare-native-nexus-serial-qualificatio
+type: internal
+title: Prepare native Nexus serial qualification probe
+description: Reuse the native serial command reader with a bounded NX-OS first-boot
+  dialogue and explicit interface MAC parsing; preserve transcripts and refuse uncertain
+  input replay.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -1,0 +1,61 @@
+"""Documented NX-OS setup fragments; no VM, socket or vendor image needed."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0,str(Path(__file__).parents[1]/'tools'))
+from n9kv_console_probe import bootstrap_console,interface_macs
+
+
+class Serial:
+    def __init__(self,parts):self.parts=iter(parts);self.sent=[]
+    def send(self,value):self.sent.append(value);return len(value)
+    def recv(self,size):return next(self.parts,b'')
+
+
+@pytest.mark.parametrize('poap',[
+    b'Abort Power On Auto Provisioning and continue with normal setup ?(yes/no)[n]:',
+    b'Abort Power On Auto Provisioning [yes - continue with normal setup,\n'
+    b'skip - bypass password and basic configuration, no - continue with Power On Auto Provisioning] (yes/skip/no)[no]:'])
+def test_documented_setup_inputs_are_each_sent_once(poap):
+    serial=Serial([poap,b'Do you want to enforce secure password standard (yes/no) [y]:',
+        b'Enter the password for "admin":',b'Confirm the password for "admin":',
+        b'Would you like to enter the basic configuration dialog (yes/no):',
+        b'switch#\r\n% asynchronous startup message'])
+    records=[];secret='Native1!synthetic'
+    assert 'switch#' in bootstrap_console(serial,password=secret,record=records.append)
+    assert serial.sent==[b'\r',b'yes\r',b'y\r',secret.encode()+b'\r',secret.encode()+b'\r',b'no\r']
+    assert [v['action'] for v in records[0]['sent']]==['initial-return','poap' if b'(yes/no)' in poap else 'poap-options','strength','admin','confirm','dialog']
+    assert secret not in str(records)
+
+
+def test_existing_saved_configuration_uses_login_without_setup():
+    serial=Serial([b'switch login:',b'Password:',b'switch#']);records=[]
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r',b'admin\r',b'Native1!synthetic\r']
+
+
+def test_rejected_login_keeps_transcript_without_retry():
+    serial=Serial([b'switch login:',b'Password:',b'Login incorrect']);records=[]
+    with pytest.raises(RuntimeError,match='rejected'):
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert len(serial.sent)==3 and 'Login incorrect' in records[0]['response']
+
+
+def test_repeated_prompt_is_not_replayed():
+    serial=Serial([b'Enter the password for "admin":',b'Enter the password for "admin":']);records=[]
+    with pytest.raises(RuntimeError,match='repeated'):
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert len(serial.sent)==2 and len(records)==1
+
+
+def test_nxos_names_and_macs_are_read_from_actual_headers():
+    text='mgmt0 is up\n Hardware: Ethernet, address: 0200.0000.0001 (bia 0200.0000.0001)\nEthernet1/2 is down\n Hardware: 1000 Ethernet, address: 0200.0000.0003 (bia 0200.0000.0003)'
+    assert interface_macs(text)=={'mgmt0':'02:00:00:00:00:01','Ethernet1/2':'02:00:00:00:00:03'}
+
+
+@pytest.mark.parametrize('text',['','Ethernet1/1 is down\n Hardware: Ethernet, address: 0200.0000',
+    'mgmt0 is up\n address: 0200.0000.0001\nEthernet1/1 is down\n address: 0200.0000.0001'])
+def test_absent_invalid_or_repeated_mac_is_rejected(text):
+    with pytest.raises(RuntimeError):interface_macs(text)
