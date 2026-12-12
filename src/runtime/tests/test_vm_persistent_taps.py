@@ -163,6 +163,55 @@ def test_retirement_uses_existing_domain_receipt_and_never_resends_delete(persis
     assert e.taps.retire(e.operation,retire,'retire')==removed
 
 
+def test_retirement_absence_lookups_share_readonly_proof_but_deletion_does_not(persistent,monkeypatch):
+    from test_vm_definition_retirement import retirement as definition_retirement
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.taps.apply(e.operation)
+    retire,*_=definition_retirement.__wrapped__(e.original_definition)
+    retire.prepare('retire',e.operation);retire.apply('retire')
+    session=e.definitions.session;observe=session.observe;reads=[];lookups=[]
+    def counted():reads.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    expected=e.definitions.read(e.operation)['session_sha256']
+    for name in ('lookupByUUIDString','lookupByName'):
+        original=getattr(e.definitions.connection,name)
+        def lookup(key,original=original,name=name):
+            before=len(reads);session.verify(expected)
+            try:return original(key)
+            finally:
+                session.verify(expected)
+                assert len(reads)==before
+                lookups.append(name)
+        monkeypatch.setattr(e.definitions.connection,name,lookup)
+    delete=e.taps.kernel.delete
+    def outside_scope(*args):session.require_mutation();return delete(*args)
+    monkeypatch.setattr(e.taps.kernel,'delete',outside_scope)
+    assert e.taps.retire(e.operation,retire,'retire')['phase']=='removed'
+    assert set(lookups)=={'lookupByUUIDString','lookupByName'} and e.state['deletes']==len(e.requests)
+
+
+def test_retirement_session_change_after_lookup_blocks_first_delete(persistent,monkeypatch):
+    from test_vm_definition_retirement import retirement as definition_retirement
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    retire,*_=definition_retirement.__wrapped__(e.original_definition)
+    retire.prepare('retire',e.operation);retire.apply('retire')
+    session=e.definitions.session;observe=session.observe;drift=[]
+    def current():
+        value=deepcopy(observe())
+        if drift:value['daemon']['start_ticks']+=1
+        return value
+    lookup=e.definitions.connection.lookupByName
+    def changed(name):
+        try:return lookup(name)
+        finally:drift.append(True)
+    monkeypatch.setattr(session,'observe',current)
+    monkeypatch.setattr(e.definitions.connection,'lookupByName',changed)
+    before=e.definitions.journal.db.total_changes;links=deepcopy(e.state['links'])
+    with pytest.raises(Conflict,match='session generation changed'):
+        e.taps.retire(e.operation,retire,'retire')
+    assert e.taps.read(e.operation)==ready and e.state['links']==links and e.state['deletes']==0
+    assert e.definitions.journal.db.total_changes==before
+
+
 def test_ordinary_initial_start_uses_persistent_taps_without_creator_handoff(directories,definition,template,monkeypatch):
     from dnlab_runtime.vm_initial_start import VMInitialStart
     from dnlab_runtime.vm_resources import VMResourceRegistry

@@ -1,0 +1,14 @@
+id: 20261212-145335-bound-readonly-session-checks-during-vm
+type: internal
+title: Bound readonly session checks during VM TAP retirement
+description: Reuse the existing bounded observation scope across the two domain-absence
+  lookups in persistent TAP cleanup, with fresh session checks at both boundaries
+  and no borrowed proof during kernel deletion.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

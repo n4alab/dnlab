@@ -608,10 +608,14 @@ class PersistentVMTaps(VMTaps):
             definition.update(phase='retired',retirement=dict(id=receipt['id'],
                 definition_sha256=receipt['definition_sha256']))
             def source():
-                require(self._local(value)==definition and retirement.read(retirement_id)==receipt,
-                        'original TAP retirement lineage changed')
-                self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
-                self.definitions._absent(self.definitions.connection.lookupByName,receipt['definition']['ack']['name'])
+                # Both SDK lookups only read absence. Share the existing
+                # bounded session proof across this pair, never across a
+                # checkpoint or kernel deletion. Fresh proofs bracket it.
+                with self.definitions.session.readonly_observation(definition['session_sha256']):
+                    require(self._local(value)==definition and retirement.read(retirement_id)==receipt,
+                            'original TAP retirement lineage changed')
+                    self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
+                    self.definitions._absent(self.definitions.connection.lookupByName,receipt['definition']['ack']['name'])
             source();self._host(value,mutating=True)
             require(all(self._bridge_masters(value,item) is None for item in value['items']),
                     'remove original VM links before retiring their TAPs')
