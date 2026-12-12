@@ -1,0 +1,15 @@
+id: 20261212-235323-allow-private-root-controlled-ancestors
+type: bugfix
+title: Allow private root-controlled ancestors for native storage
+description: Accept administrative ancestors with permissions more restrictive than
+  0755, including the 0710 Docker data directory, while retaining exact metadata receipts,
+  root ownership and rejection of group/world writes or special bits. The selected
+  storage dependency itself remains 0755.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

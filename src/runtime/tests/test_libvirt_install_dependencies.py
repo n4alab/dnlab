@@ -28,6 +28,26 @@ def test_explicit_dependency_is_readonly_and_ignores_unrelated_children(dependen
     assert path.stat().st_mode & 0o777 == 0o755
 
 
+@pytest.mark.parametrize('mode',[0o710,0o700])
+def test_private_administrative_ancestor_is_preserved_and_bound(dependency,mode):
+    _,path,spec,reader=dependency
+    path.parent.chmod(mode)
+    receipt=reader(spec)
+    assert receipt['ancestors']['/etc']['mode']==mode
+    assert reader(spec)==receipt
+    assert path.parent.stat().st_mode & 0o777==mode
+    path.parent.chmod(0o750)
+    assert reader(spec)!=receipt
+
+
+@pytest.mark.parametrize('mode',[0o770,0o733,0o1755])
+def test_writable_or_special_administrative_ancestor_still_rejected(dependency,mode):
+    _,path,spec,reader=dependency
+    path.parent.chmod(mode)
+    with pytest.raises(Conflict):reader(spec)
+    assert path.parent.stat().st_mode & 0o7777==mode
+
+
 @pytest.mark.parametrize('fault', ['symlink', 'missing', 'file', 'writable', 'private', 'ancestor'])
 def test_foreign_or_unqualified_directory_is_refused_without_repair(dependency, fault):
     root, path, spec, reader = dependency

@@ -32,10 +32,16 @@ class InstallationDirectoryDependencies:
         if not self.specs:raise Conflict('explicit directory dependencies required')
 
     @staticmethod
-    def _identity(fd):
+    def _identity(fd, *, ancestor=False):
         info = os.fstat(fd)
+        mode = stat.S_IMODE(info.st_mode)
+        # Administrative ancestors may restrict traversal (e.g. Docker's
+        # root:root0710 data directory). Keep their exact observed mode in
+        # the receipt, and never permit more access than root:root0755.
+        permissions = (mode & 0o700 == 0o700 and not mode & ~0o755
+                       if ancestor else mode == 0o755)
         if (not stat.S_ISDIR(info.st_mode)
-                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o755)):
+                or (info.st_uid, info.st_gid) != (0, 0) or not permissions):
             raise Conflict('directory dependency ownership or permissions differ')
         return dict(device=info.st_dev, inode=info.st_ino, uid=info.st_uid,
                     gid=info.st_gid, mode=stat.S_IMODE(info.st_mode), kind='directory')
@@ -46,13 +52,13 @@ class InstallationDirectoryDependencies:
             with ExitStack() as stack:
                 fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
                 stack.callback(os.close, fd)
-                result['/'] = self._identity(fd)
+                result['/'] = self._identity(fd, ancestor=True)
                 path = PurePosixPath('/')
                 for part in PurePosixPath(spec['path']).parts[1:]:
                     fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                     stack.callback(os.close, fd)
                     path /= part
-                    result[str(path)] = self._identity(fd)
+                    result[str(path)] = self._identity(fd, ancestor=str(path) != spec['path'])
         except OSError as error:
             raise Conflict('original directory dependency missing or unresolved') from error
         return dict(dependency='existing_directory', path=spec['path'],
