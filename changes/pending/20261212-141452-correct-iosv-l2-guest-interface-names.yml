@@ -1,0 +1,13 @@
+id: 20261212-141452-correct-iosv-l2-guest-interface-names
+type: bugfix
+title: Correct IOSv L2 guest interface names
+description: Generate four groups of four GigabitEthernet ports for IOSv L2 templates,
+  preserving the distinct IOSv L3 mapping and existing immutable templates.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -29,10 +29,22 @@ def test_vios_retains_resolved_resources_and_all_ports_are_data(inputs,kind):
     assert value['hardware']['disks'][0]['bus'] == 'virtio'
     assert value['hardware']['disks'][0]['queue_size'] == 128
     assert value['hardware']['firmware'] == dict(mode='bios')
-    assert [nic['guest_name'] for nic in value['hardware']['nics']] == [f'GigabitEthernet0/{i}' for i in range(9)]
+    expected = ([f'GigabitEthernet{i // 4}/{i % 4}' for i in range(9)] if kind == 'vios-l2-v2'
+                else [f'GigabitEthernet0/{i}' for i in range(9)])
+    assert [nic['guest_name'] for nic in value['hardware']['nics']] == expected
     assert all(nic['role'] == 'data' for nic in value['hardware']['nics'])
     assert value['management'] == dict(mode='selected-data', eligible_ports=[f'p{i:02d}' for i in range(9)])
     assert value['profiles']['shutdown'] == 'unqualified'
+
+
+def test_vios_l2_reference_uses_four_port_groups(inputs):
+    inputs['nic_count']=16
+    value=sample_template('vios-l2-v2',**inputs)
+    nics=value['hardware']['nics']
+    assert [(nics[i]['id'],nics[i]['guest_name']) for i in (0,3,4,8,15)] == [
+        ('p00','GigabitEthernet0/0'),('p03','GigabitEthernet0/3'),
+        ('p04','GigabitEthernet1/0'),('p08','GigabitEthernet2/0'),('p15','GigabitEthernet3/3')]
+    assert len({nic['guest_name'] for nic in nics})==16
 
 
 def test_vios_l3_reference_profile_preserves_all_sixteen_port_mappings(inputs):

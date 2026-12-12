@@ -54,7 +54,12 @@ def sample_template(kind, *, source, base, machine, resources, nic_count, placem
     for index in range(nic_count):
         address = (deepcopy(placement['first_nic']) if index == 0 else
                    dict(bus=index // 26 + 1, slot=index % 26 + 1, function=0))
-        guest = ('mgmt0' if index == 0 else f'Ethernet1/{index}') if n9kv else f'GigabitEthernet0/{index}'
+        if n9kv:
+            guest = 'mgmt0' if index == 0 else f'Ethernet1/{index}'
+        elif kind == 'vios-l2-v2':
+            guest = f'GigabitEthernet{index // 4}/{index % 4}'
+        else:
+            guest = f'GigabitEthernet0/{index}'
         nics.append(dict(id=f'p{index:02d}', model='e1000', guest_name=guest,
                          role='oob' if n9kv and index == 0 else 'data', address=address))
     hardware = dict(arch='x86_64', machine=machine, **deepcopy(resources), firmware=loader,
