@@ -1,0 +1,14 @@
+id: 20261212-214244-identify-native-nexus-boot-loader-withou
+type: bugfix
+title: Identify native Nexus boot loader without a readiness timeout
+description: Recognize the observed loader prompt with terminal padding and backspaces,
+  preserve the serial transcript and report the required explicit boot action immediately
+  without guessing a filename or claiming NOS readiness.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

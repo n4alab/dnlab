@@ -105,6 +105,24 @@ def test_actual_repeated_poap_question_still_refuses_resend():
     assert serial.sent==[b'\r',b'yes\r']
 
 
+@pytest.mark.parametrize('parts',[
+    [b'\r\n\r\n\rloader >'+b' '*71+b'\x08'*71],
+    [b'\r\n\rloader',b' >'+b' '*71+b'\x08'*71],
+])
+def test_observed_loader_prompt_fails_without_waiting_or_boot_guess(parts):
+    serial=Serial(parts);records=[]
+    with pytest.raises(RuntimeError,match='loader prompt requires explicit boot'):
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r']
+    assert 'loader >' in records[0]['response']
+
+
+def test_loader_log_copy_and_nos_hostname_are_not_boot_loader():
+    serial=Serial([b'2026 Dec 12 switch %LOG: previous loader >\r\n',b'loader#']);records=[]
+    assert 'loader#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r']
+
+
 def test_nxos_names_and_macs_are_read_from_actual_headers():
     text='mgmt0 is up\n Hardware: Ethernet, address: 0200.0000.0001 (bia 0200.0000.0001)\nEthernet1/2 is down\n Hardware: 1000 Ethernet, address: 0200.0000.0003 (bia 0200.0000.0003)'
     assert interface_macs(text)=={'mgmt0':'02:00:00:00:00:01','Ethernet1/2':'02:00:00:00:00:03'}

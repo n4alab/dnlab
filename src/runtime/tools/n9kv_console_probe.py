@@ -49,6 +49,11 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
             raw.extend(part)
             if len(raw)>2*1024*1024:raise RuntimeError('NX-OS bootstrap output exceeds bound')
             segment+=part.decode(errors='replace').replace('\r','')
+            # The observed boot loader prints "loader >" with terminal
+            # padding/backspaces. It needs an explicit boot action, not a
+            # readiness timeout or an inferred filename sent by this probe.
+            if re.search(r'(?:^|\n)[ \t]*loader[ \t]+>',segment,re.I):
+                raise RuntimeError('NX-OS loader prompt requires explicit boot; NOS is not ready')
             if re.search(r'(?:Login incorrect|Authentication failed|Passwords did not match)',segment,re.I):
                 raise RuntimeError('NX-OS setup credentials rejected; no retry')
             for action,pattern,packet in patterns:
