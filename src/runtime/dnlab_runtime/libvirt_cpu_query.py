@@ -40,9 +40,15 @@ def cpu_threads(raw, expected):
     require(type(value['return']) is list and len(value['return'])==expected, 'qualified CPU count differs')
     result=[];paths=set()
     for cpu in value['return']:
-        require(type(cpu) is dict and set(cpu) in
-                ({'cpu-index','thread-id','qom-path','target'},{'cpu-index','thread-id','qom-path','target','props'}),
+        required={'cpu-index','thread-id','qom-path','target'}
+        require(type(cpu) is dict and required<=set(cpu)<=required|{'props','qom-type'},
                 'qualified x86 CPU response fields required')
+        # CpuInfoFast gained qom-type in QEMU 10.1. Older supported QEMU
+        # responses omit it; it does not replace target or the kernel TID.
+        if 'qom-type' in cpu:
+            require(isinstance(cpu['qom-type'],str)
+                    and re.fullmatch(r'[A-Za-z0-9_.+\-]{1,128}-x86_64-cpu',cpu['qom-type']),
+                    'qualified x86 CPU QOM type required')
         require(type(cpu['cpu-index']) is int and 0<=cpu['cpu-index']<expected
                 and type(cpu['thread-id']) is int and 0<cpu['thread-id']<2**31 and cpu['target']=='x86_64'
                 and isinstance(cpu['qom-path'],str) and 0<len(cpu['qom-path'])<=1024

@@ -1,0 +1,13 @@
+id: 20261212-133243-accept-qemu-cpu-type-in-native-vm-startu
+type: bugfix
+title: Accept QEMU CPU type in native VM startup
+description: Decode the QOM CPU type returned by maintained QEMU releases while preserving
+  architecture, CPU count and unique thread validation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

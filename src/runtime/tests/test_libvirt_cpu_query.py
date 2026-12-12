@@ -142,3 +142,27 @@ def test_response_is_typed_bounded_and_never_infers_a_pid(fault):
 def test_cpu_result_sorting_preserves_indexes_and_ignores_no_fields():
     value={'return':[cpu(1,901),cpu(0,900)],'id':'libvirt-12'}
     assert cpu_threads(json.dumps(value),2)==[dict(index=0,thread_id=900),dict(index=1,thread_id=901)]
+
+
+@pytest.mark.parametrize('model',['qemu64-x86_64-cpu','host-x86_64-cpu','max-x86_64-cpu'])
+def test_official_qemu_cpu_type_preserves_original_thread_receipt(query,model):
+    e=query;value=cpu(0,901)
+    value.update({'qom-type':model,'props':{'core-id':0,'thread-id':0,'socket-id':0}})
+    e.state['reply']=json.dumps({'return':[value],'id':'libvirt-2'})
+    result=e.manager.query(e.request)
+    assert result['phase']=='completed' and result['cpus']==[dict(index=0,thread_id=901)]
+    assert e.manager.read_completed(e.request)==result and e.state['calls']==1
+
+
+@pytest.mark.parametrize('model',[None,True,7,'','host-aarch64-cpu','x86_64-cpu',
+                                 'host-x86_64-cpu\n','x'*129+'-x86_64-cpu'])
+def test_invalid_cpu_qom_type_is_rejected(model):
+    value=cpu(0,901);value['qom-type']=model
+    with pytest.raises(RuntimeErrorBase,match='QOM type'):
+        cpu_threads(json.dumps({'return':[value]}),1)
+
+
+def test_cpu_qom_type_cannot_replace_target():
+    value=cpu(0,901);value['qom-type']='host-x86_64-cpu';del value['target']
+    with pytest.raises(RuntimeErrorBase,match='fields'):
+        cpu_threads(json.dumps({'return':[value]}),1)
