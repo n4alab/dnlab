@@ -32,7 +32,7 @@ def test_documented_setup_inputs_are_each_sent_once(poap):
 
 def test_existing_saved_configuration_uses_login_without_setup():
     serial=Serial([b'switch login:',b'Password:',b'switch#']);records=[]
-    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append,allow_login=True)
     assert serial.sent==[b'\r',b'admin\r',b'Native1!synthetic\r']
 
 
@@ -42,7 +42,7 @@ def test_existing_saved_configuration_uses_login_without_setup():
 ])
 def test_login_whitespace_and_same_line_syslog_do_not_hide_prompt(login):
     serial=Serial([login,b'Password:',b'switch#']);records=[]
-    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append,allow_login=True)
     assert serial.sent==[b'\r',b'admin\r',b'Native1!synthetic\r']
 
 
@@ -55,8 +55,26 @@ def test_syslog_copy_of_login_is_not_interactive():
 def test_rejected_login_keeps_transcript_without_retry():
     serial=Serial([b'switch login:',b'Password:',b'Login incorrect']);records=[]
     with pytest.raises(RuntimeError,match='rejected'):
-        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append,allow_login=True)
     assert len(serial.sent)==3 and 'Login incorrect' in records[0]['response']
+
+
+def test_generated_password_is_not_guessed_at_existing_login():
+    serial=Serial([b'\r\n login: ']);records=[]
+    with pytest.raises(RuntimeError,match='previously configured credentials'):
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r']
+    assert [v['action'] for v in records[0]['sent']]==['initial-return']
+
+
+def test_password_initialized_in_this_dialogue_can_be_used_at_login():
+    serial=Serial([b'Enter the password for "admin":',b'Confirm the password for "admin":',
+        b'Would you like to enter the basic configuration dialog (yes/no):',
+        b'\r\nlogin:',b'Password:',b'switch#']);records=[]
+    secret='Native1!synthetic'
+    assert 'switch#' in bootstrap_console(serial,password=secret,record=records.append)
+    assert [v['action'] for v in records[0]['sent']]==[
+        'initial-return','admin','confirm','dialog','login','authentication']
 
 
 def test_repeated_prompt_is_not_replayed():

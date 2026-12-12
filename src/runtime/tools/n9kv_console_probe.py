@@ -10,10 +10,17 @@ import time
 from vios_port_mapping import _PROMPT, serial_command
 
 
-def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monotonic):
+def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monotonic,
+                      allow_login=False):
+    """Initialize an account, or log in with credentials qualified by the caller.
+
+    A generated first-boot password is not an existing login credential until
+    the setup dialogue has accepted its entry and confirmation. A later boot
+    may explicitly reuse the password established by that original setup.
+    """
     if (not isinstance(password,str) or not 8<=len(password)<=128
             or any(ord(c)<32 or ord(c)>126 for c in password)
-            or not callable(record) or not 0<timeout<=900):
+            or not callable(record) or not 0<timeout<=900 or type(allow_login) is not bool):
         raise ValueError('bounded NX-OS setup and transcript recorder required')
     started=clock();raw=bytearray();segment='';sent=[];handled=set()
     patterns=[
@@ -49,6 +56,8 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
                 if match is None:continue
                 if action in handled or action.startswith('poap') and handled.intersection({'poap','poap-options'}):
                     raise RuntimeError('NX-OS setup prompt repeated; no resend')
+                if action=='login' and not (allow_login or {'admin','confirm'} <= handled):
+                    raise RuntimeError('NX-OS login needs previously configured credentials; no guess')
                 if action=='authentication' and 'login' not in handled:
                     raise RuntimeError('NX-OS authentication without original login')
                 handled.add(action);send(action,packet);segment=segment[match.end():]
