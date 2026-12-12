@@ -7,11 +7,13 @@ from copy import deepcopy
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import pytest
+
 from dnlab_runtime.libvirt_install_files import InstallationFiles
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
 from dnlab_runtime.libvirt_session import DedicatedSession
 from dnlab_runtime.libvirt_xml import render_domain
-from dnlab_runtime.manifest import fingerprint
+from dnlab_runtime.manifest import Conflict, fingerprint
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from dnlab_runtime.vm_definition_retirement import UnstartedDefinitionRetirement
 from dnlab_runtime.vm_directories import VMDirectories
@@ -31,7 +33,8 @@ from test_vm_tap_device import kernel
 from test_vm_definition import definition, template, instance
 
 
-def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel):
+@pytest.mark.parametrize('session_drift',[False,True])
+def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel,monkeypatch,session_drift):
     import os
     fixture_root = tmp_path/'formatter';fixture_root.mkdir()
     fixture = overlay_fixture.__wrapped__(fixture_root)
@@ -116,7 +119,27 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         cleanup = VMDirectoryRetirement(directories,retirement,window=window,preflight=remaining)
         cleanup.prepare('remove-directory',operation,'remove-domain',
             storage_retirement_sha256=remaining.storage_sha256,tap_retirement_sha256=remaining.tap_sha256)
+        reads=[];drift=[];observe=session.observe;assets=storage.assets
+        def current():
+            reads.append(True);value=deepcopy(observe())
+            if drift:value['daemon']['start_ticks']+=1
+            return value
+        def checked_assets(value):
+            before=len(reads);session.verify(definitions.read(operation)['session_sha256'])
+            result=assets(value)
+            session.verify(definitions.read(operation)['session_sha256'])
+            assert len(reads)==before
+            if session_drift:drift.append(True)
+            return result
+        monkeypatch.setattr(session,'observe',current);monkeypatch.setattr(storage,'assets',checked_assets)
+        if session_drift:
+            before=path.stat().st_ino;changes=definitions.journal.db.total_changes
+            with pytest.raises(Conflict,match='session generation changed'):cleanup.apply('remove-directory')
+            assert path.stat().st_ino==before and definitions.journal.db.total_changes==changes
+            session.require_mutation()
+            return
         result = cleanup.apply('remove-directory')
+        session.require_mutation()
         assert result['phase']=='removed' and not path.exists() and root.is_dir()
         assert state['links']=={} and all(device._fd is None for device in devices)
         assert cleanup.apply('remove-directory')==result

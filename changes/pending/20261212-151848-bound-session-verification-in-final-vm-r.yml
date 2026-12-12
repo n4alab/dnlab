@@ -1,0 +1,14 @@
+id: 20261212-151848-bound-session-verification-in-final-vm-r
+type: internal
+title: Bound session verification in final VM resource observation
+description: Bracket the readonly final storage, TAP and writer-absence observation
+  with fresh session proofs instead of repeating full session qualification for each
+  nested read; keep directory mutations outside the observation scope.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

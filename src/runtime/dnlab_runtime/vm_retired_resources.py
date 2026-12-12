@@ -20,7 +20,11 @@ class VMRetiredResources:
         self.storage_sha256,self.tap_sha256 = fingerprint(self.storage_receipt),fingerprint(self.tap_receipt)
 
     def __call__(self, value):
-        with self.journal.execution_lock:
+        # This entire pass only observes original cleanup receipts, files and
+        # writer absence. Fresh session proofs bracket it; SDK mutations and
+        # the caller's directory removal remain outside the borrowed proof.
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(
+                value['definition']['session_sha256']):
             storage,taps = self.storage_receipt,self.tap_receipt
             persistent=isinstance(self.taps,PersistentVMTaps)
             require(self.storage.definitions is self.taps.definitions is self.definitions
