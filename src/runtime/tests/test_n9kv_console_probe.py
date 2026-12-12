@@ -50,6 +50,27 @@ def test_repeated_prompt_is_not_replayed():
     assert len(serial.sent)==2 and len(records)==1
 
 
+@pytest.mark.parametrize('split_log',[False,True])
+def test_poap_syslog_copy_is_not_an_interactive_prompt(split_log):
+    question=(b'Abort Power On Auto Provisioning [yes - continue with normal setup, '
+              b'no - continue with Power On Auto Provisioning] (yes/no)[no]:')
+    log=b'\r\n2026 Dec 12 19:03:06 switch %$ VDC-1 %$ %POAP-2-POAP_INFO:   - '+question+b'\r\r\n'
+    parts=[question,b' yes\r\n']
+    parts.extend([log[:80],log[80:]] if split_log else [log])
+    serial=Serial(parts+[b'\r\nswitch#']);records=[]
+    assert 'switch#' in bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r',b'yes\r']
+    assert '%POAP-2-POAP_INFO' in records[0]['response']
+
+
+def test_actual_repeated_poap_question_still_refuses_resend():
+    question=b'Abort Power On Auto Provisioning and continue with normal setup ?(yes/no)[n]:'
+    serial=Serial([question,b'\r\n'+question]);records=[]
+    with pytest.raises(RuntimeError,match='repeated'):
+        bootstrap_console(serial,password='Native1!synthetic',record=records.append)
+    assert serial.sent==[b'\r',b'yes\r']
+
+
 def test_nxos_names_and_macs_are_read_from_actual_headers():
     text='mgmt0 is up\n Hardware: Ethernet, address: 0200.0000.0001 (bia 0200.0000.0001)\nEthernet1/2 is down\n Hardware: 1000 Ethernet, address: 0200.0000.0003 (bia 0200.0000.0003)'
     assert interface_macs(text)=={'mgmt0':'02:00:00:00:00:01','Ethernet1/2':'02:00:00:00:00:03'}

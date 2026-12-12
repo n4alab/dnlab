@@ -1,0 +1,14 @@
+id: 20261212-191211-ignore-poap-syslog-copies-in-native-nexu
+type: bugfix
+title: Ignore POAP syslog copies in native Nexus console setup
+description: Recognize interactive POAP questions only at the start of a serial line
+  so timestamped log copies do not abort native NX-OS setup; repeated interactive
+  questions still refuse replay.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

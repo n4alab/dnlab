@@ -17,8 +17,10 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
         raise ValueError('bounded NX-OS setup and transcript recorder required')
     started=clock();raw=bytearray();segment='';sent=[];handled=set()
     patterns=[
-        ('poap',r'Abort[^\n]*Provisioning[^\n]*normal setup[^\n]*:',b'yes\r'),
-        ('poap-options',r'Abort[^\n]*Provisioning[\s\S]*?\(yes/skip/no\)\[no\]:',b'yes\r'),
+        # POAP also copies the question into timestamped syslog messages.
+        # Only a question starting its own serial line is interactive.
+        ('poap',r'(?:^|\n)[ \t]*Abort[^\n]*Provisioning[^\n]*normal setup[^\n]*:',b'yes\r'),
+        ('poap-options',r'(?:^|\n)[ \t]*Abort[^\n]*Provisioning[\s\S]*?\(yes/skip/no\)\[no\]:',b'yes\r'),
         ('strength',r'secure password standard[^\n]*:',b'y\r'),
         ('admin',r'Enter the password for ["\']admin["\']\s*:',password.encode()+b'\r'),
         ('confirm',r'Confirm the password for ["\']admin["\']\s*:',password.encode()+b'\r'),
