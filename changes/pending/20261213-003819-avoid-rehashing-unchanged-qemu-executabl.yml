@@ -1,0 +1,15 @@
+id: 20261213-003819-avoid-rehashing-unchanged-qemu-executabl
+type: bugfix
+title: Avoid rehashing unchanged QEMU executables on serial polling
+description: Reuse the executable digest within the qualified process provider while
+  checking the actual procfs executable inode, size, mtime and ctime before and after
+  each observation. Preserve process, namespace, credentials and pidfd checks; invalidate
+  the digest when file metadata changes.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

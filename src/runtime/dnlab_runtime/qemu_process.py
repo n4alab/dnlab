@@ -81,16 +81,28 @@ class QEMUProcFiles:
             first = os.fstat(fd)
             if not 0 < first.st_size <= 512 * 1024 * 1024:
                 raise Conflict('bounded QEMU executable required')
+            keys = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+            identity = tuple(getattr(first, key) for key in keys)
+            # Serial polling retains this process provider. Reopen its actual
+            # procfs executable every time, but hash unchanged bytes only once
+            # per provider. No persistent or cross-process cache is used.
+            cached = getattr(self, '_executable_hash', None)
+            if cached is not None and cached[0] == identity:
+                last = os.fstat(fd)
+                if tuple(getattr(last, key) for key in keys) != identity:
+                    raise Conflict('QEMU executable changed during read')
+                return cached[1]
             hashed = hashlib.sha256(); remaining = first.st_size
             while remaining:
                 block = os.read(fd, min(remaining, 1024 * 1024))
                 if not block:raise Conflict('QEMU executable truncated during read')
                 hashed.update(block); remaining -= len(block)
             last = os.fstat(fd)
-            keys = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
             if os.read(fd, 1) or any(getattr(first, k) != getattr(last, k) for k in keys):
                 raise Conflict('QEMU executable changed during read')
-            return hashed.hexdigest()
+            digest = hashed.hexdigest()
+            self._executable_hash = (identity, digest)
+            return digest
 
 
 class QEMUExitWitness:

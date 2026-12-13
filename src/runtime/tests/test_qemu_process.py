@@ -62,6 +62,53 @@ def test_original_process_is_pinned_and_readonly_without_adoption(process):
     closed(state)
 
 
+def test_repeated_process_checks_hash_unchanged_executable_once(process, monkeypatch):
+    provider, record, state, _, binary, _, _ = process
+    original_read = os.read
+    binary_inode = (binary.stat().st_dev, binary.stat().st_ino)
+    reads = []
+    def read(fd, size):
+        info = os.fstat(fd)
+        value = original_read(fd, size)
+        if (info.st_dev, info.st_ino) == binary_inode:reads.append(len(value))
+        return value
+    monkeypatch.setattr(os, 'read', read)
+    for _ in range(3):
+        with provider.capture(record['birth']) as proof:assert proof == record['process']
+    assert sum(reads) == binary.stat().st_size
+    closed(state)
+
+
+def test_cached_executable_change_with_restored_mtime_is_refused(process):
+    provider, record, state, _, binary, _, _ = process
+    with provider.capture(record['birth']):pass
+    original = binary.stat()
+    binary.write_bytes(b'X' * original.st_size)
+    os.utime(binary, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert binary.stat().st_ctime_ns != original.st_ctime_ns
+    with pytest.raises(Conflict, match='incarnation differs'):
+        with provider.capture(record['birth']):pytest.fail('changed executable accepted')
+    closed(state)
+
+
+def test_cached_executable_metadata_change_during_check_is_refused(process, monkeypatch):
+    provider, record, state, _, binary, _, _ = process
+    with provider.capture(record['birth']):pass
+    original_fstat = os.fstat
+    identity = (binary.stat().st_dev, binary.stat().st_ino)
+    calls = []
+    def fstat(fd):
+        info = original_fstat(fd)
+        if (info.st_dev, info.st_ino) == identity:
+            calls.append(fd)
+            if len(calls) == 2:binary.write_bytes(b'X' * info.st_size)
+        return info
+    monkeypatch.setattr(os, 'fstat', fstat)
+    with pytest.raises(Conflict, match='changed during read'):
+        with provider.capture(record['birth']):pytest.fail('concurrent executable change accepted')
+    closed(state)
+
+
 @pytest.mark.parametrize('fault',['ticks','zombie','uid','gid','uuid','command','executable','namespace','boot'])
 @pytest.mark.parametrize('when',['before','during'])
 def test_changed_identity_is_refused_and_original_record_retained(process,fault,when):
