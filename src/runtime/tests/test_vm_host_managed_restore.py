@@ -103,6 +103,35 @@ def test_host_transition_preserves_ack_disk_claims_and_archives_only_original_ta
     assert e.e.state['starts']==e.e.state['resumes']==1
 
 
+@pytest.mark.parametrize('kind', ['storage', 'resources', 'persistent_taps'])
+def test_bounded_resource_reads_use_current_session_after_host_restore(interrupted, monkeypatch, kind):
+    from dnlab_runtime.vm_directory_storage import DirectoryVMStorage
+    from dnlab_runtime.vm_storage import VMStorage
+    from dnlab_runtime.vm_resources import VMResourcePreflight
+    from dnlab_runtime.vm_taps import PersistentVMTaps
+    e=interrupted;value=prepare(e);definitions=e.driver.definitions
+    class Admitted(Exception):pass
+    def admitted(*args, **kwargs):
+        assert definitions.session.verify(fingerprint(e.current))==e.current
+        raise Admitted
+    if kind=='storage':
+        control=DirectoryVMStorage.__new__(DirectoryVMStorage)
+        control.writers=lambda value:[]
+        monkeypatch.setattr(VMStorage,'observe',admitted)
+    elif kind=='resources':
+        control=VMResourcePreflight.__new__(VMResourcePreflight)
+        control.operation=e.e.operation
+        monkeypatch.setattr(definitions,'_fence',admitted)
+    else:
+        control=PersistentVMTaps.__new__(PersistentVMTaps)
+        control.read=lambda operation:dict(phase='retained')
+        control._host=admitted
+    control.definitions=definitions;control.journal=definitions.journal
+    with pytest.raises(Admitted):
+        control(value) if kind=='resources' else control.observe(e.e.operation)
+    assert definitions.read(e.e.operation)==value
+
+
 @pytest.mark.parametrize('fault',['same_boot','profile','save','writer','tap','disk','checkpoint','event','closed'])
 def test_conflict_keeps_original_checkpoint_and_tap_claims(interrupted,fault):
     e=interrupted;before=e.driver.definitions.read(e.e.operation)
@@ -235,3 +264,15 @@ def run_restore(e,driver,source,feed,monkeypatch):
         return capture(value,domain)
     driver.capture_started=captured
     return driver.apply(e.e.operation)
+
+
+def test_persistent_tap_allocation_requires_unarmed_validated_host_restore(interrupted):
+    from dnlab_runtime.vm_taps import PersistentVMTaps
+    e=interrupted;control=PersistentVMTaps.__new__(PersistentVMTaps)
+    assert control._allocation_allowed(e.original) is False
+    value=prepare(e)
+    assert control._allocation_allowed(value) is True
+    changed=deepcopy(value);changed['boot']['phase']='arming_requested'
+    assert control._allocation_allowed(changed) is False
+    changed=deepcopy(value);changed['host_restore']['current_session']['daemon']['uid']+=1
+    with pytest.raises(RuntimeErrorBase):control._allocation_allowed(changed)

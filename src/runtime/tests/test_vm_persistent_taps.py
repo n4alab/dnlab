@@ -243,3 +243,32 @@ def test_ordinary_initial_start_uses_persistent_taps_without_creator_handoff(dir
     assert result['phase']=='running' and e.state['creates']==len(e.requests)
     assert e.taps.read(e.operation)['phase']=='retained'
     assert start.apply(e.operation)==result and e.state['creates']==len(e.requests)
+
+
+@pytest.mark.parametrize('fault', [None, 'index', 'mixed', 'boot', 'controller'])
+def test_host_restore_archives_real_persistent_history_without_kernel_calls(persistent, fault):
+    from dnlab_runtime.vm_managed_save import _tap_history
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    original=deepcopy(e.definitions.read(e.operation))
+    original['boot']=dict(process_record=dict(process=dict(boot_id=e.scope['boot_id'])))
+    journal=e.definitions.journal
+    if fault=='index':journal.db.execute('UPDATE vm_tap_ifindices SET ifindex=ifindex+200')
+    if fault=='mixed':
+        journal.db.execute('CREATE TABLE vm_tap_actors (id TEXT)')
+        journal.db.execute('INSERT INTO vm_tap_actors VALUES(?)',(e.operation,))
+    if fault=='boot':original['boot']['process_record']['process']['boot_id']='another-boot'
+    control=object() if fault=='controller' else e.taps
+    before=journal.db.total_changes;links=deepcopy(e.state['links'])
+    if fault:
+        with pytest.raises(RuntimeErrorBase):_tap_history(e.definitions,original,persistent_taps=control)
+    else:
+        history=_tap_history(e.definitions,original,persistent_taps=control)
+        assert set(history)=={'vm_tap_intents','vm_tap_ifindices'}
+        assert len(history['vm_tap_ifindices'])==len(ready['items'])
+    assert journal.db.total_changes==before and e.state['links']==links
+
+
+def test_running_definition_does_not_authorize_replacement_persistent_taps(persistent):
+    e=persistent;value=e.definitions.read(e.operation)
+    value['phase']='defined';value['boot']=dict(phase='running')
+    assert e.taps._allocation_allowed(value) is False

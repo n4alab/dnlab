@@ -80,9 +80,32 @@ def host_restore_binding(value):
     return fingerprint(current)
 
 
-def _tap_history(definitions, original):
+def _tap_history(definitions, original, *, persistent_taps=None):
     """Read only this VM's volatile records; preserve their bytes in lineage."""
     journal = definitions.journal;operation = original['birth']['creator_operation_id']
+    if persistent_taps is not None:
+        from .vm_taps import PersistentVMTaps
+        require(isinstance(persistent_taps, PersistentVMTaps)
+                and persistent_taps.definitions is definitions
+                and persistent_taps.journal is journal,
+                'original persistent TAP controller required')
+        taps = persistent_taps.read(operation)
+        require(taps['phase'] == 'retained'
+                and taps['context']['boot_id'] == original['boot']['process_record']['process']['boot_id'],
+                'original retained persistent TAP set required')
+        for table, column in (('vm_tap_actors','id'), ('vm_tap_handoffs','id'),
+                              ('vm_tap_creators','operation_id'), ('vm_runtime_references','operation_id')):
+            if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                require(journal.db.execute(f'SELECT 1 FROM {table} WHERE {column}=?', (operation,)).fetchone() is None,
+                        'mixed original TAP protocols are not restorable')
+        rows = [dict(row) for row in journal.db.execute(
+            'SELECT * FROM vm_tap_ifindices WHERE operation_id=?', (operation,))]
+        expected = {(item['proof']['link']['ifindex'], item['spec']['tap']['name']) for item in taps['items']}
+        require(len(expected) == len(taps['items']) == len(rows)
+                and {(row['ifindex'], row['interface_name']) for row in rows} == expected,
+                'complete original persistent TAP index claims required')
+        row = dict(journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?', (operation,)).fetchone())
+        return dict(vm_tap_intents=[row], vm_tap_ifindices=rows)
     result = {}
     tables = {'vm_tap_intents':('id',operation), 'vm_tap_handoffs':('id',operation),
               'vm_tap_actors':('id',operation), 'vm_tap_creators':('operation_id',operation),
@@ -163,19 +186,25 @@ def reobserve_prepared_restore(driver, operation, *, observe):
                 and taps['phase']=='prepared' and all(item['phase']=='prepared' and item['proof'] is None
                                                        for item in taps['items']),
                 'TAP creation already requested; original worker recovery required')
+        if taps.get('protocol') == 'linux-persistent-tap-v1':
+            require(all(item['birth'] is None and item['progress'] == '' for item in taps['items']),
+                    'persistent TAP creation already requested')
         def untouched():
             for table,column,key in (('vm_tap_actors','id',operation),('vm_tap_handoffs','id',operation),
                     ('vm_tap_creators','operation_id',operation),
                     ('vm_libvirt_boot_sources','id',boot['source_id']),('vm_event_streams','id',boot['source_id'])):
-                require(journal.db.execute(f'SELECT 1 FROM {table} WHERE {column}=?',(key,)).fetchone() is None,
-                        'original restore already released a creator or boot monitor')
+                if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    require(journal.db.execute(f'SELECT 1 FROM {table} WHERE {column}=?',(key,)).fetchone() is None,
+                            'original restore already released a creator or boot monitor')
             require(journal.db.execute('SELECT fingerprint FROM vm_tap_intents WHERE id=?',
                                         (operation,)).fetchone()[0]==row['fingerprint'],
                     'original prepared replacement TAP set changed')
         untouched()
         require(observe(deepcopy(recovery['original']))==recovery['observation'],
                 'original host restore resources changed during reobservation')
-        references=list(journal.db.execute('SELECT id FROM vm_runtime_references WHERE operation_id=?',(operation,)))
+        references=(list(journal.db.execute('SELECT id FROM vm_runtime_references WHERE operation_id=?',(operation,)))
+                    if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vm_runtime_references'").fetchone()
+                    else [])
         old_reference=(_original_tap_reference(definitions,recovery['original'],recovery['tap_history'])
                        if references else [])
         boundary=driver.source.host_restore_boundary(deepcopy(recovery['original']),
@@ -207,7 +236,7 @@ def reobserve_prepared_restore(driver, operation, *, observe):
         return definitions.read(operation)
 
 
-def prepare_host_restore(driver, operation, request_id, *, previous_session, observe):
+def prepare_host_restore(driver, operation, request_id, *, previous_session, observe, persistent_taps=None):
     """Rebind one owned saved VM after a verified host boot transition.
 
     No host mutation occurs here. The live observer must qualify original
@@ -239,7 +268,7 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
                     and domain.hasManagedSaveImage(0)==1
                     and domain.autostart()==0 and domain.autostartOnce()==0,
                     'original inactive saved VM without autostart required')
-        inactive();history=_tap_history(definitions,old)
+        inactive();history=_tap_history(definitions,old,persistent_taps=persistent_taps)
         observed=observe(deepcopy(old))
         fields(observed,('context','managed_save','directory_sha256','storage_sha256',
                          'taps_absent','writers_absent'), 'current owned host restore observation')
@@ -264,12 +293,12 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
             shutdown_id=None,shutdown=None,events=deepcopy(boundary),resources=None,next_source_id=fresh['source_id'])]
         value['boot']=fresh;host_restore_binding(value);driver._boot(value)
         with journal.transaction():
-            require(definitions.read(operation)==old and _tap_history(definitions,old)==history,
+            require(definitions.read(operation)==old and _tap_history(definitions,old,persistent_taps=persistent_taps)==history,
                     'original VM changed before host restore intent')
             definitions._fence(old);inactive();definitions.session.verify(fingerprint(current))
             require(observe(deepcopy(old))==observed,'host restore preflight changed after checkpoint')
             definitions._fence(old)
-            require(definitions.read(operation)==old and _tap_history(definitions,old)==history,
+            require(definitions.read(operation)==old and _tap_history(definitions,old,persistent_taps=persistent_taps)==history,
                     'original VM changed at host restore commit boundary')
             driver.source.commit_host_restore(deepcopy(old),deepcopy(boundary),fresh['source_id'])
             for table,rows in history.items():

@@ -1,0 +1,16 @@
+id: 20261213-233743-use-current-libvirt-binding-for-restored
+type: bugfix
+title: Restore VM resources using the current libvirt session
+description: Resource observers and cleanup reads resolve the existing validated host-restore
+  binding instead of requiring the previous daemon incarnation. Preserve original
+  VM creation records and reject invalid restore lineage. Archive original persistent
+  TAP proofs and permit replacement TAP allocation only before an explicitly prepared
+  host restore, without requiring obsolete TAP worker records.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -33,9 +33,10 @@ class DirectoryVMStorage(VMStorage):
         # Standalone disk reads use the same bounded admission as whole VM
         # resource reads. Keep every file observation; avoid repeating the
         # complete daemon/writer census for each nested readonly guard.
+        from .vm_managed_save import host_restore_binding
         with self.journal.execution_lock:
             definition=self.definitions.read(operation)
-            with self.definitions.session.readonly_observation(definition['session_sha256']):
+            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
                 observation=getattr(self.writers,'observe_layout',None)
                 with observation(definition) if callable(observation) else nullcontext():
                     return super().observe(operation)

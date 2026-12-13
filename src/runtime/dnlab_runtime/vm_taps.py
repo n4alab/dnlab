@@ -497,6 +497,18 @@ class PersistentVMTaps(VMTaps):
         self._local(value,held=held)
         return definition
 
+    def _allocation_allowed(self, definition):
+        if definition['phase']=='prepared' and definition.get('boot') is None:return True
+        if definition.get('host_restore') is None:return False
+        from .vm_managed_save import host_restore_binding
+        host_restore_binding(definition)
+        boot=definition['boot']
+        allowed=(definition['phase']=='defined' and boot['phase']=='prepared'
+                 and boot['source_ack'] is None
+                 and definition['host_restore']['next_source_id']==boot['source_id'])
+        if allowed:prestart_intent(definition)
+        return allowed
+
     def prepare(self, operation, context, requests):
         with self.journal.execution_lock:
             definition=self.definitions.read(operation);specs=self._plan(definition,context,requests)
@@ -509,8 +521,8 @@ class PersistentVMTaps(VMTaps):
                 context=namespace(context),protocol=self.PROTOCOL,phase='prepared',
                 items=[dict(spec=spec,phase='prepared',progress='',birth=None,proof=None) for spec in specs])
             self._host(value,mutating=True,held=False)
-            require(definition['phase']=='prepared' and definition.get('boot') is None,
-                    'persistent TAP preparation must precede ordinary initial boot')
+            require(self._allocation_allowed(definition),
+                    'persistent TAP preparation requires initial boot or explicit unarmed host restore')
             with self.journal.transaction():
                 self._local(value,held=False)
                 self.journal.db.execute('INSERT INTO vm_tap_intents VALUES(?,?,?,?)',
@@ -522,8 +534,8 @@ class PersistentVMTaps(VMTaps):
             value=self.read(operation)
             if value['phase']=='retained':return self.observe(operation)
             definition=self._host(value,mutating=True)
-            require(definition['phase']=='prepared' and definition.get('boot') is None,
-                    'persistent TAP allocation must precede ordinary VM definition')
+            require(self._allocation_allowed(definition),
+                    'persistent TAP allocation requires initial boot or explicit unarmed host restore')
             for index in range(len(value['items'])):
                 item=value['items'][index]
                 if item['phase']=='retained':continue
@@ -554,10 +566,11 @@ class PersistentVMTaps(VMTaps):
             return self.observe(operation)
 
     def observe(self, operation):
+        from .vm_managed_save import host_restore_binding
         with self.journal.execution_lock:
             value=self.read(operation)
             definition=self.definitions.read(operation)
-            with self.definitions.session.readonly_observation(definition['session_sha256']):
+            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
                 self._host(value,mutating=False)
                 require(value['phase']=='retained', 'complete persistent TAP set required')
                 for item in value['items']:self._observe_item(value,item)
@@ -608,10 +621,11 @@ class PersistentVMTaps(VMTaps):
             definition.update(phase='retired',retirement=dict(id=receipt['id'],
                 definition_sha256=receipt['definition_sha256']))
             def source():
+                from .vm_managed_save import host_restore_binding
                 # Both SDK lookups only read absence. Share the existing
                 # bounded session proof across this pair, never across a
                 # checkpoint or kernel deletion. Fresh proofs bracket it.
-                with self.definitions.session.readonly_observation(definition['session_sha256']):
+                with self.definitions.session.readonly_observation(host_restore_binding(definition)):
                     require(self._local(value)==definition and retirement.read(retirement_id)==receipt,
                             'original TAP retirement lineage changed')
                     self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
