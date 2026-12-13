@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'tools'))
-from n9kv_console_probe import bootstrap_console,interface_macs
+from n9kv_console_probe import bootstrap_console,interface_macs,vnic_macs
 
 
 class Serial:
@@ -132,3 +132,47 @@ def test_nxos_names_and_macs_are_read_from_actual_headers():
     'mgmt0 is up\n address: 0200.0000.0001\nEthernet1/1 is down\n address: 0200.0000.0001'])
 def test_absent_invalid_or_repeated_mac_is_rejected(text):
     with pytest.raises(RuntimeError):interface_macs(text)
+
+
+VNIC_MAPPED = '''show platform vnic mapped
+        NXOS Interface          VNIC MAC-Address        Internal VNIC
+        --------------          ----------------        -------------
+        Ethernet1/1             0200.0000.0002          phyEth1-1
+        Ethernet1/2             0200.0000.0003          phyEth1-2
+        Ethernet1/3             0200.0000.0004          phyEth1-3
+switch# '''
+VNIC_INFO = '''show platform vnic info
+        VNIC Scheme: Sequential
+        mgmt0 interface: eth1  (0200.0000.0001)
+        Module          # VNICs Mapped
+        ------          --------------
+        1               3
+        ------          --------------
+        VNICs passed: 3
+        VNICs mapped: 3
+        VNICs unmapped: 0
+switch# '''
+
+
+def test_platform_tables_identify_hypervisor_nics_without_front_panel_addresses():
+    assert vnic_macs(VNIC_MAPPED, VNIC_INFO) == {
+        'mgmt0':'02:00:00:00:00:01', 'Ethernet1/1':'02:00:00:00:00:02',
+        'Ethernet1/2':'02:00:00:00:00:03', 'Ethernet1/3':'02:00:00:00:00:04'}
+
+
+@pytest.mark.parametrize('mapped,info',[
+    ('', VNIC_INFO),
+    (VNIC_MAPPED, ''),
+    (VNIC_MAPPED.replace('0200.0000.0003','0200.0000.0002'), VNIC_INFO),
+    (VNIC_MAPPED.replace('0200.0000.0004','0200.0000.0001'), VNIC_INFO),
+    (VNIC_MAPPED.replace('Ethernet1/2','Ethernet1/1'), VNIC_INFO),
+    (VNIC_MAPPED.replace('phyEth1-2','phyEth1-3'), VNIC_INFO),
+    (VNIC_MAPPED.replace('0200.0000.0003','invalid'), VNIC_INFO),
+    (VNIC_MAPPED, VNIC_INFO.replace('VNICs passed: 3','VNICs passed: 4')),
+    (VNIC_MAPPED, VNIC_INFO.replace('VNICs mapped: 3','VNICs mapped: 2')),
+    (VNIC_MAPPED, VNIC_INFO.replace('VNICs unmapped: 0','VNICs unmapped: 1')),
+    (VNIC_MAPPED, VNIC_INFO+'\nVNICs passed: 3\n'),
+    (VNIC_MAPPED, VNIC_INFO+'\nmgmt0 interface: eth1 (0200.0000.0001)\n'),
+])
+def test_incomplete_ambiguous_or_mismatched_platform_inventory_is_refused(mapped, info):
+    with pytest.raises(RuntimeError):vnic_macs(mapped, info)

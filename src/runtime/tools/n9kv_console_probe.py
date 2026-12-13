@@ -89,3 +89,43 @@ def interface_macs(output):
     if not result or len(set(result.values()))!=len(result):
         raise RuntimeError('NX-OS interface MAC inventory absent or repeated')
     return result
+
+
+def vnic_macs(mapped, info):
+    """Read hypervisor NIC identities from the Nexus platform vNIC tables.
+
+    Front-panel addresses in show interface can be shared logical addresses;
+    they are not the vNIC MACs. Require the complete mapped data-port set and
+    its separate management NIC, as reported by the two platform commands.
+    """
+    mac_pattern = r'(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}'
+    def mac(value):
+        value = value.replace('.', '').replace(':', '').lower()
+        return ':'.join(value[index:index+2] for index in range(0, 12, 2))
+    result = {}
+    for line in mapped.replace('\r', '').splitlines():
+        if not line.lstrip().lower().startswith('ethernet'):continue
+        row = re.fullmatch(r'[ \t]*Ethernet([1-9][0-9]*)/([1-9][0-9]*)[ \t]+('
+                          + mac_pattern + r')[ \t]+(phyEth[0-9]+-[0-9]+)[ \t]*', line, re.I)
+        if row is None:raise RuntimeError('NX-OS vNIC mapping row invalid')
+        name = 'Ethernet' + row[1] + '/' + row[2]
+        if name in result or row[4].lower() != ('phyEth'+row[1]+'-'+row[2]).lower():
+            raise RuntimeError('NX-OS vNIC mapping repeated or internal port differs')
+        result[name] = mac(row[3])
+    text = info.replace('\r', '')
+    schemes = re.findall(r'^[ \t]*VNIC Scheme:[ \t]*(Sequential|Mac-Encoded)[ \t]*$', text, re.M | re.I)
+    management = re.findall(r'^[ \t]*mgmt0 interface:[ \t]*eth[0-9]+[ \t]+\(('
+                            + mac_pattern + r')\)[ \t]*$', text, re.M | re.I)
+    counts = {}
+    for name in ('passed', 'mapped', 'unmapped'):
+        values = re.findall(r'^[ \t]*VNICs '+name+r':[ \t]*([0-9]+)[ \t]*$', text, re.M | re.I)
+        if len(values) != 1:raise RuntimeError('NX-OS vNIC count missing or repeated')
+        counts[name] = int(values[0])
+    if (not result or len(schemes) != 1 or len(management) != 1
+            or counts['unmapped'] != 0 or counts['passed'] != counts['mapped']
+            or counts['mapped'] != len(result)):
+        raise RuntimeError('NX-OS vNIC inventory incomplete or inconsistent')
+    result['mgmt0'] = mac(management[0])
+    if len(set(result.values())) != len(result):
+        raise RuntimeError('NX-OS vNIC MAC repeated')
+    return result

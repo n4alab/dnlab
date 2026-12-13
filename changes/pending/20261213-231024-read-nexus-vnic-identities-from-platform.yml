@@ -1,0 +1,14 @@
+id: 20261213-231024-read-nexus-vnic-identities-from-platform
+type: bugfix
+title: Read Nexus vNIC identities from platform mapping tables
+description: Distinguish logical front-panel addresses from hypervisor NIC MACs when
+  qualifying Nexus ports. Parse the platform vNIC mapping and management inventory
+  together, rejecting duplicate, incomplete or inconsistent records.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
