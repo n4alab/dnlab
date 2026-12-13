@@ -252,7 +252,7 @@ def run_restore(e,driver,source,feed,monkeypatch):
     state=e.e.state;state['tracker']=source.tracker
     e.e.process.update(boot_id=CURRENT_BOOT,start_ticks=5679)
     def start(self, flags):
-        assert flags==1;self.active=1;state.update(cpu=3,starts=state['starts']+1,managed_save=0)
+        assert flags==5;self.active=1;state.update(cpu=3,starts=state['starts']+1,managed_save=0)
         feed.emit(2,2);feed.emit(3,0);return 0
     def resume(self):
         state.update(cpu=1,resumes=state['resumes']+1);feed.emit(4,0);return 0

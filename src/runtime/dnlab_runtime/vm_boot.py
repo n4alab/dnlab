@@ -377,7 +377,11 @@ class VMBootDriver:
                         self._before_start(value)
                         value = self._advance(operation_id, stage, 'start_requested')
                         self._check(value); self._source_ack(value); domain = self._inactive(value)
-                        require(domain.createWithFlags(1) == 0, 'paused VM start did not complete')
+                        # Libvirt's bypass-cache wrapper supplies a pipe for saved RAM.
+                        # QEMU 11 no longer accepts a regular file via migrate-incoming fd:.
+                        # Keep CPUs paused; never discard the save or reset NVRAM.
+                        flags = 1 | (4 if 'managed_save' in boot else 0)
+                        require(domain.createWithFlags(flags) == 0, 'paused VM start did not complete')
                         require(domain.state(0)[0] == 3, 'new VM did not start with CPUs paused')
                         self._restored(value, domain)
                         receipt = self.capture_started(deepcopy(value), domain)

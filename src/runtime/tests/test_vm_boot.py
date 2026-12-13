@@ -65,7 +65,7 @@ def boot(definition, monkeypatch):
             return state['monitor_alive'] and receipt in state['receipts']
 
     def start(self, flags):
-        assert flags == 1 and state['armed']
+        assert flags == (5 if 'managed_save' in definitions.read(operation)['boot'] else 1) and state['armed']
         assert definitions.read(operation)['boot']['phase'] == 'start_requested'
         state['starts'] += 1
         self.active = 1

@@ -1,0 +1,16 @@
+id: 20261213-235602-restore-saved-vm-memory-through-the-libv
+type: bugfix
+title: Restore saved VM memory through the libvirt I/O wrapper
+description: Use START_PAUSED with START_BYPASS_CACHE for managed-save restores so
+  QEMU 11 receives a supported pipe instead of a regular file through fd migration.
+  Cold starts remain paused without additional flags; never discard saved RAM or reset
+  NVRAM.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references:
+- https://gitlab.com/libvirt/libvirt/-/issues/850

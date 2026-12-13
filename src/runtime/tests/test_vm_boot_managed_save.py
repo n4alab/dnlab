@@ -24,6 +24,7 @@ def enable_restore(driver, operation, state, monkeypatch, *, consume=True):
     domain = state['domains'][driver.definitions.read(operation)['birth']['uuid']]
     original = type(domain).createWithFlags
     def restore(self, flags):
+        assert flags == 5  # START_PAUSED | START_BYPASS_CACHE, no FORCE_BOOT.
         result = original(self, flags)
         if consume:state['managed_save'] = 0
         return result
