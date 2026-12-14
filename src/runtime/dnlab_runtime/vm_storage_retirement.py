@@ -53,6 +53,11 @@ class VMStorageRetirement:
                                 (canonical(value),fingerprint(value),value['id']))
 
     def _source(self, value):
+        from .vm_managed_save import host_restore_binding
+        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
+            return self._observed_source(value)
+
+    def _observed_source(self, value):
         require(self.files.files is self.storage.files and self.storage.definitions is self.definitions
                 and self.retirement.definitions is self.definitions
                 and self.files.journal is self.storage.journal is self.journal,

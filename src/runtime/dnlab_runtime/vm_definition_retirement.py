@@ -95,6 +95,11 @@ class UnstartedDefinitionRetirement:
             else:raise Conflict('original definition UUID or name is occupied')
 
     def _domain(self, value, *, held=True, absence=False):
+        from .vm_managed_save import host_restore_binding
+        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
+            return self._observed_domain(value,held=held,absence=absence)
+
+    def _observed_domain(self, value, *, held=True, absence=False):
         self._source(value, held=held)
         original = value['definition']; ack = creation_acknowledgement(original)
         connection = self.definitions.connection

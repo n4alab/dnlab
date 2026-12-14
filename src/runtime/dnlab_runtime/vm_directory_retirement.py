@@ -70,6 +70,11 @@ class VMDirectoryRetirement:
                                 (canonical(value),fingerprint(value),value['id']))
 
     def _source(self, value, *, held=True):
+        from .vm_managed_save import host_restore_binding
+        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
+            return self._observed_source(value,held=held)
+
+    def _observed_source(self, value, *, held=True):
         if held:require(self.read(value['id']) == value, 'original directory retirement changed')
         require(self.directories.definitions is self.definitions and self.directories.files is self.files
                 and self.retirement.definitions is self.definitions and self.files.journal is self.journal,

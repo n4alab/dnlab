@@ -53,6 +53,30 @@ def cleanup(directories,definition):
     return driver,operation,state,make,Path(ready['spec']['path']),ready,prepare
 
 
+def test_directory_cleanup_brackets_sdk_reads_and_rejects_changed_session(cleanup,monkeypatch):
+    driver,_,_,_,path,_,prepare=cleanup
+    prepared=prepare();session=driver.definitions.session;observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    for name in ('lookupByUUIDString','lookupByName'):
+        original=getattr(driver.definitions.connection,name)
+        def guarded(*args,original=original):
+            session.verify(prepared['definition']['session_sha256'])
+            try:return original(*args)
+            finally:session.verify(prepared['definition']['session_sha256'])
+        monkeypatch.setattr(driver.definitions.connection,name,guarded)
+    driver._observed_source(prepared);baseline=len(calls);calls.clear()
+    driver._source(prepared);assert len(calls)<baseline
+    def changed():
+        value=deepcopy(observe());calls.append(True)
+        if len(calls)>1:value['daemon']['start_ticks']+=1
+        return value
+    calls.clear();monkeypatch.setattr(session,'observe',changed)
+    before=driver.journal.db.total_changes
+    with pytest.raises(RuntimeErrorBase):driver._source(prepared)
+    assert driver.journal.db.total_changes==before and path.is_dir()
+
+
 def test_empty_original_directory_is_removed_once_and_history_preserved(cleanup):
     driver,operation,_,make,path,ready,prepare = cleanup
     prepared = prepare();result = driver.apply('retire-directory')

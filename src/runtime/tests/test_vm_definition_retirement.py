@@ -32,6 +32,49 @@ def retirement(definition):
     return retire,driver,birth,state,domain,value
 
 
+def test_readonly_cleanup_observation_shares_session_checks_but_not_undefine(retirement,monkeypatch):
+    retire,driver,birth,state,domain,_=retirement
+    prepared=retire.prepare('retire',birth['creator_operation_id'])
+    session=driver.session;observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    for name in ('UUIDString','name','isPersistent','isActive','XMLDesc','autostart',
+                 'hasManagedSaveImage','snapshotNum','checkpointCount'):
+        original=getattr(domain,name)
+        def guarded(*args,original=original):
+            session.verify(prepared['definition']['session_sha256'])
+            result=original(*args)
+            session.verify(prepared['definition']['session_sha256'])
+            return result
+        monkeypatch.setattr(domain,name,guarded)
+    assert retire._domain(prepared) is domain
+    assert len(calls)==2
+    calls.clear();assert retire._observed_domain(prepared) is domain
+    assert len(calls)>20
+    original=domain.undefineFlags
+    def undefine(flags):
+        session.require_mutation()
+        return original(flags)
+    monkeypatch.setattr(domain,'undefineFlags',undefine)
+    assert retire.apply('retire')['phase']=='retired'
+    assert state['calls'].count(('undefine',))==1
+
+
+def test_cleanup_rejects_session_change_after_readonly_pass(retirement,monkeypatch):
+    retire,driver,birth,state,domain,_=retirement
+    prepared=retire.prepare('retire',birth['creator_operation_id'])
+    session=driver.session;observe=session.observe;calls=[]
+    def changed():
+        value=deepcopy(observe());calls.append(True)
+        if len(calls)>1:value['daemon']['start_ticks']+=1
+        return value
+    monkeypatch.setattr(session,'observe',changed)
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict,match='session generation changed'):
+        retire._domain(prepared)
+    assert driver.journal.db.total_changes==before and ('undefine',) not in state['calls']
+
+
 def test_retirement_preserves_birth_history_and_all_resource_reservations(retirement):
     retire,driver,birth,state,_,original = retirement
     held = [tuple(row) for row in driver.journal.db.execute('SELECT * FROM resources ORDER BY key')]

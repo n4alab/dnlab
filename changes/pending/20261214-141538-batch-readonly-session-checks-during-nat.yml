@@ -1,0 +1,14 @@
+id: 20261214-141538-batch-readonly-session-checks-during-nat
+type: change
+title: Batch readonly session checks during native VM cleanup
+description: Reuse the existing bounded readonly session observation for domain, overlay
+  and directory retirement checks. Fresh session observations bracket each pass, and
+  mutations retain separate admission.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

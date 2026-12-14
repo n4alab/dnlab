@@ -87,6 +87,31 @@ def test_retire_complete_original_disk_set_without_rewriting_storage_history(cle
     assert 'vm_storage_retirements' in cleanup_inventory(driver.journal,original['birth']['lab_id'])['blocked']
 
 
+def test_disk_cleanup_brackets_sdk_reads_and_rejects_changed_session(cleanup,monkeypatch):
+    driver,operation,storage,_,_,_,root,_=cleanup
+    prepared=driver.prepare('remove-disks',operation,'retire-definition')
+    session=driver.definitions.session;observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    for name in ('lookupByUUIDString','lookupByName'):
+        original=getattr(driver.definitions.connection,name)
+        def guarded(*args,original=original):
+            session.verify(prepared['definition']['session_sha256'])
+            try:return original(*args)
+            finally:session.verify(prepared['definition']['session_sha256'])
+        monkeypatch.setattr(driver.definitions.connection,name,guarded)
+    driver._observed_source(prepared);baseline=len(calls);calls.clear()
+    driver._source(prepared);assert len(calls)<baseline
+    def changed():
+        value=deepcopy(observe());calls.append(True)
+        if len(calls)>1:value['daemon']['start_ticks']+=1
+        return value
+    calls.clear();monkeypatch.setattr(session,'observe',changed)
+    before=driver.journal.db.total_changes;paths=sorted(root.iterdir())
+    with pytest.raises(RuntimeErrorBase):driver._source(prepared)
+    assert driver.journal.db.total_changes==before and sorted(root.iterdir())==paths
+
+
 def test_last_disk_conflict_prevents_first_disk_removal(cleanup):
     driver,operation,_,_,_,_,root,ready = cleanup
     driver.prepare('remove-disks',operation,'retire-definition')
