@@ -101,6 +101,51 @@ def test_kernel_indices_are_claimed_at_birth_and_full_admission_brackets_batch(p
     assert e.taps.apply(e.operation)==retained and e.state['creates']==len(e.requests)
 
 
+@pytest.mark.parametrize('changed',['boot_id','inode','device',None])
+def test_index_claim_is_scoped_to_original_boot_and_namespace(persistent,changed):
+    from dnlab_runtime.vm_taps import _claim_index
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    journal=e.taps.journal;scope=deepcopy(e.scope)
+    if changed=='boot_id':scope[changed]='22345678-1234-4234-8234-123456789abc'
+    elif changed:scope[changed]+=1
+    before=[tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]
+    index=ready['items'][0]['proof']['link']['ifindex']
+    class Rollback(Exception):pass
+    with pytest.raises(Rollback):
+        with journal.transaction():
+            if changed:
+                _claim_index(journal,index,'e'*32,'new-tap',scope)
+                assert journal.db.execute('SELECT count(*) FROM vm_tap_ifindices WHERE ifindex=?',(index,)).fetchone()[0]==2
+            else:
+                with pytest.raises(Conflict,match='original boot and namespace'):
+                    _claim_index(journal,index,'e'*32,'new-tap',scope)
+            raise Rollback
+    assert [tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]==before
+    assert e.taps.read(e.operation)==ready
+
+
+@pytest.mark.parametrize('corrupt',[False,True])
+def test_old_index_schema_preserves_authenticated_history_or_rolls_back(persistent,corrupt):
+    from dnlab_runtime.vm_taps import _initialize_indices
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    journal=e.taps.journal
+    before=[tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]
+    with journal.transaction():
+        journal.db.execute('DROP TABLE vm_tap_ifindices')
+        journal.db.execute('CREATE TABLE vm_tap_ifindices (ifindex INTEGER PRIMARY KEY,operation_id TEXT NOT NULL,interface_name TEXT NOT NULL,UNIQUE(operation_id,interface_name))')
+        journal.db.executemany('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',before)
+        if corrupt:journal.db.execute("UPDATE vm_tap_intents SET fingerprint='invalid'")
+    if corrupt:
+        with pytest.raises(Conflict,match='reservation lineage'):
+            with journal.transaction():_initialize_indices(journal)
+        assert journal.db.execute('PRAGMA table_info(vm_tap_ifindices)').fetchall()[1]['pk']==0
+    else:
+        with journal.transaction():_initialize_indices(journal)
+        assert journal.db.execute('PRAGMA table_info(vm_tap_ifindices)').fetchall()[1]['pk']==2
+        assert e.taps.read(e.operation)==ready
+    assert [tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]==before
+
+
 def test_foreign_writer_blocks_before_any_kernel_create(persistent):
     e=persistent;original=e.taps.prepare(e.operation,e.scope,e.requests);e.state['writer']=True
     with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)

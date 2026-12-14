@@ -22,7 +22,7 @@ def verify_vm_tap_claims(journal):
     tables={row[0] for row in journal.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {'vm_tap_intents','vm_tap_ifindices'} & tables:return
     try:
-        wanted=set()
+        wanted=set();scoped=set()
         if 'vm_tap_intents' in tables:
             for row in journal.db.execute('SELECT * FROM vm_tap_intents'):
                 value=json.loads(row['payload'])
@@ -36,6 +36,11 @@ def verify_vm_tap_claims(journal):
                         index=item['birth']['kernel']['link']['ifindex']
                     else:index=tap['ifindex']
                     if type(index) is not int or index<=0:raise ValueError('ifindex')
+                    from .vm_tap_device import context
+                    scope=context(value['context'])
+                    key=(scope['boot_id'],scope['device'],scope['inode'],index)
+                    if key in scoped:raise ValueError('duplicate scoped ifindex')
+                    scoped.add(key)
                     wanted.add((index,value['id'],tap['name']))
         actual=set()
         if 'vm_tap_ifindices' in tables:

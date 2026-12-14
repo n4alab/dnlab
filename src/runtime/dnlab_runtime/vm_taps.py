@@ -12,7 +12,7 @@ import re
 import stat
 from xml.etree import ElementTree as ET
 
-from .backend_reservations import available, verify_tap_reservations
+from .backend_reservations import available, verify_tap_reservations, verify_vm_tap_claims
 from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
 from .vm_tap_device import context as namespace, request as tap_request, IFF_TAP, IFF_NO_PI, IFF_VNET_HDR
@@ -35,6 +35,31 @@ def prestart_intent(definition):
                 'TAP reallocation requires original pending host restore')
 
 
+def _initialize_indices(journal):
+    """Keep historical claims; kernel indices are local to a boot/namespace."""
+    schema=journal.db.execute('PRAGMA table_info(vm_tap_ifindices)').fetchall()
+    if schema and [(row['name'],row['pk']) for row in schema if row['pk']]==[('ifindex',1)]:
+        verify_vm_tap_claims(journal)
+        journal.db.execute('ALTER TABLE vm_tap_ifindices RENAME TO vm_tap_ifindices_previous')
+    else:
+        schema=None
+    journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_ifindices '
+        '(ifindex INTEGER NOT NULL,operation_id TEXT NOT NULL,interface_name TEXT NOT NULL, '
+        'PRIMARY KEY(ifindex,operation_id),UNIQUE(operation_id,interface_name))')
+    if schema:
+        journal.db.execute('INSERT INTO vm_tap_ifindices SELECT * FROM vm_tap_ifindices_previous')
+        journal.db.execute('DROP TABLE vm_tap_ifindices_previous')
+
+
+def _claim_index(journal, index, operation, name, scope):
+    verify_vm_tap_claims(journal)
+    for row in journal.db.execute('SELECT operation_id FROM vm_tap_ifindices WHERE ifindex=?',(index,)):
+        owner=journal.db.execute('SELECT payload FROM vm_tap_intents WHERE id=?',(row['operation_id'],)).fetchone()
+        if namespace(json.loads(owner['payload'])['context'])==namespace(scope):
+            raise Conflict('VM TAP ifindex already reserved in original boot and namespace')
+    journal.db.execute('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',(index,operation,name))
+
+
 class VMTaps:
     def __init__(self, definitions, *, endpoints, read_context, preflight, writers=None,
                  local_preflight=None):
@@ -49,9 +74,7 @@ class VMTaps:
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_intents '
                 '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
-            self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_ifindices '
-                '(ifindex INTEGER PRIMARY KEY,operation_id TEXT NOT NULL,interface_name TEXT NOT NULL, '
-                'UNIQUE(operation_id,interface_name))')
+            _initialize_indices(self.journal)
 
     def _plan(self, definition, context, requests):
         context=namespace(context)
@@ -326,9 +349,7 @@ class PersistentVMTaps(VMTaps):
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_intents '
                 '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
-            self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_tap_ifindices '
-                '(ifindex INTEGER PRIMARY KEY,operation_id TEXT NOT NULL,interface_name TEXT NOT NULL, '
-                'UNIQUE(operation_id,interface_name))')
+            _initialize_indices(self.journal)
 
     def _plan(self, definition, context, requests):
         context=namespace(context)
@@ -551,10 +572,10 @@ class PersistentVMTaps(VMTaps):
                         if progress['phase']=='created':
                             require(progress['request']==item['spec']['tap'] and progress['context']==value['context'],
                                     'original persistent TAP creator differs')
+                            _claim_index(self.journal,progress['proof']['link']['ifindex'],operation,
+                                         item['spec']['tap']['name'],value['context'])
                             item['birth']=dict(kernel=deepcopy(progress['proof']),
                                                kernel_identity=deepcopy(progress['kernel_identity']))
-                            self.journal.db.execute('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',
-                                (progress['proof']['link']['ifindex'],operation,item['spec']['tap']['name']))
                         item['progress']=progress['phase'];self._save(value)
                 proof=self.kernel.create(item['spec']['tap'],value['context'],uid=item['spec']['uid'],
                     gid=item['spec']['gid'],alias=self._alias(value,item),record=record)

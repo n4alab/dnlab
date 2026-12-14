@@ -1,0 +1,14 @@
+id: 20261214-094831-scope-native-vm-tap-index-reservations-t
+type: bugfix
+title: Scope native VM TAP index reservations to their host boot and namespace
+description: Preserve historical TAP ownership while allowing kernel interface indices
+  to be reused in a different host boot or network namespace. Reject conflicting current
+  claims and unauthenticated historical records.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
