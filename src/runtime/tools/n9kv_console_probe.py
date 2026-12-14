@@ -3,11 +3,10 @@
 No connection, guest recreation or input retry is performed here. Reuse the
 existing command/prompt reader after the documented first-boot setup dialogue.
 """
-import hashlib
 import re
 import time
 
-from vios_port_mapping import _PROMPT, serial_command
+from vios_port_mapping import _PROMPT, serial_command, safe_console_text
 
 
 def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monotonic,
@@ -39,7 +38,8 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
     def send(action,packet):
         if stream.send(packet)!=len(packet):
             raise RuntimeError('NX-OS setup delivery uncertain; no resend')
-        sent.append(dict(action=action,bytes=len(packet),sha256=hashlib.sha256(packet).hexdigest()))
+        sent.append(dict(action=action,sensitive=True) if action in ('admin','confirm','authentication')
+                    else dict(action=action,bytes=len(packet)))
     try:
         send('initial-return',b'\r')
         while clock()-started<timeout:
@@ -69,8 +69,8 @@ def bootstrap_console(stream, *, password, record, timeout=900, clock=time.monot
             if _PROMPT.search(segment):return segment
         raise RuntimeError('NX-OS readiness prompt timed out')
     finally:
-        record(dict(raw_hex=bytes(raw).hex(),response=raw.decode(errors='replace'),
-                    sent=sent,seconds=clock()-started))
+        safe=safe_console_text(raw.decode(errors='replace'),secrets=(password,))
+        record(dict(raw_hex=safe.encode().hex(),response=safe,sent=sent,seconds=clock()-started))
 
 
 def interface_macs(output):

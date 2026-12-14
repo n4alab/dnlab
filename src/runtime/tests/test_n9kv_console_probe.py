@@ -176,3 +176,26 @@ def test_platform_tables_identify_hypervisor_nics_without_front_panel_addresses(
 ])
 def test_incomplete_ambiguous_or_mismatched_platform_inventory_is_refused(mapped, info):
     with pytest.raises(RuntimeError):vnic_macs(mapped, info)
+
+
+def test_password_echo_fragments_and_credential_hashes_are_not_recorded():
+    import hashlib,json
+    secret='Synthetic9!only'
+    serial=Serial([b'switch login:',b'Password:',secret[:5].encode(),secret[5:].encode()+b'\r\nswitch#'])
+    records=[];bootstrap_console(serial,password=secret,record=records.append,allow_login=True)
+    encoded=json.dumps(records)
+    assert secret not in encoded and secret.encode().hex() not in encoded
+    assert hashlib.sha256((secret+'\r').encode()).hexdigest() not in encoded
+    assert 'sha256' not in encoded
+    assert '[REDACTED]' in records[0]['response']
+
+
+def test_serial_configuration_response_redacts_password_hash_and_input():
+    from vios_port_mapping import serial_command
+    secret='$5$synthetic$not-real'
+    serial=Serial([('show startup-config\r\nusername admin password 5 '+secret+' role network-admin\r\nswitch#').encode()])
+    records=[];result=serial_command(serial,'show startup-config',record=records.append)
+    import json
+    assert secret not in result and secret not in json.dumps(records)
+    assert secret.encode().hex() not in json.dumps(records)
+    assert 'username admin password [REDACTED]' in result

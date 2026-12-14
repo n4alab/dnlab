@@ -7,6 +7,15 @@ import time
 _PROMPT = re.compile(r'^[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#][ \t]*$', re.MULTILINE)
 
 
+def safe_console_text(text, *, secrets=()):
+    """Remove known credentials and NOS credential lines before recording."""
+    for secret in secrets:
+        if secret:text=text.replace(secret,'[REDACTED]')
+    # Config output can expose password hashes even when login disables echo.
+    pattern=r'(?im)^(\s*(?:(?:username\s+\S+[^\r\n]*?\s+|enable\s+)(?:password|secret)|(?:snmp-server\s+community|tacacs-server\s+key|radius-server\s+key)|(?:password|secret))\b)[^\r\n]*'
+    return re.sub(pattern,lambda match:match[1]+' [REDACTED]',text)
+
+
 def bootstrap_console(stream, *, record, timeout=270, clock=time.monotonic):
     """Answer the IOS setup prompts once, retaining coalesced boot output.
 
@@ -71,10 +80,11 @@ def serial_command(stream, command, *, record, timeout=30, clock=time.monotonic)
             if prompts and (not command or echo>=0 and prompts[-1].start()>=echo+len(command)):
                 if re.search(r'(?:^|\n)%\s*(?:Invalid|Incomplete|Ambiguous|Bad|Error)\b',text):
                     raise RuntimeError('IOS rejected console command')
-                return text
+                return safe_console_text(text)
         raise RuntimeError('IOS serial prompt timed out')
     finally:
-        record(dict(command=command,response=output.decode(errors='replace'),raw_hex=bytes(output).hex(),
+        safe=safe_console_text(output.decode(errors='replace'))
+        record(dict(command=safe_console_text(command),response=safe,raw_hex=safe.encode().hex(),
                     seconds=clock()-started))
 
 
