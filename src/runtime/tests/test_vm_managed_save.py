@@ -64,7 +64,8 @@ def test_migratable_defaults_do_not_relax_nic_identity(owned):
         saved_configuration(ET.tostring(root,encoding='unicode'),definition)
 
 
-def test_original_once_disarm_preserves_all_vm_data(owned,tmp_path):
+@pytest.mark.parametrize('saved',[True,False])
+def test_original_once_disarm_preserves_all_vm_data(owned,tmp_path,saved):
     from dnlab_runtime.vm_managed_save import once_marker,disarm_once
     from dnlab_runtime.manifest import fingerprint
     _,_,definition,_,_=owned;name=definition['creation_ack']['name']+'.xml.once'
@@ -72,6 +73,7 @@ def test_original_once_disarm_preserves_all_vm_data(owned,tmp_path):
     link=tmp_path/name;link.symlink_to(target);records=[]
     qualification=dict(definition_sha256=fingerprint(definition),managed_save_sha256='a'*64,
         services_inactive=True,writers_absent=True,configuration_verified=True,context={'boot_id':'current'})
+    if not saved:qualification.update(managed_save_sha256=None,managed_save_absent=True)
     fd=os.open(tmp_path,os.O_RDONLY|os.O_DIRECTORY)
     try:
         original=once_marker(fd,name,definition,target=target,uid=os.getuid(),gid=os.getgid())

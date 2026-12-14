@@ -1,0 +1,15 @@
+id: 20261214-085912-allow-explicit-disk-preserving-vm-restar
+type: bugfix
+title: Allow explicit disk-preserving VM restart after host shutdown
+description: Extend the existing host boot transition to an explicitly requested cold
+  boot when saved RAM is absent. Preserve the same VM, writable overlays and network
+  identities, record the interrupted predecessor without claiming guest shutdown,
+  and refuse saved RAM, changed ownership, active writers or implicit fallback. Exclude only authenticated inactive previous-boot domains from the current writer set without changing their pending operations, and permit explicit autostart disarm when saved RAM is proven absent.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

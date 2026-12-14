@@ -269,3 +269,21 @@ def test_composed_directory_storage_uses_session_census_at_overlay_checkpoints(c
     before = definitions.journal.db.total_changes
     with pytest.raises(TemplateError,match='unqualified process'):storage.observe(operation)
     assert files['creates']==1 and definitions.journal.db.total_changes==before
+
+
+@pytest.mark.parametrize('fault',[None,'active','foreign-process'])
+def test_previous_boot_inactive_owner_is_not_adopted_as_current_writer(census,monkeypatch,fault):
+    driver,storage,state,boot,definitions=census
+    original=definitions.apply(storage['id']);record=boot()
+    value=definitions.read(storage['id']);value['boot']['process_record']['process']['boot_id']='previous-host-boot'
+    value['boot']['reference']['process_sha256']=fingerprint(value['boot']['process_record']['process'])
+    with definitions.journal.transaction():definitions._save(storage['id'],value)
+    domain=definitions.connection.lookupByUUIDString(value['birth']['uuid'])
+    monkeypatch.setattr(type(domain),'state',lambda self,flags:(1 if fault=='active' else 5,0),raising=False)
+    if fault!='foreign-process':state['rows']=[r for r in state['rows'] if r['pid']!=record['process']['pid']]
+    before=definitions.journal.db.total_changes
+    if fault:
+        with pytest.raises(TemplateError):driver(storage)
+    else:
+        assert driver(storage)==[] and state['calls']==0
+    assert definitions.read(storage['id'])==value and definitions.journal.db.total_changes==before

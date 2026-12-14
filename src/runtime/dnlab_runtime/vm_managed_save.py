@@ -57,8 +57,8 @@ def host_restore_binding(value):
                       'tap_history','events','next_source_id'), 'original host restore')
     old = recovery['original'];previous = recovery['previous_session'];current = recovery['current_session']
     saved = recovery['observation']['managed_save']
-    validate_restore_proof(saved, old)
-    require(saved['definition_sha256'] == fingerprint(old)
+    if saved is not None:validate_restore_proof(saved, old)
+    require((saved is None or saved['definition_sha256'] == fingerprint(old))
             and all(value[key] == old[key] for key in ('birth','xml','request_fingerprint','session_sha256',
                                                        'creation_ack','ack','lab_generation','request_id'))
             and fingerprint(previous) == host_restore_binding(old)
@@ -74,7 +74,7 @@ def host_restore_binding(value):
     history = value.get('boot_history', [])
     require(any(item['next_source_id'] == recovery['next_source_id']
                 and item['boot'] == old['boot'] and item['events'] == recovery['events']
-                and item['events']['kind'] == 'reconciled-host-managed-save-v1'
+                and item['events']['kind'] == ('reconciled-host-cold-boot-v1' if saved is None else 'reconciled-host-managed-save-v1')
                 and item['shutdown_id'] is None and item['shutdown'] is None for item in history),
             'postboot restore must retain the interrupted boot without a guest shutdown')
     return fingerprint(current)
@@ -302,9 +302,11 @@ def _reobserve_rejected_restore(driver, operation, observe, taps):
         return definitions.read(operation)
 
 
-def prepare_host_restore(driver, operation, request_id, *, previous_session, observe, persistent_taps=None):
+def prepare_host_restore(driver, operation, request_id, *, previous_session, observe, persistent_taps=None, cold_boot=False):
     """Rebind one owned saved VM after a verified host boot transition.
 
+    cold_boot=True is an explicit disk-preserving restart only when no saved
+    RAM exists. It never falls back from an invalid or failed RAM restore.
     No host mutation occurs here. The live observer must qualify original
     persistent resources and complete absence of writers and old TAP names.
     Old volatile rows are archived atomically before their names can be reused;
@@ -312,12 +314,14 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
     """
     from .backend_reservations import available
     require(isinstance(request_id,str) and re.fullmatch('[0-9a-f]{32}',request_id)
-            and callable(observe), 'explicit host restore request and observer required')
+            and callable(observe) and type(cold_boot) is bool, 'explicit host restore request and observer required')
     definitions=driver.definitions;journal=definitions.journal
     with journal.execution_lock:
         old=definitions.read(operation)
         if old.get('host_restore',{}).get('request_id')==request_id:
             host_restore_binding(old);definitions._session(old)
+            require((old['host_restore']['observation']['managed_save'] is None)==cold_boot,
+                    'original host restart mode differs')
             return old
         definitions._fence(old)
         available(journal,old['birth']['lab_id'],old['birth']['node_id'],'libvirt',vm_birth=old['birth'])
@@ -331,16 +335,18 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
         domain=driver._domain(old)
         def inactive():
             require(definitions._ack(old,domain)==old['ack'] and domain.state(0)[0]==5
-                    and domain.hasManagedSaveImage(0)==1
+                    and domain.hasManagedSaveImage(0)==(0 if cold_boot else 1)
                     and domain.autostart()==0 and domain.autostartOnce()==0,
                     'original inactive saved VM without autostart required')
         inactive();history=_tap_history(definitions,old,persistent_taps=persistent_taps)
         observed=observe(deepcopy(old))
         fields(observed,('context','managed_save','directory_sha256','storage_sha256',
                          'taps_absent','writers_absent'), 'current owned host restore observation')
-        saved=observed['managed_save'];validate_restore_proof(saved,old)
+        saved=observed['managed_save']
+        if cold_boot:require(saved is None,'explicit cold boot requires absent saved RAM')
+        else:validate_restore_proof(saved,old)
         names=[item['spec']['tap']['name'] for item in json.loads(history['vm_tap_intents'][0]['payload'])['items']]
-        require(saved['definition_sha256']==fingerprint(old) and observed['writers_absent'] is True
+        require((saved is None or saved['definition_sha256']==fingerprint(old)) and observed['writers_absent'] is True
                 and observed['taps_absent']==names, 'complete original VM restore preflight required')
         for table,key in (('vm_directory_intents','directory_sha256'),('vm_storage_intents','storage_sha256')):
             row=journal.db.execute(f'SELECT payload,fingerprint FROM {table} WHERE id=?',(operation,)).fetchone()
@@ -350,7 +356,8 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
                     and json.loads(row['payload'])['phase']=='ready',
                     'original persistent resource journal differs')
         boundary=driver.source.host_restore_boundary(deepcopy(old),deepcopy(observed))
-        fresh=driver._new_boot(old);fresh['managed_save']=deepcopy(saved)
+        fresh=driver._new_boot(old)
+        if saved is not None:fresh['managed_save']=deepcopy(saved)
         value=deepcopy(old)
         value['host_restore']=dict(request_id=request_id,original=deepcopy(old),
             previous_session=deepcopy(previous_session),current_session=deepcopy(current),
@@ -454,12 +461,15 @@ def disarm_once(parent,name,definition,*,target,uid,gid,original,qualification,p
     """
     require(callable(preflight) and callable(record) and isinstance(qualification,dict)
             and qualification.get('definition_sha256')==fingerprint(definition)
-            and isinstance(qualification.get('managed_save_sha256'),str)
-            and len(qualification['managed_save_sha256'])==64
+            and ((isinstance(qualification.get('managed_save_sha256'),str)
+                  and len(qualification['managed_save_sha256'])==64
+                  and qualification.get('managed_save_absent') is not True)
+                 or (qualification.get('managed_save_sha256') is None
+                     and qualification.get('managed_save_absent') is True))
             and qualification.get('services_inactive') is True
             and qualification.get('writers_absent') is True
             and qualification.get('configuration_verified') is True,
-            'qualified original VM, saved RAM and inactive-session observers required')
+            'qualified original VM, saved RAM or explicit absence, and inactive-session observers required')
     def check():
         require(preflight()==qualification,'original VM one-shot disarm preflight changed')
     def marker():

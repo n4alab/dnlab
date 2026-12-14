@@ -333,3 +333,50 @@ def test_only_terminal_fd_restore_rejection_can_refresh_owned_retained_taps(inte
         value=driver._advance(e.e.operation,'prepared','arming_requested');current.arm(value)
         assert e.e.state['starts']==e.e.state['resumes']==1
     assert taps.state['links']==links
+
+
+@pytest.mark.parametrize('fault',[None,'implicit','save-present','wrong-proof','writers','generation'])
+def test_explicit_cold_host_restart_preserves_disks_and_never_discards_ram(interrupted,fault):
+    e=interrupted;e.e.state['managed_save']=0;e.observed['managed_save']=None
+    if fault=='save-present':e.e.state['managed_save']=1
+    if fault=='wrong-proof':e.observed['managed_save']={'unqualified':'save'}
+    if fault=='writers':e.observed['writers_absent']=False
+    if fault=='generation':e.previous['daemon']['boot_id']=CURRENT_BOOT
+    before=e.driver.journal.db.total_changes
+    arguments=dict(previous_session=e.previous,observe=lambda value:deepcopy(e.observed),cold_boot=fault!='implicit')
+    if fault:
+        with pytest.raises(RuntimeErrorBase):prepare_host_restore(e.driver,e.e.operation,'f'*32,**arguments)
+        assert e.driver.definitions.read(e.e.operation)==e.original
+        assert e.driver.journal.db.total_changes==before
+    else:
+        value=prepare_host_restore(e.driver,e.e.operation,'f'*32,**arguments)
+        assert 'managed_save' not in value['boot']
+        assert value['host_restore']['events']['kind']=='reconciled-host-cold-boot-v1'
+        assert value['creation_ack']==e.original['creation_ack'] and value['birth']==e.original['birth']
+        assert value['boot_history'][-1]['shutdown'] is None
+        assert prepare_host_restore(e.driver,e.e.operation,'f'*32,**arguments)==value
+        with pytest.raises(RuntimeErrorBase,match='mode differs'):
+            prepare_host_restore(e.driver,e.e.operation,'f'*32,previous_session=e.previous,observe=arguments['observe'])
+    assert e.e.state['starts']==e.e.state['resumes']==1
+
+
+def test_cold_host_restart_uses_booted_events_and_one_paused_start(interrupted,monkeypatch):
+    e=interrupted;e.e.state['managed_save']=0;e.observed['managed_save']=None
+    value=prepare_host_restore(e.driver,e.e.operation,'f'*32,previous_session=e.previous,
+                              observe=lambda value:deepcopy(e.observed),cold_boot=True)
+    state=e.e.state;e.e.process.update(boot_id=CURRENT_BOOT,pid=2345,start_ticks=7890)
+    def start(self,flags):
+        assert flags==1 and state['cpu']==5
+        self.active=1;state.update(cpu=3,starts=state['starts']+1)
+        e.feed.emit(2,0);e.feed.emit(3,0)
+        return 0
+    def resume(self):
+        assert state['cpu']==3
+        state.update(cpu=1,resumes=state['resumes']+1);e.feed.emit(4,0)
+        return 0
+    monkeypatch.setattr(type(e.domain),'createWithFlags',start)
+    monkeypatch.setattr(type(e.domain),'resume',resume)
+    running=e.driver.apply(e.e.operation)
+    assert running['boot']['phase']=='running' and 'managed_save' not in running['boot']
+    assert state['starts']==state['resumes']==2
+    assert e.driver.apply(e.e.operation)==running

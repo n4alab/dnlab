@@ -74,7 +74,7 @@ class VMEventTracker:
                 'original explicit reconciled successor required')
         history=value.get('boot_history',[])
         reconciled=[item for item in history if item['events'].get('kind') in
-                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1')]
+                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1')]
         require(reconciled and reconciled[-1]['events']['new_tracker_id']==self.monitor_id
                 and reconciled[-1]['events']['historical_continuity_verified'] is False
                 and history[-1]['next_source_id']==stream_id,
@@ -86,7 +86,7 @@ class VMEventTracker:
         for index,item in enumerate(history):
             tracked=self.read(item['boot']['source_id'])
             expected_next=history[index+1]['boot']['source_id'] if index+1<len(history) else stream_id
-            if item['events'].get('kind')=='reconciled-host-managed-save-v1':
+            if item['events'].get('kind') in ('reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1'):
                 from .vm_managed_save import host_restore_binding
                 host_restore_binding(value)
                 recovery=value.get('host_restore')
