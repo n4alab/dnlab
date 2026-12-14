@@ -1,0 +1,14 @@
+id: 20261214-100206-handle-observed-vlan-kernel-notices-insi
+type: bugfix
+title: Handle observed VLAN kernel notices inside OpenWrt console values
+description: Preserve the complete serial transcript while excluding the observed
+  8021q notice when it splits the boot UUID. Unknown inline output still fails validation
+  and guest input is never resent.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

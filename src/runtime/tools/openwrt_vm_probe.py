@@ -215,6 +215,12 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
             if sent:
                 # A partial final line is not a malformed guest response.
                 response = output[response_start:].decode('utf-8', errors='replace').replace('\r', '')
+                # The observed 8021q notice can split the boot UUID itself,
+                # not just appear between complete lines. Remove that exact
+                # kernel notice and its newline before framing; retain the
+                # unmodified serial transcript in the observation record.
+                response = re.sub(r'\[\s*[0-9]+\.[0-9]+\] 8021q: adding VLAN 0 to HW filter on device '
+                                  r'[A-Za-z0-9_.:-]+\n', '', response)
                 # printk may appear between uname, boot ID and nonce. Keep the
                 # raw transcript, but exclude only recognizable kernel log lines
                 # from the framed response. Unknown/malformed values still fail.

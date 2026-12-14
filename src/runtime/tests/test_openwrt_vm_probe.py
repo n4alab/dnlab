@@ -174,6 +174,26 @@ def test_kernel_log_interleaving_and_primary_prompt_do_not_spoof_guest_values():
     assert 'kmodloader' in records[-1]['console']
 
 
+@pytest.mark.parametrize('chunked',[False,True])
+def test_observed_vlan_kernel_notice_inside_boot_uuid_is_reassembled(chunked):
+    notice='[ 1689.608856] 8021q: adding VLAN 0 to HW filter on device eth2\n'
+    first='__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT[:13]+notice
+    last=BOOT[13:]+'\nroot@OpenWrt:/# '
+    blocks=[first.encode(),last.encode()] if chunked else [(first+last).encode()]
+    serial=Serial([b'root@OpenWrt:/# ',*blocks]);records=[]
+    proof=observe_shell(serial,NONCE,record=records.append)
+    assert proof['guest_boot_id']==BOOT and len(serial.sent)==2
+    assert notice in records[-1]['console']
+
+
+def test_unknown_inline_output_cannot_repair_a_malformed_boot_uuid():
+    serial=Serial([b'root@OpenWrt:/# ',('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'
+        +BOOT[:13]+'[ 1689.608856] unknown output\n'+BOOT[13:]+'\nroot@OpenWrt:/# ').encode()])
+    with pytest.raises((ValueError,TemplateError)):
+        observe_shell(serial,NONCE,record=lambda row:None)
+    assert len(serial.sent)==2
+
+
 def test_shutdown_activation_refuses_a_continuation_prompt_without_poweroff():
     from openwrt_vm_probe import await_primary_prompt
     serial=Serial([b'> ',b''])
