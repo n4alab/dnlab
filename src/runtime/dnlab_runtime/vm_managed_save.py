@@ -163,13 +163,15 @@ def _original_tap_reference(definitions, original, history):
     return rows
 
 
-def reobserve_prepared_restore(driver, operation, *, observe):
+def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=None, persistent_taps=None):
     """Refresh a lost collector only before any new TAP creator or VM start.
 
     The VM/source ID, saved RAM and prepared endpoint requests stay fixed.
     Superseded empty observation intervals are retained inside the boundary;
     no old event feed, runtime reference or worker is adopted.
     """
+    if rejected_start is not None:
+        return _reobserve_rejected_restore(driver, operation, rejected_start, persistent_taps)
     definitions=driver.definitions;journal=definitions.journal
     require(callable(observe),'live original managed-restore observer required')
     with journal.execution_lock:
@@ -232,6 +234,70 @@ def reobserve_prepared_restore(driver, operation, *, observe):
                 require(_original_tap_reference(definitions,recovery['original'],recovery['tap_history'])==old_reference,
                         'historical runtime reference changed during observation refresh')
                 journal.db.execute('DELETE FROM vm_runtime_references WHERE id=?',(old_reference[0]['id'],))
+            definitions._save(operation,updated)
+        return definitions.read(operation)
+
+
+def _reobserve_rejected_restore(driver, operation, observe, taps):
+    """Settle the demonstrated fd/file or pre-call flag rejection, never an unknown start.
+
+    This explicit continuation retains the rejected boot/source in the existing
+    boundary lineage and reuses the already owned TAPs, disks and saved RAM.
+    No VM action or allocation occurs here. Other failures remain pending.
+    """
+    from .vm_taps import PersistentVMTaps
+    definitions=driver.definitions;journal=definitions.journal
+    require(callable(observe) and isinstance(taps,PersistentVMTaps)
+            and taps.definitions is definitions, 'original rejected restore observers required')
+    with journal.execution_lock:
+        value=definitions.read(operation);boot=driver._boot(value);recovery=value.get('host_restore')
+        require(recovery is not None and boot['phase']=='start_requested'
+                and boot['error_type'] in ('libvirtError','TemplateError') and boot['recovery_required'] is True
+                and boot['reference'] is None and boot['process_record'] is None
+                and boot['activation_ack'] is None and boot['managed_save']==recovery['observation']['managed_save'],
+                'only the rejected original managed restore can be continued')
+        source=driver.source._stored_source(boot['source_id'])
+        require(source['phase']=='armed' and source['birth']==value['birth']
+                and source['request_fingerprint']==value['request_fingerprint']
+                and source['initial']==dict(started=None,paused=None,resumed=None)
+                and source['reference_sha256'] is None and source['process_record_sha256'] is None
+                and source['collector_id']!=driver.source.id and source['feed_id']!=driver.source.feed.id,
+                'original unactivated rejected source required')
+        def check():
+            definitions._fence(value);definitions._session(value);domain=driver._inactive(value)
+            require(domain.state(0)[0]==5 and domain.isActive()==0,
+                    'original rejected restore must remain inactive')
+            require(definitions.read(operation)==value
+                    and driver.source._stored_source(boot['source_id'])==source
+                    and journal.db.execute('SELECT 1 FROM vm_event_streams WHERE id=?',(boot['source_id'],)).fetchone() is None,
+                    'original rejected restore or event source changed')
+            retained=taps.observe(operation)
+            require(retained['phase']=='retained','original retained replacement TAPs required')
+            proof=observe(deepcopy(value),deepcopy(source))
+            fields(proof,('definition_sha256','source_sha256','returned_error','worker_exited',
+                          'writers_absent','saved_ram_unchanged'), 'rejected restore observation')
+            require(proof['definition_sha256']==fingerprint(value) and proof['source_sha256']==fingerprint(source)
+                    and (boot['error_type'],proof['returned_error']) in (
+                        ('libvirtError',"internal error: unable to execute QEMU command 'migrate-incoming': fd: migration to a file is not supported. Use file: instead."),
+                        ('TemplateError','initial VM start must pause CPUs'))
+                    and all(proof[k] is True for k in ('worker_exited','writers_absent','saved_ram_unchanged')),
+                    'terminal fd/file rejection and original resource observations required')
+            driver._inactive(value);definitions._fence(value)
+            return proof
+        proof=check()
+        boundary=driver.source.host_restore_boundary(deepcopy(recovery['original']),
+            deepcopy(recovery['observation']),prepared=deepcopy(value))
+        require(boundary['feed_id']!=recovery['events']['feed_id'],'fresh restore observation interval required')
+        boundary['previous_boundary']=deepcopy(recovery['events'])
+        boundary['rejected_restore']=dict(boot=deepcopy(boot),source=deepcopy(source),observation=deepcopy(proof))
+        updated=deepcopy(value);updated['host_restore']['events']=deepcopy(boundary)
+        require(updated['boot_history'][-1]['next_source_id']==boot['source_id'],'original restore predecessor differs')
+        updated['boot_history'][-1]['events']=deepcopy(boundary)
+        updated['boot'].update(phase='prepared',source_ack=None,error_type='',recovery_required=False)
+        host_restore_binding(updated);driver._boot(updated)
+        with journal.transaction():
+            require(check()==proof,'rejected restore changed before observation commit')
+            journal.db.execute('DELETE FROM vm_libvirt_boot_sources WHERE id=?',(boot['source_id'],))
             definitions._save(operation,updated)
         return definitions.read(operation)
 

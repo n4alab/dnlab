@@ -110,7 +110,9 @@ class VMBootDriver:
     def _inactive(self, value):
         domain = self._domain(value)
         if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
-        saved = value.get('boot', {}).get('managed_save')
+        boot = value.get('boot', {})
+        saved = boot.get('managed_save') if boot.get('phase') in (
+            'prepared', 'arming_requested', 'armed', 'start_requested') else None
         if saved is None:
             if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
         else:

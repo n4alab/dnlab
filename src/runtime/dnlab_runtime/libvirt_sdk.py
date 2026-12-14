@@ -90,7 +90,7 @@ class Domain:
         return self._call('undefineFlags', flags, mutate=True)
 
     def createWithFlags(self, flags):
-        require(type(flags) is int and flags == 1, 'initial VM start must pause CPUs')
+        require(type(flags) is int and flags in (1, 5), 'VM start requires paused CPUs with optional cache bypass')
         return self._call('createWithFlags', flags, mutate=True)
 
     def resume(self):return self._call('resume', mutate=True)

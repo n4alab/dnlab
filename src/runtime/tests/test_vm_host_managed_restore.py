@@ -276,3 +276,60 @@ def test_persistent_tap_allocation_requires_unarmed_validated_host_restore(inter
     assert control._allocation_allowed(changed) is False
     changed=deepcopy(value);changed['host_restore']['current_session']['daemon']['uid']+=1
     with pytest.raises(RuntimeErrorBase):control._allocation_allowed(changed)
+
+
+@pytest.mark.parametrize('fault',[None,'pre-call','worker','writers','error','save','source','active'])
+def test_only_terminal_fd_restore_rejection_can_refresh_owned_retained_taps(interrupted,definition,monkeypatch,fault):
+    from test_vm_persistent_taps import persistent_case
+    from dnlab_runtime.vm_managed_save import reobserve_prepared_restore
+    e=interrupted;prepared=prepare(e);definitions=e.driver.definitions
+    taps=persistent_case(definition)
+    scope=dict(boot_id=CURRENT_BOOT,**e.context['namespaces']['net'])
+    taps.scope=scope;taps.state['scope']=scope
+    # The synthetic preflight closes over the original scope dictionary.
+    taps.taps.preflight=lambda value:dict(definition_sha256=value['definition_sha256'],
+        session_sha256=definitions.read(value['id'])['session_sha256'],context_sha256=fingerprint(scope),
+        session_namespace_verified=True,guest_writers_absent=True)
+    retained=taps.taps.prepare(e.e.operation,scope,taps.requests);retained=taps.taps.apply(e.e.operation)
+    value=e.driver._advance(e.e.operation,'prepared','arming_requested')
+    ack=e.source.arm(value)
+    e.driver._advance(e.e.operation,'arming_requested','armed',source_ack=ack)
+    failed=e.driver._advance(e.e.operation,'armed','start_requested')
+    e.driver._error(e.e.operation,type('libvirtError',(Exception,),{})())
+    if fault=='pre-call':e.driver._error(e.e.operation,type('TemplateError',(Exception,),{})())
+    failed=definitions.read(e.e.operation);source=e.source._stored_source(failed['boot']['source_id'])
+    feed=type(e.feed)();feed.id='c'*32;feed.queue=[];feed.sequence=feed.acknowledged=0
+    current=LibvirtBootEvents(definitions,feed,runtime=SimpleNamespace(check=lambda:dict(epoch='third-epoch')),
+        observer=e.driver.observer,clock=lambda:e.e.control['clock'],pause=e.source.pause,timeout=.03)
+    driver=VMBootDriver(definitions,source=current,capture_started=e.driver.capture_started,
+        observer=e.driver.observer,managed_save_observer=e.driver.managed_save_observer)
+    proof=dict(definition_sha256=fingerprint(failed),source_sha256=fingerprint(source),
+        returned_error="internal error: unable to execute QEMU command 'migrate-incoming': fd: migration to a file is not supported. Use file: instead.",
+        worker_exited=True,writers_absent=True,saved_ram_unchanged=True)
+    if fault=='pre-call':proof['returned_error']='initial VM start must pause CPUs'
+    if fault=='worker':proof['worker_exited']=False
+    if fault=='writers':proof['writers_absent']=False
+    if fault=='error':proof['returned_error']='response lost'
+    if fault=='save':proof['saved_ram_unchanged']=False
+    if fault=='source':proof['source_sha256']='a'*64
+    if fault=='active':e.e.state['cpu']=1
+    arguments=dict(observe=lambda value:deepcopy(e.observed),persistent_taps=taps.taps,
+                   rejected_start=lambda value,source:deepcopy(proof))
+    before=definitions.journal.db.total_changes;links=deepcopy(taps.state['links'])
+    if fault not in (None,'pre-call'):
+        with pytest.raises(RuntimeErrorBase):reobserve_prepared_restore(driver,e.e.operation,**arguments)
+        assert definitions.read(e.e.operation)==failed
+        assert current._stored_source(source['id'])==source
+        assert definitions.journal.db.total_changes==before
+    else:
+        value=reobserve_prepared_restore(driver,e.e.operation,**arguments)
+        assert value['boot']['phase']=='prepared' and value['boot']['source_ack'] is None
+        assert value['boot']['managed_save']==failed['boot']['managed_save']
+        assert value['boot']['source_id']==failed['boot']['source_id']
+        assert value['host_restore']['events']['rejected_restore']==dict(boot=failed['boot'],source=source,observation=proof)
+        assert not definitions.journal.db.execute('SELECT 1 FROM vm_libvirt_boot_sources WHERE id=?',(source['id'],)).fetchone()
+        assert taps.taps.read(e.e.operation)==retained
+        # A fresh arm is now allowed. No start/resume or TAP create was repeated.
+        value=driver._advance(e.e.operation,'prepared','arming_requested');current.arm(value)
+        assert e.e.state['starts']==e.e.state['resumes']==1
+    assert taps.state['links']==links

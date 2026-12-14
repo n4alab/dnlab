@@ -337,3 +337,15 @@ def test_original_managed_save_and_once_getters_remain_readonly_and_scoped(case)
         with pytest.raises(RuntimeErrorBase,match='XML flags'):domain.managedSaveGetXMLDesc(2)
     with pytest.raises(RuntimeErrorBase,match='expired'):domain.autostartOnce()
     assert not any(call[0] in ('start','resume','shutdown','stop','define','undefine') for call in case.calls)
+
+
+@pytest.mark.parametrize('flags',[1,5,0,2,4,8,9,13,True])
+def test_start_boundary_allows_only_paused_and_optional_cache_bypass(case,flags):
+    with case.connect(readonly=False) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        if type(flags) is int and flags in (1,5):
+            domain.createWithFlags(flags)
+            assert ('start',flags) in case.calls
+        else:
+            with pytest.raises(RuntimeErrorBase):domain.createWithFlags(flags)
+            assert not any(row[0]=='start' for row in case.calls)

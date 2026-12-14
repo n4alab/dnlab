@@ -90,3 +90,16 @@ def test_uncertain_restore_never_repeats_start_or_discards_ram(boot, monkeypatch
     with pytest.raises(RuntimeErrorBase, match='not repeated'):driver.apply(operation)
     assert driver.definitions.read(operation)['boot']['managed_save'] == proof
     assert state['starts'] == 1 and state['resumes'] == 0
+
+
+def test_ordinary_stopped_restored_vm_does_not_require_consumed_ram_again(boot,monkeypatch):
+    driver,operation,state,_,_=boot
+    proof=enable_restore(driver,operation,state,monkeypatch)
+    running=driver.apply(operation)
+    domain=state['domains'][running['birth']['uuid']];domain.active=0;state['cpu']=5
+    assert state['managed_save']==0
+    assert driver._inactive(running) is domain
+    assert running['boot']['managed_save']==proof
+    state['managed_save']=1
+    with pytest.raises(RuntimeErrorBase,match='managed save requires explicit handling'):
+        driver._inactive(running)

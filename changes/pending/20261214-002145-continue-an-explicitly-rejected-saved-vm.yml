@@ -1,0 +1,15 @@
+id: 20261214-002145-continue-an-explicitly-rejected-saved-vm
+type: bugfix
+title: Continue an explicitly rejected saved VM start without reallocating resources
+description: Allow an explicit refreshed observation after the specific terminal QEMU
+  fd/file restore rejection, retaining the failed source and boot in existing lineage.
+  Require inactive original domain, unchanged saved RAM, original retained TAPs, exited
+  worker and absent writers. Unknown or other start outcomes stay pending. Admit only paused SDK starts with optional cache bypass, and permit ordinary lifecycle after saved RAM has been consumed.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
