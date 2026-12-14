@@ -23,7 +23,7 @@ from test_vm_template import template, instance
 def isolated_definition(template, instance, tmp_path):
     directory = tmp_path/'definition-fixture'
     directory.mkdir()
-    generator = original_definition.__wrapped__(template, instance, directory)
+    generator = original_definition.__wrapped__(template, instance, directory, request=None)
     yield next(generator)
     with pytest.raises(StopIteration): next(generator)
 

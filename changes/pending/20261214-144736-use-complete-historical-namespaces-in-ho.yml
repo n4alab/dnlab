@@ -1,0 +1,16 @@
+id: 20261214-144736-use-complete-historical-namespaces-in-ho
+type: none
+title: Use complete historical namespaces in host restore regression fixtures
+description: Model a canonical previous host boot and its full network namespace in
+  archived TAP fixtures, retain explicit failures for missing fields, and preserve
+  the direct synthetic definition fixture caller.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
+reason: Test-only correction after stricter TAP reservation validation; runtime namespace
+  and ownership validation remain unchanged.

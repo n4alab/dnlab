@@ -44,13 +44,13 @@ def test_session_check_returns_its_fresh_verified_proof_and_still_checks_uri():
 
 
 @pytest.fixture
-def definition(template,instance,tmp_path):
+def definition(template,instance,tmp_path,request):
     profile={'host_id':'worker','uid':1001,'gid':1001,'uri':'qemu:///session',
         'socket':'/run/user/1001/libvirt/libvirt-sock','runtime_root':'/run/user/1001',
         'state_root':'/var/lib/dnlab-libvirt'}
     def resource(kind,inode):return dict(uid=1001,gid=1001,device=4,inode=inode,mode=kind|0o700)
     proof={'profile_sha256':fingerprint(profile),'config_sha256':'a'*64,
-        'daemon':dict(uid=1001,gid=1001,boot_id='fake-boot',pid=123,start_ticks=456,executable_sha256='b'*64),
+        'daemon':dict(uid=1001,gid=1001,boot_id=getattr(request,'param','fake-boot'),pid=123,start_ticks=456,executable_sha256='b'*64),
         'socket':resource(stat.S_IFSOCK,1),
         'directories':{'state':resource(stat.S_IFDIR,2),'runtime':resource(stat.S_IFDIR,3)}}
     session=DedicatedSession(profile,lambda:deepcopy(proof))

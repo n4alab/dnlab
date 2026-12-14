@@ -15,6 +15,8 @@ from test_libvirt_boot_events import event_boot, boot, definition, template, ins
 from test_vm_boot_managed_save import saved_proof
 
 CURRENT_BOOT = '00000000-0000-4000-8000-000000000002'
+PREVIOUS_BOOT = '00000000-0000-4000-8000-000000000001'
+pytestmark=pytest.mark.parametrize('definition',[PREVIOUS_BOOT],indirect=True,ids=['historical-host'])
 
 @pytest.fixture
 def interrupted(event_boot, monkeypatch):
@@ -29,7 +31,8 @@ def interrupted(event_boot, monkeypatch):
     current['socket']['inode']+=100;current['directories']['runtime']['inode']+=100
     definitions.session.observe=lambda:deepcopy(current)
     names=[target.get('dev') for target in ET.fromstring(original['xml']).findall('devices/interface/target')]
-    taps=dict(id=e.operation,birth=original['birth'],phase='retained',context=dict(boot_id=previous['daemon']['boot_id']),
+    taps=dict(id=e.operation,birth=original['birth'],phase='retained',
+        context=dict(boot_id=previous['daemon']['boot_id'],device=4,inode=100),
         items=[dict(phase='retained',spec=dict(tap=dict(name=name,ifindex=index+101,nonce=f'{index+1:032x}')))
                for index,name in enumerate(names)])
     # Only archived records are needed here. Native creation/retention schemas
@@ -100,6 +103,23 @@ def test_host_transition_preserves_ack_disk_claims_and_archives_only_original_ta
     for table,rows in value['host_restore']['tap_history'].items():
         assert rows and journal.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]==0
     assert prepare(e)==value
+    assert e.e.state['starts']==e.e.state['resumes']==1
+
+
+@pytest.mark.parametrize('missing',['device','inode','boot_id'])
+def test_incomplete_historical_namespace_cannot_be_archived_or_released(interrupted,missing):
+    e=interrupted;journal=e.driver.journal
+    original=e.driver.definitions.read(e.e.operation)
+    value=json.loads(journal.db.execute('SELECT payload FROM vm_tap_intents WHERE id=?',(e.e.operation,)).fetchone()[0])
+    value['context'].pop(missing)
+    journal.db.execute('UPDATE vm_tap_intents SET payload=?,fingerprint=? WHERE id=?',
+                      (canonical(value),fingerprint(value),e.e.operation))
+    claims=[tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]
+    before=journal.db.total_changes
+    with pytest.raises(RuntimeErrorBase):prepare(e)
+    assert journal.db.total_changes==before and e.driver.definitions.read(e.e.operation)==original
+    assert [tuple(row) for row in journal.db.execute('SELECT * FROM vm_tap_ifindices')]==claims
+    assert json.loads(journal.db.execute('SELECT payload FROM vm_tap_intents WHERE id=?',(e.e.operation,)).fetchone()[0])==value
     assert e.e.state['starts']==e.e.state['resumes']==1
 
 
