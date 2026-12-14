@@ -1,0 +1,13 @@
+id: 20261214-092614-redact-localized-snmp-user-keys-from-nos
+type: security
+title: Redact localized SNMP user keys from NOS console evidence
+description: Remove complete snmp-server user credential lines, including authentication
+  and privacy keys, from native console results and both text and hexadecimal transcripts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

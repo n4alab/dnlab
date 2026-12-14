@@ -4,7 +4,10 @@ import re
 import time
 
 
-_PROMPT = re.compile(r'^[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#][ \t]*$', re.MULTILINE)
+_NXOS_LOG = (r'20\d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '
+             r'\d{1,2} \d{2}:\d{2}:\d{2} [A-Za-z0-9_.-]+ '
+             r'%\$ VDC-\d+ %\$ %[A-Z0-9_-]+:')
+_PROMPT = re.compile(r'^[A-Za-z0-9_.-]+(?:\([A-Za-z0-9_.-]+\))?[>#][ \t]*(?=$|'+_NXOS_LOG+r')', re.MULTILINE)
 
 
 def safe_console_text(text, *, secrets=()):
@@ -12,7 +15,7 @@ def safe_console_text(text, *, secrets=()):
     for secret in secrets:
         if secret:text=text.replace(secret,'[REDACTED]')
     # Config output can expose password hashes even when login disables echo.
-    pattern=r'(?im)^(\s*(?:(?:username\s+\S+[^\r\n]*?\s+|enable\s+)(?:password|secret)|(?:snmp-server\s+community|tacacs-server\s+key|radius-server\s+key)|(?:password|secret))\b)[^\r\n]*'
+    pattern=r'(?im)^(\s*(?:(?:username\s+\S+[^\r\n]*?\s+|enable\s+)(?:password|secret)|(?:snmp-server\s+(?:community|user)|tacacs-server\s+key|radius-server\s+key)|(?:password|secret))\b)[^\r\n]*'
     return re.sub(pattern,lambda match:match[1]+' [REDACTED]',text)
 
 

@@ -199,3 +199,33 @@ def test_serial_configuration_response_redacts_password_hash_and_input():
     assert secret not in result and secret not in json.dumps(records)
     assert secret.encode().hex() not in json.dumps(records)
     assert 'username admin password [REDACTED]' in result
+
+
+@pytest.mark.parametrize('fragmented',[False,True])
+def test_actual_nxos_prompt_followed_by_inline_syslog_completes_command(fragmented):
+    from vios_port_mapping import serial_command
+    packet=(b'show startup-config\r\ninterface mgmt0\r\n ip address 198.18.56.1/30\r\n'
+        b'\rdnlabnx1234# 2026 Dec 14 09:22:19 dnlabnx1234 %$ VDC-1 %$ %PLATFORM-2-MOD_DETECT: Module 1 detected\r\n')
+    cut=packet.index(b'2026')+6
+    serial=Serial([packet[:cut],packet[cut:]] if fragmented else [packet]);records=[]
+    assert 'Module 1 detected' in serial_command(serial,'show startup-config',record=records.append)
+    assert serial.sent==[b'show startup-config\r']
+
+
+@pytest.mark.parametrize('suffix',[b'not a syslog line',b'2026 Dec 14 09:22:19 host arbitrary text'])
+def test_prompt_with_unrecognized_inline_text_is_not_completion(suffix):
+    from vios_port_mapping import serial_command
+    serial=Serial([b'show startup-config\r\nhost# '+suffix]);records=[]
+    with pytest.raises(RuntimeError):serial_command(serial,'show startup-config',record=records.append)
+
+
+def test_snmp_user_localized_auth_and_priv_keys_are_redacted():
+    from vios_port_mapping import serial_command
+    import json
+    key1='A1'*16;key2='B2'*16
+    output='show startup-config\r\nsnmp-server user admin network-admin auth md5 '+key1+' priv aes-128 '+key2+' localizedV2key\r\nswitch# '
+    records=[];value=serial_command(Serial([output.encode()]),'show startup-config',record=records.append)
+    text=json.dumps(records)
+    assert key1 not in value and key2 not in value and key1 not in text and key2 not in text
+    assert key1.encode().hex() not in text and key2.encode().hex() not in text
+    assert 'snmp-server user [REDACTED]' in value

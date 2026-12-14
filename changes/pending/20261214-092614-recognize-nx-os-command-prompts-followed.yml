@@ -1,0 +1,14 @@
+id: 20261214-092614-recognize-nx-os-command-prompts-followed
+type: bugfix
+title: Recognize NX-OS command prompts followed by inline syslog
+description: Accept a completed native serial command when its prompt is immediately
+  followed by the observed structured NX-OS syslog format. Keep command echo requirements
+  and reject arbitrary text after a prompt.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
