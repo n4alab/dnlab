@@ -86,6 +86,15 @@ class DirectoryVMStorage(VMStorage):
         return self._owner(value,mutating=mutating)
 
     def _check(self, value, *, mutate):
-        self._owner(value,mutating=mutate)
-        super()._check(value,mutate=mutate)
-        self._owner(value,mutating=mutate)
+        # Allocation admission itself is readonly, including when it guards
+        # a later mutation. Never retain this proof into formatter creation
+        # or a journal checkpoint; every subsequent admission starts fresh.
+        from .vm_managed_save import host_restore_binding
+        with self.journal.execution_lock:
+            definition=self.definitions.read(value['id'])
+            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+                observation=getattr(self.writers,'observe_layout',None)
+                with observation(definition) if callable(observation) else nullcontext():
+                    self._owner(value,mutating=mutate)
+                    super()._check(value,mutate=mutate)
+                    self._owner(value,mutating=mutate)

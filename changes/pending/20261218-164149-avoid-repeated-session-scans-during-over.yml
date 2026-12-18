@@ -1,0 +1,14 @@
+id: 20261218-164149-avoid-repeated-session-scans-during-over
+type: bugfix
+title: Avoid repeated session scans during overlay admission
+description: Bracket each read-only allocation preflight with fresh session and writer
+  observations while keeping formatter execution and journal changes outside the borrowed
+  proof.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

@@ -70,6 +70,34 @@ def test_standalone_disk_observation_brackets_the_full_session_only_once(storage
     assert driver.observe(operation)==ready and len(calls)==4
 
 
+def test_allocation_admission_brackets_session_without_borrowing_into_create(storage,monkeypatch):
+    driver,operation,state,_,_,_,definitions,_=storage
+    calls=[];observe=definitions.session.observe;create=driver.files.create
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(definitions.session,'observe',counted)
+    driver._check(driver.read(operation),mutate=True)
+    assert len(calls)==2 and state['creates']==0
+    def checked_create(item,operation):
+        definitions.session.require_mutation()
+        return create(item,operation)
+    monkeypatch.setattr(driver.files,'create',checked_create)
+    assert driver.apply(operation)['phase']=='ready' and state['creates']==1
+
+
+def test_session_change_during_allocation_admission_prevents_formatter(storage,monkeypatch):
+    driver,operation,state,_,_,_,definitions,_=storage
+    observe=definitions.session.observe;assets=driver.assets;drift=[]
+    def changed():
+        value=deepcopy(observe())
+        if drift:value['daemon']['start_ticks']+=1
+        return value
+    def during_read(value):drift.append(True);return assets(value)
+    monkeypatch.setattr(definitions.session,'observe',changed)
+    driver.assets=during_read;before=driver.read(operation)
+    with pytest.raises(Conflict,match='session generation changed'):driver.apply(operation)
+    assert driver.read(operation)==before and state['creates']==state['recovers']==0
+
+
 def test_session_change_at_end_of_standalone_disk_read_preserves_resources(storage,monkeypatch):
     driver,operation,state,_,_,_,definitions,_=storage;ready=driver.apply(operation)
     files=deepcopy(state['files']);observe=definitions.session.observe;assets=driver.assets;drift=[]
