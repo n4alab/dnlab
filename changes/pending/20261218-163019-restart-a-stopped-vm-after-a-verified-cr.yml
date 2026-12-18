@@ -1,0 +1,14 @@
+id: 20261218-163019-restart-a-stopped-vm-after-a-verified-cr
+type: bugfix
+title: Restart a stopped VM after a verified crash and collector loss
+description: Reuse the completed original exit receipt and preserve the observation
+  gap before an explicit same-disk restart, without claiming guest shutdown or a running
+  process.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

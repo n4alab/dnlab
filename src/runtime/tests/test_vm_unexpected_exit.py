@@ -12,6 +12,8 @@ from test_vm_shutdown import (
     definition, template, instance,
 )
 from test_vm_restart import next_process
+from test_vm_reconciled_restart import fresh_collector
+from dnlab_runtime.vm_running_observation import VMStoppedObservation
 
 
 @pytest.fixture
@@ -123,3 +125,43 @@ def test_retirement_keeps_crash_receipt_without_claiming_guest_shutdown(crash):
     assert retired['phase']=='retired' and retired['shutdown']==result
     assert retired['shutdown']['proof']['guest_shutdown_verified'] is False
     assert e.storage.observe(e.p.events.operation)['phase']=='ready' and e.files['creates']==1
+
+
+def test_stopped_crash_can_restart_after_collector_loss_without_running_claims(crash,monkeypatch):
+    e=crash;result=complete_crash(e)
+    disk=deepcopy(e.storage.read(e.p.events.operation))
+    observation=VMStoppedObservation(e.p.driver.definitions,e.running)
+    assert observation.interval['kind']=='reobserved-stopped-vm-v1'
+    assert not hasattr(observation,'_instance') and not hasattr(observation,'observer')
+    driver,source=fresh_collector(e,monkeypatch)
+    prepared=driver.prepare_restart(e.p.events.operation,'8'*32,observation=observation)
+    boundary=prepared['boot_history'][-1]
+    assert boundary['shutdown']==result['proof']
+    assert boundary['events']['kind']=='reconciled-original-exit-v1'
+    assert boundary['events']['historical_continuity_verified'] is False
+    assert e.p.events.state['starts']==1
+    running=driver.apply(e.p.events.operation)
+    assert running['boot']['phase']=='running' and e.p.events.state['starts']==2
+    assert e.storage.read(e.p.events.operation)==disk and e.files['creates']==1
+
+
+def test_stopped_observation_requires_completed_original_exit(crash):
+    e=crash
+    with pytest.raises(RuntimeErrorBase):VMStoppedObservation(e.p.driver.definitions,e.running)
+    assert e.p.events.state['starts']==1 and e.control['calls']==0
+
+
+@pytest.mark.parametrize('change',['domain','proof','interval'])
+def test_stopped_observation_rejects_changes_before_restart(crash,monkeypatch,change):
+    e=crash;complete_crash(e)
+    observation=VMStoppedObservation(e.p.driver.definitions,e.running)
+    driver,_=fresh_collector(e,monkeypatch)
+    before=driver.definitions.read(e.p.events.operation)
+    if change=='domain':
+        e.p.events.state['domains'][e.running['birth']['uuid']].active=1
+    elif change=='proof':observation.exit_proof['guest_shutdown_verified']=True
+    else:observation.interval['historical_continuity_verified']=True
+    with pytest.raises(RuntimeErrorBase):
+        driver.prepare_restart(e.p.events.operation,'8'*32,observation=observation)
+    assert driver.definitions.read(e.p.events.operation)==before
+    assert e.p.events.state['starts']==1 and e.files['creates']==1

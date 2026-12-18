@@ -434,12 +434,16 @@ class ReobservedTapEndpoints:
             else:restored.pop('boot_history',None)
             require(restored==self.original and entry['resources']==self.handoff
                     and entry['next_source_id']==definition['boot']['source_id']
-                    and entry['events'].get('kind')=='reconciled-ordinary-shutdown-v1'
+                    and entry['events'].get('kind') in ('reconciled-ordinary-shutdown-v1','reconciled-original-exit-v1')
                     and entry['events']['interval']==self.interval(),
                     'original reconciled TAP restart intent differs')
             shutdown=read_shutdown(self.journal,entry['shutdown_id'])
+            kind=('reconciled-ordinary-shutdown-v1'
+                  if shutdown['proof']['kind']=='ordinary-qemu-shutdown-v1'
+                  else 'reconciled-original-exit-v1')
             require(shutdown['phase']=='completed' and shutdown['original']==self.original
-                    and shutdown['proof']==entry['shutdown'], 'original TAP predecessor exit differs')
+                    and shutdown['proof']==entry['shutdown'] and entry['events']['kind']==kind,
+                    'original TAP predecessor exit differs')
             saved=deepcopy(value);saved.update(phase=self.handoff['phase'],acquisition=self.handoff['acquisition'])
             saved.pop('observation_interval',None)
             if 'observation_interval' in self.handoff:saved['observation_interval']=deepcopy(self.handoff['observation_interval'])

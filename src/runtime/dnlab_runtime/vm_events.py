@@ -74,7 +74,8 @@ class VMEventTracker:
                 'original explicit reconciled successor required')
         history=value.get('boot_history',[])
         reconciled=[item for item in history if item['events'].get('kind') in
-                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1')]
+                    ('reconciled-ordinary-shutdown-v1','reconciled-original-exit-v1',
+                     'reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1')]
         require(reconciled and reconciled[-1]['events']['new_tracker_id']==self.monitor_id
                 and reconciled[-1]['events']['historical_continuity_verified'] is False
                 and history[-1]['next_source_id']==stream_id,
@@ -101,6 +102,11 @@ class VMEventTracker:
                         'original host-ended predecessor differs')
                 continue
             shutdown=read_shutdown(self.journal,item['shutdown_id'])
+            kind=('reconciled-ordinary-shutdown-v1'
+                  if shutdown['proof']['kind']=='ordinary-qemu-shutdown-v1'
+                  else 'reconciled-original-exit-v1')
+            require(item['events'].get('kind')==kind,
+                    'reconciled predecessor exit classification differs')
             require(shutdown['phase']=='completed' and shutdown['proof']==item['shutdown']
                     and shutdown['birth']==birth and shutdown['original']['boot']==item['boot']
                     and shutdown['original']['request_fingerprint']==value['request_fingerprint']

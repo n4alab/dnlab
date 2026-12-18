@@ -274,14 +274,14 @@ class LibvirtBootEvents:
                                 (canonical(source),fingerprint(source),source['id']))
 
     def reconciled_restart_boundary(self, value, shutdown, observation):
-        """Begin a fresh feed after a proven ordinary exit, retaining the gap."""
-        from .vm_running_observation import VMRunningObservation
+        """Begin a fresh feed after a proven original exit, retaining the gap."""
+        from .vm_running_observation import VMRunningObservation, VMStoppedObservation
         from .vm_shutdown import stopped_proof
-        require(isinstance(observation,VMRunningObservation)
+        require(isinstance(observation,(VMRunningObservation,VMStoppedObservation))
                 and observation.definitions is self.definitions and observation.original==value,
                 'original reobserved VM capability required')
         observation._current(value)
-        require(stopped_proof(self.definitions,value)==shutdown,'original durable ordinary shutdown required')
+        require(stopped_proof(self.definitions,value)==shutdown,'original durable exit required')
         source=self._stored_source(value['boot']['source_id']);tracked=self.tracker.read(source['id'])
         old_armed=dict(self._armed_ack(source),collector_id=source['collector_id'])
         old_active=dict(self._active_ack(source),collector_id=source['collector_id'])
@@ -307,7 +307,9 @@ class LibvirtBootEvents:
                 require(event['kind']=='lifecycle' and event['event'] in (5,6),
                         'unexpected VM action in new stopped observation interval')
         observation._current(value)
-        return dict(kind='reconciled-ordinary-shutdown-v1',feed_id=self.feed.id,collector_id=self.id,
+        kind=('reconciled-ordinary-shutdown-v1' if shutdown['kind']=='ordinary-qemu-shutdown-v1'
+              else 'reconciled-original-exit-v1')
+        return dict(kind=kind,feed_id=self.feed.id,collector_id=self.id,
             epoch_sha256=self.epoch,new_tracker_id=self.tracker.monitor_id,cursor=cursor,
             source_sha256=fingerprint(source),tracker_sha256=fingerprint(tracked),
             shutdown_sha256=fingerprint(shutdown),interval=deepcopy(observation.interval),
@@ -316,7 +318,9 @@ class LibvirtBootEvents:
     def commit_reconciled_restart(self, value, shutdown, boundary, next_source_id):
         """Close old records by exit proof, never by fabricated old events."""
         from .vm_shutdown import stopped_proof
-        require(self.journal.db.in_transaction and boundary['kind']=='reconciled-ordinary-shutdown-v1'
+        kind=('reconciled-ordinary-shutdown-v1' if shutdown['kind']=='ordinary-qemu-shutdown-v1'
+              else 'reconciled-original-exit-v1')
+        require(self.journal.db.in_transaction and boundary['kind']==kind
                 and boundary['historical_continuity_verified'] is False
                 and self._feed()['cursor']==boundary['cursor']
                 and boundary['feed_id']==self.feed.id and boundary['collector_id']==self.id
@@ -331,7 +335,7 @@ class LibvirtBootEvents:
         require(fingerprint(source)==boundary['source_sha256']
                 and fingerprint(tracked)==boundary['tracker_sha256'],
                 'historical source changed before reconciled restart')
-        reason='qualified ordinary shutdown after collector loss; historical gap retained'
+        reason='qualified original exit after collector loss; historical gap retained'
         tracked.update(phase='stopped',reason=reason,successor_source_id=next_source_id,guest_readiness='unknown')
         self.tracker._save(source['id'],tracked)
         # Keep the old feed, epoch, monitor and cursor. Only its known exited
@@ -420,7 +424,8 @@ class LibvirtBootEvents:
                 prior=self.journal.db.execute('SELECT id FROM vm_libvirt_boot_sources WHERE domain_uuid=?',
                                              (source['birth']['uuid'],)).fetchall()
                 reconciled=any(item['events'].get('kind') in
-                    ('reconciled-ordinary-shutdown-v1','reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1') for item in previous)
+                    ('reconciled-ordinary-shutdown-v1','reconciled-original-exit-v1',
+                     'reconciled-host-managed-save-v1','reconciled-host-cold-boot-v1') for item in previous)
                 if reconciled:self.tracker.reconciled_predecessors(source['id'],source['birth'])
                 require({row['id'] for row in prior}=={item['boot']['source_id'] for item in previous}
                         and all((self._stored_source(row['id']) if reconciled else self.read(row['id']))['phase']=='stopped' for row in prior)

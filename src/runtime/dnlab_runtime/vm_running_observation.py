@@ -1,8 +1,9 @@
-"""Continue observation of an owned running VM after collector loss.
+"""Observe an owned running or proven-stopped VM after collector loss.
 
 This capability exposes only the observation interface used by console and
 ordinary shutdown. It cannot define, start, resume or recreate a collector.
-The original definition/process receipts stay immutable. The caller retains
+The stopped capability grants only inactive-definition and durable-exit checks.
+The original definition/process receipts stay immutable. The running caller retains
 the new TAP subscription and qualifies all resources through the existing
 definition preflight, including the single-writer census.
 """
@@ -12,6 +13,39 @@ from .backend_reservations import available
 from .manifest import fingerprint
 from .vm_boot import VMBootDriver
 from .vm_template import fields, require
+
+
+class VMStoppedObservation:
+    """Current inactive definition backed by an already durable original exit.
+
+    This grants no running-process, console or acquired-TAP capability. The
+    restart driver still performs its complete resource/writer admission.
+    """
+    _domain = VMBootDriver._domain
+    _inactive = VMBootDriver._inactive
+
+    def __init__(self, definitions, original):
+        from .vm_shutdown import stopped_proof
+        self.definitions = definitions
+        self.original = deepcopy(original)
+        self.original_sha256 = fingerprint(original)
+        self.exit_proof = deepcopy(stopped_proof(definitions, original))
+        self.interval = dict(kind='reobserved-stopped-vm-v1',
+            original_sha256=self.original_sha256, exit_sha256=fingerprint(self.exit_proof),
+            historical_continuity_verified=False)
+        self.interval_sha256 = fingerprint(self.interval)
+        self._current(original)
+
+    def _current(self, value):
+        from .vm_shutdown import stopped_proof
+        require(value == self.original and fingerprint(self.original) == self.original_sha256
+                and self.definitions.read(value['birth']['creator_operation_id']) == self.original
+                and fingerprint(self.interval) == self.interval_sha256
+                and stopped_proof(self.definitions, value) == self.exit_proof,
+                'original durable stopped VM observation changed')
+        self.definitions._fence(value)
+        self.definitions._session(value)
+        self._inactive(value)
 
 
 class VMRunningObservation:
