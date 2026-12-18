@@ -1,0 +1,15 @@
+id: 20261218-155136-observe-owned-qemu-crashes-without-claim
+type: feature
+title: Observe owned QEMU crashes without claiming guest shutdown
+description: An exit observer retains the original live-acquired pidfd, validates
+  libvirt crash state and publishes a distinct receipt without signals or shutdown
+  commands. Subsequent restart or retirement remains explicit and preserves the writable
+  disk.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

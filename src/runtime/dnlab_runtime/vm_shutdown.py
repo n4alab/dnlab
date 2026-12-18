@@ -14,11 +14,18 @@ import re
 
 from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
-from .vm_shutdown_observation import VMShutdownObservation, VMStopObservation
+from .vm_shutdown_observation import VMShutdownObservation, VMStopObservation, VMUnexpectedExitObservation
 from .vm_template import digest, fields, require
 
 SHUTDOWN_FIELDS = ('id','definition_id','birth','original','original_sha256','capability',
                    'witness','phase','request_ack','proof','error_type')
+
+
+def _observation(method):
+    types = {'acpi':VMShutdownObservation,'openwrt-serial-poweroff':VMShutdownObservation,
+             'libvirt-sigterm':VMStopObservation,'observe-qemu-crash':VMUnexpectedExitObservation}
+    require(method in types, 'unknown VM exit operation method')
+    return types[method]
 
 
 def _reference(reference, value):
@@ -65,8 +72,9 @@ def _active_reference(value):
 
 
 def _capability(value, original, method='acpi'):
-    if method in ('libvirt-sigterm','openwrt-serial-poweroff'):
+    if method in ('libvirt-sigterm','openwrt-serial-poweroff','observe-qemu-crash'):
         label=('explicit original SIGTERM-only stop policy' if method=='libvirt-sigterm'
+               else 'explicit original QEMU crash observation policy' if method=='observe-qemu-crash'
                else 'explicit original OpenWrt serial poweroff policy')
         fields(value,('method','template_sha256','policy_sha256','explicit'),label)
         require(value['method'] == method and value['explicit'] is True
@@ -88,7 +96,7 @@ def _read(journal, operation):
     fields(value,names,'VM shutdown intent')
     original = value['original'];reference = value['witness']
     method = value['capability'].get('method')
-    observation = VMStopObservation if method == 'libvirt-sigterm' else VMShutdownObservation
+    observation = _observation(method)
     record = validate_process_record(original['boot']['process_record'])
     require(value['id'] == operation and fingerprint(value) == row['fingerprint']
             and value['definition_id'] == row['definition_id'] == value['birth']['creator_operation_id']
@@ -101,6 +109,8 @@ def _read(journal, operation):
     _reference(reference,value)
     reference = _active_reference(value)
     ack = value['request_ack']
+    if method == 'observe-qemu-crash':
+        require(ack is None, 'QEMU crash observation cannot acknowledge a shutdown request')
     require((ack is None or (type(ack) is dict and set(ack) == {'return_code'}
                             and type(ack['return_code']) is int and ack['return_code'] == 0))
             and (value['phase'] != 'prepared' or value['request_ack'] is None), 'original ACPI acknowledgement differs')
@@ -150,7 +160,7 @@ def stopped_proof(definitions, original, *, required=True):
         return deepcopy(value['proof'])
     require(retirement is None or retirement['phase'] != 'retired',
             'retired VM definition reappeared')
-    observation = VMStopObservation if value['capability']['method'] == 'libvirt-sigterm' else VMShutdownObservation
+    observation = _observation(value['capability']['method'])
     require(observation._ordinary_state(domain)
             and definitions._ack(original,domain) == original['ack'], 'original stopped VM definition changed')
     return deepcopy(value['proof'])
@@ -355,6 +365,38 @@ class VMShutdownDriver:
                         current['request_ack'] = {'return_code':0};self._write(current)
                     value = self.read(operation)
                 # Requested includes a lost reply: only observe, never resend.
+                return self._complete(value,witness)
+            except Exception as error:
+                self._record_error(operation,error)
+                raise
+
+
+class VMUnexpectedExitDriver(VMShutdownDriver):
+    """Publish an observed crash under the existing original exit intent.
+
+    Prepare while the original QEMU is live and keep its pidfd. Apply only
+    observes: no guest/hypervisor request, signal or automatic restart exists.
+    A completed receipt permits a separately requested disk-preserving restart
+    or retirement; it never certifies guest flush or ordinary shutdown.
+    """
+    METHOD = 'observe-qemu-crash'
+    OBSERVATION = VMUnexpectedExitObservation
+
+    def _request(self, domain):
+        raise AssertionError('QEMU crash observation must not issue a request')
+
+    def apply(self, operation, witness=None):
+        with self.journal.execution_lock:
+            value = self.read(operation)
+            if value['phase']=='completed':return super().apply(operation)
+            try:
+                self._source(value);self._witness(value,witness)
+                if value['phase']=='prepared':
+                    with self.journal.transaction():
+                        current=self.read(operation);self._source(current);self._witness(current,witness)
+                        require(current['phase']=='prepared','original crash observation checkpoint changed')
+                        current['phase']='requested';self._write(current)
+                    value=self.read(operation)
                 return self._complete(value,witness)
             except Exception as error:
                 self._record_error(operation,error)

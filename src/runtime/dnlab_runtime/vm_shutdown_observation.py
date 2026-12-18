@@ -41,8 +41,8 @@ class VMShutdownObservation:
             require(exited == dict(reference=reference, process=original['boot']['process_record']['process'], exited=True),
                     'original QEMU exit proof differs')
             domain = self.definitions.connection.lookupByUUIDString(original['birth']['uuid'])
-            # The default requires guest shutdown. The explicit Stop VD
-            # subclass has a separate reason and never reports guest shutdown.
+            # Each observer requires its own exact exit reason. Hypervisor
+            # stop and crash receipts never report ordinary guest shutdown.
             require(self._ordinary_state(domain) and self.definitions._ack(original,domain) == original['ack'],
                     self.STATE_ERROR)
             self.definitions._session(original)
@@ -69,3 +69,22 @@ class VMStopObservation(VMShutdownObservation):
         # SIGTERM-only intent and held pidfd exit witness.
         return (type(state) in (tuple,list) and len(state) == 2
                 and all(type(item) is int for item in state) and tuple(state) == (5,2))
+
+
+class VMUnexpectedExitObservation(VMShutdownObservation):
+    """An original QEMU crash is neither guest shutdown nor a stop request.
+
+    libvirt's VIR_DOMAIN_SHUTOFF_CRASHED is distinct from SHUTDOWN/DESTROYED:
+    https://libvirt.org/html/libvirt-libvirt-domain.html#virDomainShutoffReason
+    The inherited observation still requires the originally held exit witness,
+    unchanged definition, configuration and current dedicated session.
+    """
+    KIND, REASON = 'unexpected-qemu-exit-v1', 'qemu-crash'
+    EXTRA = dict(guest_shutdown_verified=False,guest_flush_verified=False)
+    STATE_ERROR = 'original domain did not report QEMU crash'
+
+    @staticmethod
+    def _ordinary_state(domain):
+        state = domain.state(0)
+        return (type(state) in (tuple,list) and len(state) == 2
+                and all(type(item) is int for item in state) and tuple(state) == (5,3))

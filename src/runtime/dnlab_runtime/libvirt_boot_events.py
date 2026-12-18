@@ -266,10 +266,10 @@ class LibvirtBootEvents:
         require(self._definition(source)==value and fingerprint(source)==boundary['source_sha256']
                 and fingerprint(tracked)==boundary['tracker_sha256'],
                 'original restart source changed before commit')
-        tracked.update(phase='stopped',reason='qualified shutdown before next boot',
+        tracked.update(phase='stopped',reason='qualified original exit before next boot',
                        successor_source_id=next_source_id,guest_readiness='unknown')
         self.tracker._save(source['id'],tracked)
-        source.update(phase='stopped',cursor=boundary['cursor'],reason='qualified shutdown before next boot')
+        source.update(phase='stopped',cursor=boundary['cursor'],reason='qualified original exit before next boot')
         self.journal.db.execute('UPDATE vm_libvirt_boot_sources SET payload=?,fingerprint=? WHERE id=?',
                                 (canonical(source),fingerprint(source),source['id']))
 
