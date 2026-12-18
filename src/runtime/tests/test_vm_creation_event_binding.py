@@ -1,6 +1,7 @@
 """Event anchor -> fixed QMP -> kernel proc files -> durable boot, no host I/O."""
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,8 +13,15 @@ from dnlab_runtime.qemu_process import PinnedQEMUProcess
 from dnlab_runtime.vm_writer_census import SessionWriterCensus, UNITS
 from dnlab_runtime.vm_qemu_creation import VMQEMUCreation
 from test_vm_storage import make_storage
-from test_libvirt_boot_events import event_boot, boot, definition, template, instance
+from test_libvirt_boot_events import event_boot, boot, definition as original_definition, template, instance
 from test_qemu_creation_process import creation, process, observer
+
+@pytest.fixture
+def definition(template,instance,tmp_path):
+    # Keep one host identity also when another module imports this pipeline.
+    # A different daemon boot legitimately invokes previous-boot recovery checks.
+    yield from original_definition.__wrapped__(template,instance,tmp_path,
+        request=SimpleNamespace(param='synthetic-boot'))
 
 
 @pytest.fixture

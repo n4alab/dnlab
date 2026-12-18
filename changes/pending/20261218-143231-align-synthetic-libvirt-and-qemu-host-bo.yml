@@ -1,0 +1,15 @@
+id: 20261218-143231-align-synthetic-libvirt-and-qemu-host-bo
+type: none
+title: Align synthetic libvirt and QEMU host boot identities
+description: Creation-event binding fixtures now use one boot identity for the dedicated
+  daemon and synthetic proc tree, preserving previous-boot writer recovery checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
+reason: Test-only correction of inconsistent host identities exposed by the full VM
+  regression; production ownership and recovery validation are unchanged.
