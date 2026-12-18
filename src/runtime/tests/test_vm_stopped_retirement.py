@@ -86,6 +86,53 @@ def test_reappearing_retired_domain_blocks_writer_absence(stopped):
     assert e.control['undefines'] == 1
 
 
+@pytest.mark.parametrize('fault',[None,'uuid','name','shutdown','retirement','foreign-process','reappears-at-end'])
+def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkeypatch,fault):
+    e=stopped;definitions=e.driver.definitions;journal=definitions.journal
+    domain=e.p.events.state['domains'][e.running['birth']['uuid']]
+    e.retire.prepare('retire-stopped',e.p.events.operation)
+    e.retire.apply('retire-stopped')
+    current=definitions.read(e.p.events.operation);census=e.storage.writers
+    # The caller's current session is independently qualified. Keep the genuine
+    # boot/exit/retirement records unchanged as previous-boot historical data.
+    session=deepcopy(definitions.session.proof());session['daemon']['boot_id']='next-host-boot'
+    monkeypatch.setattr(definitions,'_session',lambda value:deepcopy(session))
+    monkeypatch.setattr(definitions.session,'proof',lambda:deepcopy(session))
+    services=deepcopy(census.services)
+    for service in services.values():service['boot_id']=session['daemon']['boot_id']
+    from dnlab_runtime.vm_writer_census import SessionWriterCensus
+    census=SessionWriterCensus(definitions,inventory=census.inventory,services=services,
+        observe_services=lambda:deepcopy(services),observer=census.observer)
+    if fault=='uuid':e.p.events.state['domains'][current['birth']['uuid']]=domain
+    if fault=='name':monkeypatch.setattr(definitions.connection,'lookupByName',lambda name:domain)
+    if fault=='shutdown':
+        value=e.driver.read(e.operation);value['phase']='requested'
+        with journal.transaction():e.driver._write(value)
+    if fault=='retirement':
+        value=e.retire.read('retire-stopped');value['phase']='undefine_requested'
+        with journal.transaction():e.retire._save(value)
+    if fault=='foreign-process':
+        e.control['extra']=[dict(pid=60000,uids=[1001]*4,gids=[1001]*4,groups=[])]
+    if fault=='reappears-at-end':
+        original=census.inventory;calls=[]
+        def inventory():
+            calls.append(True)
+            if len(calls)==2:e.p.events.state['domains'][current['birth']['uuid']]=domain
+            return original()
+        census.inventory=inventory
+    source=dict(id=e.p.events.operation,birth=current['birth'],definition_sha256=current['request_fingerprint'])
+    before=journal.db.total_changes
+    if fault:
+        reason={'uuid':'UUID or name is occupied','name':'UUID or name is occupied',
+            'shutdown':'unexpected early VM shutdown completion',
+            'retirement':'unexpected early definition absence receipt',
+            'foreign-process':'unqualified process','reappears-at-end':'UUID or name is occupied'}
+        with pytest.raises(RuntimeErrorBase,match=reason[fault]):census(source)
+    else:assert census(source)==[]
+    assert journal.db.total_changes==before and definitions.read(e.p.events.operation)==current
+    assert e.control['calls']==e.control['undefines']==1
+
+
 @pytest.mark.parametrize('fault',['writer','overlay','shutdown','boot'])
 def test_changed_original_resources_or_history_prevents_undefine(stopped,fault):
     e = stopped;definitions = e.driver.definitions

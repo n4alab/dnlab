@@ -1,0 +1,15 @@
+id: 20261218-150921-preserve-completed-vm-retirements-across
+type: bugfix
+title: Preserve completed VM retirements across host boots
+description: The dedicated writer census reuses authenticated shutdown and retirement
+  receipts and rechecks UUID/name absence, so retired previous-boot domains do not
+  block unrelated VM operations. Foreign processes and reappearing domains remain
+  conflicts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

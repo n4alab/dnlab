@@ -139,6 +139,23 @@ class SessionWriterCensus:
                 and self.definitions._ack(value, domain) == value['ack'],
                 'uncertain QEMU creation requires original boot recovery')
 
+    def _retired_absence(self, value):
+        """Reuse a completed retirement without reusing its historical PID."""
+        from .vm_definition import creation_acknowledgement
+        from .vm_definition_retirement import StoppedDefinitionRetirement, stopped_retirement_lineage
+        from .vm_shutdown import _read
+        row = self.journal.db.execute(
+            'SELECT id FROM vm_shutdown_intents WHERE definition_id=? AND boot_source_id=?',
+            (value['birth']['creator_operation_id'],value['boot']['source_id'])).fetchone()
+        require(row is not None, 'retired VM requires original shutdown receipt')
+        shutdown = _read(self.journal,row['id'])
+        receipt = stopped_retirement_lineage(self.definitions,value,shutdown['original'],shutdown)
+        require(value['phase']=='retired' and receipt['phase']=='retired',
+                'completed original VM retirement required')
+        reader = StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement)
+        reader.definitions = self.definitions
+        reader._absent(self.definitions.connection,creation_acknowledgement(value))
+
     @contextmanager
     def observe_layout(self, definition):
         """Bracket one readonly resource pass with two complete censuses.
@@ -196,7 +213,7 @@ class SessionWriterCensus:
                 candidates[item['pid']] = item
             require(all(candidates.get(pid)==value for pid,value in services.items()),
                     'original dedicated daemon missing or credentials changed')
-            qemu = {};writers = [];observers = [];inactive_starts = [];stopped = [];host_ended = []
+            qemu = {};writers = [];observers = [];inactive_starts = [];stopped = [];host_ended = [];retired = []
             for value in values.values():
                 boot = value.get('boot')
                 if not boot:continue
@@ -222,6 +239,9 @@ class SessionWriterCensus:
                         and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
                         and reference.get('process_sha256')==fingerprint(record['process']),
                         'original unique QEMU writer receipt required')
+                if value['phase']=='retired':
+                    self._retired_absence(value);retired.append(value)
+                    continue
                 if record['process']['boot_id'] != session_proof['daemon']['boot_id']:
                     # A previous-boot PID/pidfd is historical data. An owned,
                     # currently inactive domain is not a current disk writer.
@@ -252,6 +272,7 @@ class SessionWriterCensus:
                 require(observe(birth)==proof, 'QEMU writer changed during session census')
             for value in inactive_starts+host_ended:self._inactive_start(value)
             for value in stopped:stopped_proof(self.definitions,value)
+            for value in retired:self._retired_absence(value)
             self._services(session_proof=session_proof)
             self.definitions._session(values[operation])
             require(self._definitions()==values, 'VM generation changed during writer census')
