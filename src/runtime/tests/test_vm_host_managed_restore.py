@@ -268,6 +268,56 @@ def test_restored_boot_uses_new_collector_without_inventing_guest_stop(interrupt
     assert state['starts']==state['resumes']==2
 
 
+@pytest.mark.parametrize('phase',['prepared','arming_requested'])
+@pytest.mark.parametrize('fault',[None,'controller','kernel','writers','save','armed-source'])
+def test_unstarted_restore_reobserves_original_retained_taps_without_recreation(
+        interrupted,definition,phase,fault):
+    from test_vm_persistent_taps import persistent_case
+    from dnlab_runtime.vm_managed_save import reobserve_prepared_restore
+    e=interrupted;prepare(e);definitions=e.driver.definitions
+    taps=persistent_case(definition)
+    scope=dict(boot_id=CURRENT_BOOT,**e.context['namespaces']['net'])
+    taps.state['scope']=scope
+    taps.taps.preflight=lambda value:dict(definition_sha256=value['definition_sha256'],
+        session_sha256=definitions.read(value['id'])['session_sha256'],
+        context_sha256=fingerprint(scope),session_namespace_verified=True,guest_writers_absent=True)
+    taps.taps.prepare(e.e.operation,scope,taps.requests)
+    retained=taps.taps.apply(e.e.operation)
+    if phase=='arming_requested' or fault=='armed-source':
+        current=e.driver._advance(e.e.operation,'prepared','arming_requested')
+        if fault=='armed-source':e.source.arm(current)
+        else:e.driver._error(e.e.operation,ValueError('lost empty observation interval'))
+    value=definitions.read(e.e.operation)
+    feed=type(e.feed)();feed.id='c'*32;feed.queue=[];feed.sequence=feed.acknowledged=0
+    source=LibvirtBootEvents(definitions,feed,runtime=SimpleNamespace(check=lambda:dict(epoch='third-epoch')),
+        observer=e.driver.observer,clock=lambda:e.e.control['clock'],pause=e.source.pause,timeout=.03)
+    driver=VMBootDriver(definitions,source=source,capture_started=e.driver.capture_started,
+        observer=e.driver.observer,managed_save_observer=e.driver.managed_save_observer)
+    observation=deepcopy(e.observed);observation.pop('taps_absent')
+    observation['taps_retained_sha256']=fingerprint(retained)
+    if fault=='kernel':next(iter(taps.state['links'].values()))['kernel_identity']['inode']+=1
+    if fault=='writers':observation['writers_absent']=False
+    if fault=='save':observation['managed_save']['sha256']='0'*64
+    links=deepcopy(taps.state['links']);creates=taps.state['creates'];before=driver.journal.db.total_changes
+    args=dict(observe=lambda original:deepcopy(observation),
+              persistent_taps=None if fault=='controller' else taps.taps)
+    if fault:
+        with pytest.raises(RuntimeErrorBase):reobserve_prepared_restore(driver,e.e.operation,**args)
+        assert definitions.read(e.e.operation)==value and driver.journal.db.total_changes==before
+    else:
+        result=reobserve_prepared_restore(driver,e.e.operation,**args)
+        assert result['boot']['phase']=='prepared' and result['boot']['source_ack'] is None
+        assert result['boot']['source_id']==value['boot']['source_id']
+        assert result['host_restore']['events']['previous_boundary']==value['host_restore']['events']
+        assert result['host_restore']['events']['retained_taps_sha256']==fingerprint(retained)
+        if phase=='arming_requested':assert result['host_restore']['events']['unarmed_boot']==value['boot']
+        # The refreshed interval admits one fresh arm, never a QEMU start.
+        current=driver._advance(e.e.operation,'prepared','arming_requested');source.arm(current)
+        assert e.e.state['starts']==e.e.state['resumes']==1
+    assert taps.taps.read(e.e.operation)==retained and taps.state['links']==links
+    assert taps.state['creates']==creates and taps.state['deletes']==0
+
+
 def run_restore(e,driver,source,feed,monkeypatch):
     state=e.e.state;state['tracker']=source.tracker
     e.e.process.update(boot_id=CURRENT_BOOT,start_ticks=5679)

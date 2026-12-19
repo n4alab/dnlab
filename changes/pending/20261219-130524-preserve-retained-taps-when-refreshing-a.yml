@@ -1,0 +1,15 @@
+id: 20261219-130524-preserve-retained-taps-when-refreshing-a
+type: bugfix
+title: Preserve retained TAPs when refreshing an unarmed VM restore
+description: Refresh an interrupted host-restore observation only before QEMU start
+  and only when no boot source was armed. Re-observe the original persistent TAP set
+  and saved resources, preserve the previous interval and reject uncertain creators
+  or changed resources without reallocating interfaces.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

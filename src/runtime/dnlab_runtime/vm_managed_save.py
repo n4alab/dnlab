@@ -164,7 +164,7 @@ def _original_tap_reference(definitions, original, history):
 
 
 def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=None, persistent_taps=None):
-    """Refresh a lost collector only before any new TAP creator or VM start.
+    """Refresh a lost collector before any VM start or completed event arm.
 
     The VM/source ID, saved RAM and prepared endpoint requests stay fixed.
     Superseded empty observation intervals are retained inside the boundary;
@@ -177,18 +177,25 @@ def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=Non
     with journal.execution_lock:
         value=definitions.read(operation);boot=driver._boot(value)
         recovery=value.get('host_restore')
-        require(recovery is not None and boot['phase']=='prepared' and boot['source_ack'] is None
+        require(recovery is not None and boot['phase'] in ('prepared','arming_requested')
+                and boot['source_ack'] is None
                 and recovery['next_source_id']==boot['source_id'],
                 'only an unarmed original host restore can be reobserved')
         definitions._fence(value);definitions._session(value);driver._inactive(value)
         row=journal.db.execute('SELECT payload,fingerprint FROM vm_tap_intents WHERE id=?',(operation,)).fetchone()
         require(row is not None,'original prepared replacement TAP set required')
         taps=json.loads(row['payload'])
+        retained = taps.get('protocol') == 'linux-persistent-tap-v1' and taps['phase']=='retained'
         require(fingerprint(taps)==row['fingerprint'] and taps['birth']==value['birth']
-                and taps['phase']=='prepared' and all(item['phase']=='prepared' and item['proof'] is None
-                                                       for item in taps['items']),
-                'TAP creation already requested; original worker recovery required')
-        if taps.get('protocol') == 'linux-persistent-tap-v1':
+                and (retained or (taps['phase']=='prepared'
+                    and all(item['phase']=='prepared' and item['proof'] is None for item in taps['items']))),
+                'TAP creation pending; original worker recovery required')
+        if retained:
+            from .vm_taps import PersistentVMTaps
+            require(isinstance(persistent_taps,PersistentVMTaps)
+                    and persistent_taps.definitions is definitions,
+                    'original retained persistent TAP controller required')
+        elif taps.get('protocol') == 'linux-persistent-tap-v1':
             require(all(item['birth'] is None and item['progress'] == '' for item in taps['items']),
                     'persistent TAP creation already requested')
         def untouched():
@@ -201,9 +208,21 @@ def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=Non
             require(journal.db.execute('SELECT fingerprint FROM vm_tap_intents WHERE id=?',
                                         (operation,)).fetchone()[0]==row['fingerprint'],
                     'original prepared replacement TAP set changed')
+            if retained:
+                require(persistent_taps.observe(operation)==taps,
+                        'original retained replacement TAPs changed')
+        def resources():
+            observed=observe(deepcopy(recovery['original']))
+            expected=deepcopy(recovery['observation'])
+            if retained:
+                # The earlier absence is historical. Require fresh evidence
+                # of the already retained set, never claim it is still absent.
+                expected.pop('taps_absent')
+                expected['taps_retained_sha256']=fingerprint(taps)
+            require(observed==expected,
+                    'original host restore resources changed during reobservation')
         untouched()
-        require(observe(deepcopy(recovery['original']))==recovery['observation'],
-                'original host restore resources changed during reobservation')
+        resources()
         references=(list(journal.db.execute('SELECT id FROM vm_runtime_references WHERE operation_id=?',(operation,)))
                     if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vm_runtime_references'").fetchone()
                     else [])
@@ -215,7 +234,10 @@ def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=Non
             require(recovery['events']==boundary,'original prepared restore interval changed')
             return value
         boundary['previous_boundary']=deepcopy(recovery['events'])
+        if retained:boundary['retained_taps_sha256']=fingerprint(taps)
+        if boot['phase']=='arming_requested':boundary['unarmed_boot']=deepcopy(boot)
         updated=deepcopy(value);updated['host_restore']['events']=deepcopy(boundary)
+        updated['boot'].update(phase='prepared',error_type='',recovery_required=False)
         require(updated['boot_history'][-1]['next_source_id']==boot['source_id'],
                 'original prepared restore predecessor changed')
         updated['boot_history'][-1]['events']=deepcopy(boundary)
@@ -227,8 +249,7 @@ def reobserve_prepared_restore(driver, operation, *, observe, rejected_start=Non
         with journal.transaction():
             require(definitions.read(operation)==value,'original restore changed before observation refresh')
             untouched();definitions._fence(value);definitions._session(value);driver._inactive(value)
-            require(observe(deepcopy(recovery['original']))==recovery['observation'],
-                    'original restore resources changed at observation commit')
+            resources()
             untouched();definitions._fence(value)
             if old_reference:
                 require(_original_tap_reference(definitions,recovery['original'],recovery['tap_history'])==old_reference,
