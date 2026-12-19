@@ -108,18 +108,23 @@ class VMBootDriver:
         return domain
 
     def _inactive(self, value):
-        domain = self._domain(value)
-        if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
-        boot = value.get('boot', {})
-        saved = boot.get('managed_save') if boot.get('phase') in (
-            'prepared', 'arming_requested', 'armed', 'start_requested') else None
-        if saved is None:
-            if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
-        else:
-            require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
-                    and self.managed_save_observer(deepcopy(value)) == saved,
-                    'original qualified managed-save missing or changed before restore')
-        return domain
+        from .vm_managed_save import host_restore_binding
+        # This is one readonly admission, not a series of independent service
+        # censuses for UUID, XML and saved-RAM reads. The returned handle is
+        # outside the scope: createWithFlags retains its fresh mutation guard.
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+            domain = self._domain(value)
+            if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
+            boot = value.get('boot', {})
+            saved = boot.get('managed_save') if boot.get('phase') in (
+                'prepared', 'arming_requested', 'armed', 'start_requested') else None
+            if saved is None:
+                if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
+            else:
+                require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
+                        and self.managed_save_observer(deepcopy(value)) == saved,
+                        'original qualified managed-save missing or changed before restore')
+            return domain
 
     def _restored(self, value, domain):
         if 'managed_save' in self._boot(value):
@@ -257,13 +262,18 @@ class VMBootDriver:
         require(ack == expected and self.source.verify(deepcopy(ack)) is True, 'original event activation differs')
 
     def _instance(self, value, state, *, resources=True):
-        self._check(value,resources=resources); self._activation(value)
-        self._observer(value)(value['birth'])
-        domain = self._domain(value)
-        require(domain.state(0)[0] == state, 'VM CPU state differs from original boot stage')
-        self._restored(value, domain)
-        self.definitions._fence(value)
-        return domain
+        from .vm_managed_save import host_restore_binding
+        # Keep resource, event, process and state checks. Reuse this pass's
+        # session admission in nested SDK reads; refresh it at both boundaries.
+        # Never borrow it across the subsequent resume or another mutation.
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+            self._check(value,resources=resources); self._activation(value)
+            self._observer(value)(value['birth'])
+            domain = self._domain(value)
+            require(domain.state(0)[0] == state, 'VM CPU state differs from original boot stage')
+            self._restored(value, domain)
+            self.definitions._fence(value)
+            return domain
 
     def _error(self, operation_id, error):
         # Persist uncertainty even when the lab fence now blocks mutations.

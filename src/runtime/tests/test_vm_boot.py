@@ -114,6 +114,52 @@ def test_paused_boot_persists_original_process_and_events_before_resume(boot):
     assert state['calls'].count(('define',)) == 1
 
 
+@pytest.mark.parametrize('running',[False,True])
+def test_domain_admission_reuses_session_for_nested_reads_but_not_next_mutation(boot,monkeypatch,running):
+    driver,operation,state,_,_=boot
+    value=driver.apply(operation) if running else driver.prepare(operation)
+    session=driver.definitions.session;observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    domain=state['domains'][value['birth']['uuid']]
+    original=domain.state if running else domain.hasManagedSaveImage
+    def nested(self,flags):
+        for _ in range(10):driver.definitions._session(value)
+        with pytest.raises(TemplateError,match='mutation forbidden'):session.require_mutation()
+        return original(flags)
+    monkeypatch.setattr(type(domain),'state' if running else 'hasManagedSaveImage',nested)
+    result=driver._instance(value,1) if running else driver._inactive(value)
+    assert result is domain and len(calls)==2
+    session.require_mutation()
+    if running:driver._instance(value,1)
+    else:driver._inactive(value)
+    assert len(calls)==4
+
+
+@pytest.mark.parametrize('running',[False,True])
+def test_domain_admission_rejects_service_change_before_returning_handle(boot,monkeypatch,running):
+    driver,operation,state,_,_=boot
+    value=driver.apply(operation) if running else driver.prepare(operation)
+    session=driver.definitions.session;observe=session.observe;changed=[]
+    def current():
+        proof=deepcopy(observe())
+        if changed:proof['daemon']['start_ticks']+=1
+        return proof
+    monkeypatch.setattr(session,'observe',current)
+    domain=state['domains'][value['birth']['uuid']]
+    original=domain.state if running else domain.hasManagedSaveImage
+    def drift(self,flags):
+        result=original(flags);changed.append(True);return result
+    monkeypatch.setattr(type(domain),'state' if running else 'hasManagedSaveImage',drift)
+    before=driver.journal.db.total_changes;starts,resumes=state['starts'],state['resumes']
+    with pytest.raises(Conflict,match='session generation changed'):
+        if running:driver._instance(value,1)
+        else:driver._inactive(value)
+    assert driver.journal.db.total_changes==before and driver.definitions.read(operation)==value
+    assert (state['starts'],state['resumes'])==(starts,resumes)
+    session.require_mutation()
+
+
 def test_lost_start_response_retains_paused_domain_without_second_start(boot):
     driver, operation, state, _, _ = boot
     state['lost_start'] = True

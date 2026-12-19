@@ -1,0 +1,15 @@
+id: 20261219-131637-reuse-session-admission-within-native-vm
+type: change
+title: Reuse session admission within native VM domain observations
+description: Bracket each inactive or running domain observation with the existing
+  readonly session scope. Keep original domain, resources, events and process checks
+  while avoiding complete session recapture for nested SDK reads; subsequent start
+  and resume retain fresh mutation guards.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
