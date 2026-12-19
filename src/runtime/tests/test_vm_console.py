@@ -76,6 +76,16 @@ def test_original_console_reads_and_returns_short_write_without_replay(console):
     with pytest.raises(RuntimeErrorBase,match='closed'):stream.send(b'again')
 
 
+def test_console_availability_connection_never_reads_or_writes_guest_data(console):
+    value,observed,_,_,state=console
+    unread=AssertionError('no output may be requested for infrastructure health')
+    observed['recv_blocks']=[unread]
+    with value.connect():pass
+    assert observed['recv_blocks']==[unread] and observed['sends']==[]
+    assert len(observed['connects'])==1 and observed['closed']==1 and observed['pinned']==0
+    assert state['starts']==state['resumes']==1
+
+
 def test_full_resources_are_admitted_at_connection_boundaries_not_per_serial_io(console,monkeypatch):
     value,observed,_,_,_=console
     resources=value.boot.definitions.preflight;calls=[]

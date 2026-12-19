@@ -1,0 +1,15 @@
+id: 20261219-131921-require-verified-console-connectivity-fo
+type: change
+title: Require verified console connectivity for native VM startup
+description: Complete initial VM startup only after a bounded connection to the original
+  QEMU console succeeds. Do not send guest input, wait for output or require NOS readiness.
+  Preserve a pending console step on failure and reuse the running VM and its resources
+  on retry.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

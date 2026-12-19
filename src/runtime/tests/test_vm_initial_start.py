@@ -1,5 +1,7 @@
 """Initial VM composition with real controllers and inert host/SDK providers."""
 from copy import deepcopy
+from contextlib import contextmanager
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,36 @@ from test_vm_boot import boot as boot_fixture
 from test_vm_definition_fences import install_fence
 
 
+def synthetic_console(monkeypatch,state):
+    """Keep endpoint journal validation real; replace only serial transport."""
+    from dnlab_runtime.vm_console import VMConsole
+    from dnlab_runtime.vm_console_endpoint import remember
+    state.update(console_available=True,console_connections=0,console_active=0,console_hook=None,
+                 console_endpoint=None,after_console=None)
+    def socket_identity(parent,name):
+        assert parent=='synthetic-parent-fd'
+        return deepcopy(state['console_endpoint'])
+    monkeypatch.setattr('dnlab_runtime.vm_initial_start.socket_identity',socket_identity)
+    class Console(VMConsole):
+        @contextmanager
+        def connect(self,*,timeout):
+            assert timeout==1
+            if state['console_hook']:state['console_hook']()
+            if not state['console_available']:raise TimeoutError('synthetic console unavailable')
+            original=self.boot.definitions.read(self.operation)
+            directory=self.directories.read(self.operation);record=original['boot']['process_record']
+            endpoint=dict(device=4,inode=5001,uid=record['uid'],gid=record['gid'],mode=stat.S_IFSOCK|0o600)
+            state['console_endpoint']=deepcopy(endpoint)
+            with self.boot.journal.transaction():remember(self.boot.journal,original,directory,endpoint)
+            state['console_connections']+=1;state['console_active']+=1
+            def no_io(*args):pytest.fail('startup must neither send input nor wait for guest output')
+            try:yield SimpleNamespace(send=no_io,recv=no_io)
+            finally:
+                state['console_active']-=1
+                if state['after_console']:state['after_console']()
+    monkeypatch.setattr('dnlab_runtime.vm_initial_start.VMConsole',Console)
+
+
 @pytest.fixture
 def initial(directories, definition, template, monkeypatch):
     directory,definitions,birth,dstate,_,_=directories;operation=birth['creator_operation_id']
@@ -22,6 +54,7 @@ def initial(directories, definition, template, monkeypatch):
     taps,value,tstate,_,_,_,_=taps_fixture.__wrapped__(local)
     registry=VMResourceRegistry(definitions);definitions.preflight=registry
     state=dict(storage=None,boot=None,storage_calls=0,asset_scope=True)
+    synthetic_console(monkeypatch,state)
     def writers(value):
         record=definitions.read(operation).get('boot',{}).get('process_record')
         return [deepcopy(record)] if record else []
@@ -63,7 +96,53 @@ def test_initial_intent_precedes_resources_and_retry_reuses_original_boot(initia
     assert e.directory['creates']==e.state['files']['creates']==1
     assert e.domains['calls'].count(('define',))==1
     assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
+    assert running['receipt']['console_endpoint_sha256'] and e.state['console_active']==0
     assert e.make().prepare(*e.args)==running and e.make().apply(e.operation)==running
+    assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
+
+
+def test_unavailable_console_keeps_running_qemu_and_resources_without_reallocation(initial):
+    e=initial;e.driver.prepare(*e.args);e.state['console_available']=False
+    with pytest.raises(TimeoutError,match='console unavailable'):e.driver.apply(e.operation)
+    current=e.driver.read(e.operation)
+    assert current['phase']=='pending' and current['last_step']=='console' and current['receipt'] is None
+    assert e.definitions.read(e.operation)['boot']['phase']=='running'
+    before=(e.directory['creates'],e.state['files']['creates'],deepcopy(e.taps['creates']))
+    e.state['console_available']=True
+    assert e.make().apply(e.operation)['phase']=='running'
+    assert before==(e.directory['creates'],e.state['files']['creates'],e.taps['creates'])
+    assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
+    assert e.state['console_active']==0
+
+
+def test_console_completion_does_not_require_guest_readiness_or_serial_io(initial):
+    e=initial;e.driver.prepare(*e.args)
+    result=e.driver.apply(e.operation)
+    assert result['phase']=='running' and e.state['console_connections']==1
+    assert e.state['console_active']==0
+    source=e.definitions.read(e.operation)['boot']['source_id']
+    assert e.state['boot'][2]['tracker'].read(source)['guest_readiness']=='unknown'
+
+
+def test_fence_changed_during_console_connection_prevents_success_publication(initial):
+    e=initial;e.driver.prepare(*e.args)
+    def close_lab():
+        with e.driver.journal.transaction():install_fence(e.driver.journal,'held')
+    e.state['console_hook']=close_lab
+    with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
+    assert e.driver.read(e.operation)['phase']=='pending' and e.state['console_active']==0
+    assert e.definitions.read(e.operation)['boot']['phase']=='running'
+    assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
+
+
+def test_console_endpoint_replacement_after_connection_prevents_success_publication(initial):
+    e=initial;e.driver.prepare(*e.args)
+    def replaced():e.state['console_endpoint']['inode']+=1
+    e.state['after_console']=replaced
+    with pytest.raises(RuntimeErrorBase,match='endpoint changed before initial publication'):
+        e.driver.apply(e.operation)
+    assert e.driver.read(e.operation)['phase']=='pending' and e.state['console_active']==0
+    assert e.definitions.read(e.operation)['boot']['phase']=='running'
     assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
 
 

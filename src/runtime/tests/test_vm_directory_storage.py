@@ -1,5 +1,6 @@
 """Composed directory/storage admission with synthetic filesystem/formatter IO."""
 from copy import deepcopy
+from contextlib import contextmanager
 
 import pytest
 
@@ -20,6 +21,9 @@ def storage(directories,template,monkeypatch):
     class Files:
         def __init__(self,journal,*,root,parent_identity,binary,runner_factory,preflight):
             self.journal,self.root,self.parent_identity,self.preflight = journal,root,parent_identity,preflight
+        @contextmanager
+        def _root(self):
+            yield 'synthetic-parent-fd'
         def observe(self,item,operation):
             result = state['files'].get(item['spec']['path'])
             if result is not None:self.preflight(deepcopy(item),operation,mutating=False)

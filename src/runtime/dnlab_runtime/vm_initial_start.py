@@ -6,15 +6,19 @@ running receipt; it neither invents new births nor repeats uncertain VM calls.
 Factories must retain the original runtime/collector capabilities on recovery.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 import json
+from pathlib import PurePosixPath
 
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint
 from .vm_boot import VMBootDriver
+from .vm_console import VMConsole, socket_identity
+from .vm_console_endpoint import read as console_endpoint
 from .vm_directory_storage import DirectoryVMStorage
 from .vm_resources import VMResourcePreflight, VMResourceRegistry
 from .vm_storage import disk_plan
-from .vm_template import fields, require, template_digest, validate_template
+from .vm_template import digest, fields, require, template_digest, validate_template
 
 
 class VMInitialStart:
@@ -61,9 +65,10 @@ class VMInitialStart:
         validate_template(value['template']);absolute(value['bundle_root'])
         if value['phase'] == 'running':
             fields(value['receipt'],('birth','definition_sha256','reference','process_record_sha256',
-                                     'resource_sha256'), 'initial running VM receipt')
+                                     'resource_sha256','console_endpoint_sha256'), 'initial running VM receipt')
             require(value['receipt']['birth'] == value['birth']
-                    and value['receipt']['definition_sha256'] == value['definition_sha256'],
+                    and value['receipt']['definition_sha256'] == value['definition_sha256']
+                    and digest(value['receipt']['console_endpoint_sha256']),
                     'original initial VM completion owner differs')
         else:require(value['receipt'] is None, 'unexpected early VM completion')
         return value
@@ -151,10 +156,24 @@ class VMInitialStart:
                     boot.recover_creation(operation)
                 running = boot.apply(operation)
                 verified = resources(running)
+                value = self._step(value,'console')
+                # Infrastructure health requires an actual original-peer
+                # connection, never a guest prompt or command. Share existing
+                # readonly admissions only during this short, no-I/O probe.
+                from .vm_managed_save import host_restore_binding
+                observation=getattr(storage.writers,'observe_layout',None)
+                with self.definitions.session.readonly_observation(host_restore_binding(running)):
+                    scope=(observation(running) if storage.writers is self.taps.writers
+                           and callable(observation) else nullcontext())
+                    with scope:
+                        console=VMConsole(boot,self.directories,operation,pin_directory=storage.files._root)
+                        with console.connect(timeout=1):pass
+                        endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
+                        require(endpoint is not None, 'verified original console connection required')
                 receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
                     reference=deepcopy(running['boot']['reference']),
                     process_record_sha256=fingerprint(running['boot']['process_record']),
-                    resource_sha256=fingerprint(verified))
+                    resource_sha256=fingerprint(verified),console_endpoint_sha256=fingerprint(endpoint))
                 current = self.read(operation);self._source(current)
                 if current['phase'] == 'running':
                     require(current['receipt'] == receipt, 'original initial VM completion changed')
@@ -165,6 +184,12 @@ class VMInitialStart:
                     require(original == running and boot._boot(original)['phase'] == 'running'
                             and fingerprint(resources(original)) == receipt['resource_sha256'],
                             'original running VM changed before initial publication')
+                    # The connection has been released. Refresh only its
+                    # endpoint identity before publication, not another full
+                    # console connection or host census.
+                    with storage.files._root() as parent:
+                        require(socket_identity(parent,PurePosixPath(endpoint['path']).name)==endpoint['endpoint'],
+                                'original console endpoint changed before initial publication')
                     self.journal.db.execute('UPDATE vm_initial_starts SET payload=?,fingerprint=? WHERE id=?',
                         (canonical(current),fingerprint(current),operation))
                 return self.read(operation)

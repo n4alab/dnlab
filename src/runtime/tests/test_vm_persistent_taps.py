@@ -262,10 +262,12 @@ def test_ordinary_initial_start_uses_persistent_taps_without_creator_handoff(dir
     from dnlab_runtime.vm_resources import VMResourceRegistry
     from test_vm_directory_storage import storage as storage_fixture
     from test_vm_boot import boot as boot_fixture
+    from test_vm_initial_start import synthetic_console
     directory,definitions,birth,*_=directories
     local=(definitions,birth,definitions.read(birth['creator_operation_id'])['xml'],*definition[3:])
     e=persistent_case(local);registry=VMResourceRegistry(e.definitions)
     e.definitions.preflight=registry;state=dict(storage=None,boot=None)
+    synthetic_console(monkeypatch,state)
     def writers(value):
         record=e.definitions.read(e.operation).get('boot',{}).get('process_record')
         return [deepcopy(record)] if record else []
