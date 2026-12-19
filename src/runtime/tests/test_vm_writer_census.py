@@ -2,6 +2,7 @@
 from copy import deepcopy
 import errno
 import os
+import sqlite3
 
 import pytest
 
@@ -189,6 +190,54 @@ def test_nested_disk_read_uses_the_same_original_writer_pass(census,monkeypatch)
         with driver.observe_layout(original):assert driver(storage)==[]
         assert len(calls)==2
     assert len(calls)==4 and driver._layout is None
+
+
+def test_nested_resource_count_does_not_repeat_global_definition_scans(census,monkeypatch):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
+    scans=[];read=driver._definitions;counts=[]
+    def counted():scans.append(True);return read()
+    monkeypatch.setattr(driver,'_definitions',counted)
+    before=definitions.journal.db.total_changes
+    for resource_count in (1,9,18):
+        scans.clear()
+        with driver.observe_layout(original):
+            entry=len(scans)
+            for _ in range(resource_count):
+                with driver.observe_layout(original):
+                    assert driver(storage)==[]
+                    assert driver.borrowed_services(original,driver.observe_services)==driver.services
+            assert len(scans)==entry
+        counts.append(len(scans))
+    assert counts[0]>0 and counts==[counts[0]]*3
+    assert driver._layout is None and definitions.journal.db.total_changes==before
+
+
+@pytest.mark.parametrize('fault',['same-connection','other-connection','schema'])
+def test_journal_writes_invalidate_layout_even_if_definition_bytes_are_unchanged(census,fault):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id']);db=definitions.journal.db
+    with pytest.raises(TemplateError,match='generation changed'):
+        with driver.observe_layout(original):
+            if fault=='schema':db.execute('CREATE TABLE synthetic_layout_change (id INTEGER)')
+            else:
+                connection=db
+                if fault=='other-connection':
+                    path=db.execute('PRAGMA database_list').fetchone()[2]
+                    connection=sqlite3.connect(path,isolation_level=None)
+                try:
+                    if connection is db:
+                        connection.execute('UPDATE vm_definition_intents SET payload=payload WHERE id=?',(storage['id'],))
+                    else:
+                        # SQLite may elide a no-op UPDATE without changing
+                        # data_version. Commit real changes, then restore the
+                        # original bytes: the bounded snapshot must expire.
+                        request=db.execute('SELECT request_id FROM vm_definition_intents WHERE id=?',(storage['id'],)).fetchone()[0]
+                        connection.execute('UPDATE vm_definition_intents SET request_id=? WHERE id=?',(request+'-changed',storage['id']))
+                        connection.execute('UPDATE vm_definition_intents SET request_id=? WHERE id=?',(request,storage['id']))
+                finally:
+                    if connection is not db:connection.close()
+            driver(storage)
+    assert driver._layout is None and definitions.read(storage['id'])==original
+    assert driver(storage)==[]
 
 
 @pytest.mark.parametrize('fault',['owner','generation'])

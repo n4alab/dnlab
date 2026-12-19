@@ -131,6 +131,20 @@ class SessionWriterCensus:
             if value['birth']['host_id']==self.definitions.session.profile['host_id']:values[row['id']] = value
         return values
 
+    def _journal_version(self):
+        # total_changes covers writes on this connection, data_version covers
+        # other connections, schema_version covers local DDL. These are only
+        # invalidation guards for the existing short readonly layout scope.
+        db=self.journal.db
+        return (db.total_changes,db.execute('PRAGMA data_version').fetchone()[0],
+                db.execute('PRAGMA schema_version').fetchone()[0])
+
+    def _layout_definitions(self):
+        if self._layout is None:return self._definitions()
+        require(self._journal_version()==self._layout['journal_version'],
+                'original readonly writer pass generation changed')
+        return self._layout['definitions']
+
     def _inactive_start(self, value):
         require(value['phase'] == 'defined' and isinstance(value.get('ack'), dict),
                 'uncertain QEMU creation requires original boot recovery')
@@ -167,14 +181,15 @@ class SessionWriterCensus:
         """
         with self.journal.execution_lock:
             operation=definition['birth']['creator_operation_id']
-            before=self._definitions()
+            version=self._journal_version()
+            before=self._layout_definitions()
             if self._layout is not None:
                 original=self._layout
                 require(original['operation']==operation and original['definitions']==before
                         and before.get(operation)==definition,
                         'nested readonly writer observation changed owner or generation')
                 yield
-                require(self._layout is original and self._definitions()==before,
+                require(self._layout is original and self._layout_definitions()==before,
                         'VM changed during nested readonly writer observation')
                 return
             require(self._layout is None and before.get(operation)==definition,
@@ -182,11 +197,14 @@ class SessionWriterCensus:
             source=dict(id=operation,birth=deepcopy(definition['birth']),
                         definition_sha256=definition['request_fingerprint'])
             writers=self(source)
-            require(self._definitions()==before,'VM changed before readonly writer pass')
-            self._layout=dict(operation=operation,definitions=before,writers=deepcopy(writers))
+            require(self._definitions()==before and self._journal_version()==version,
+                    'VM changed before readonly writer pass')
+            self._layout=dict(operation=operation,definitions=before,writers=deepcopy(writers),
+                              journal_version=version)
             try:yield
             finally:self._layout=None
-            require(self(source)==writers and self._definitions()==before,
+            require(self(source)==writers and self._definitions()==before
+                    and self._journal_version()==version,
                     'original writers changed during readonly resource pass')
 
     def borrowed_services(self, definition, observer):
@@ -199,7 +217,7 @@ class SessionWriterCensus:
             if self._layout is None or observer != self.observe_services:return None
             operation=definition['birth']['creator_operation_id']
             require(self._layout['operation']==operation
-                    and self._layout['definitions']==self._definitions()
+                    and self._layout['definitions']==self._layout_definitions()
                     and self._layout['definitions'].get(operation)==definition
                     and fingerprint(self.services)==self.services_sha256,
                     'original readonly service observation changed owner or generation')
@@ -207,7 +225,7 @@ class SessionWriterCensus:
 
     def __call__(self, storage):
         with self.journal.execution_lock:
-            values = self._definitions();operation = storage['id']
+            values = self._layout_definitions();operation = storage['id']
             require(operation in values and storage['birth']==values[operation]['birth']
                     and storage['definition_sha256']==values[operation]['request_fingerprint'],
                     'original VM owner required for writer census')

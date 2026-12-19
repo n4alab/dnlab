@@ -1,0 +1,14 @@
+id: 20261219-232120-avoid-rescanning-definitions-inside-unch
+type: internal
+title: Avoid rescanning definitions inside unchanged readonly writer layouts
+description: Reuse the already verified definition set within the existing layout
+  scope, rejecting local, external and schema journal changes before reuse and refreshing
+  complete censuses at boundaries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
