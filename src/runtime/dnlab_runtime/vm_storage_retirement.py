@@ -5,6 +5,7 @@ an explicit provider, independent of the retired storage set. No restart, wipe,
 domain mutation or reservation release is performed here.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 import json
 
 from .backend_reservations import available, verify_tap_reservations
@@ -105,7 +106,15 @@ class VMStorageRetirement:
                         'original overlay missing before retirement intent')
 
     def _check(self, value):
-        self._source(value);self._set(value);self._source(value)
+        from .vm_managed_save import host_restore_binding
+        # This admission only reads lineage, files and writer absence. Share
+        # the existing bounded census across its nested observers; do not
+        # retain it into a later overlay rename, unlink or checkpoint.
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(
+                host_restore_binding(value['definition'])):
+            observation=getattr(self.storage.writers,'observe_layout',None)
+            with observation(value['definition']) if callable(observation) else nullcontext():
+                self._source(value);self._set(value);self._source(value)
 
     def _overlay_preflight(self, child):
         row = self.journal.db.execute('SELECT id FROM vm_storage_retirements WHERE definition_id=?',

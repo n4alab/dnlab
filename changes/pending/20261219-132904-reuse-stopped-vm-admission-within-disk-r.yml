@@ -1,0 +1,15 @@
+id: 20261219-132904-reuse-stopped-vm-admission-within-disk-r
+type: change
+title: Reuse stopped-VM admission within disk retirement checks
+description: Share the existing readonly session and writer observation across one
+  storage retirement admission. Keep fresh boundary censuses, original file and lineage
+  checks, and release borrowed observations before deletion; reject concurrent writer
+  or service changes without removing disks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

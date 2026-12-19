@@ -1,13 +1,15 @@
 """Boot/exit/undefine/census composition with simulated lower file removal."""
 from copy import deepcopy
+import pytest
 
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
-from dnlab_runtime.manifest import fingerprint
+from dnlab_runtime.manifest import RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_storage_retirement import VMStorageRetirement
 from test_vm_stopped_retirement import stopped, shutdown, boot, pipeline, event_boot, creation, process, observer, definition, template, instance
 
 
-def test_stopped_boot_history_survives_storage_cleanup_with_real_writer_census(stopped,monkeypatch):
+@pytest.mark.parametrize('fault',[None,'foreign-process','session'])
+def test_stopped_boot_history_survives_storage_cleanup_with_real_writer_census(stopped,monkeypatch,fault):
     e = stopped;storage = e.storage;operation = e.p.events.operation;journal = storage.journal
     e.retire.prepare('retire-stopped',operation);receipt = e.retire.apply('retire-stopped')
     ready = storage.read(operation)
@@ -36,18 +38,44 @@ def test_stopped_boot_history_survives_storage_cleanup_with_real_writer_census(s
             return self.read(item,owner)
         def apply(self,item,owner):
             value = self.values[item['nonce']];self.preflight(value)
+            storage.definitions.session.require_mutation()
             if value['phase'] != 'removed':
                 e.files['files'].pop(item['spec']['path']);value['phase'] = 'removed'
             self.preflight(value)
             return deepcopy(value)
 
     monkeypatch.setattr('dnlab_runtime.vm_storage_retirement.OverlayRetirement',Lower)
+    inject=[]
+    session=storage.definitions.session;observe=session.observe
+    def current():
+        result=deepcopy(observe())
+        if inject and fault=='session':result['daemon']['start_ticks']+=1
+        return result
+    monkeypatch.setattr(session,'observe',current)
     def remaining(value):
         assert e.taps.observe(operation)['phase'] == 'retained'
+        if inject and fault=='foreign-process' and not e.control['extra']:
+            e.control['extra'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
         return dict(definition_sha256=e.running['request_fingerprint'],retirement_sha256=fingerprint(receipt),
                     endpoints_verified=True,directory_verified=True)
     driver = VMStorageRetirement(storage,e.retire,window=window,preflight=remaining)
     driver.prepare('retire-storage',operation,'retire-stopped')
+    inventory=storage.writers.inventory;calls=[]
+    def counted():calls.append(True);return inventory()
+    monkeypatch.setattr(storage.writers,'inventory',counted)
+    prepared=driver.read('retire-storage');original_files=deepcopy(e.files['files'])
+    if fault:
+        inject.append(True)
+        with pytest.raises(RuntimeErrorBase):driver._check(prepared)
+        assert driver.read('retire-storage')==prepared and e.files['files']==original_files
+        assert driver.files.values=={}
+        session.require_mutation()
+        return
+    driver._check(prepared)
+    assert len(calls)==4 and e.files['files']==original_files  # Two inventories per complete boundary census.
+    driver._check(prepared)
+    assert len(calls)==8
+    session.require_mutation()
     assert driver.apply('retire-storage')['phase'] == 'removed'
     assert storage.definitions.read(operation)['boot'] == e.running['boot']
     assert storage.writers(ready) == [] and storage.read(operation) == ready
