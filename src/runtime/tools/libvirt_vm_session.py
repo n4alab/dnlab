@@ -7,12 +7,13 @@ opens an SDK connection during construction, or discovers domains by name.
 """
 from contextlib import contextmanager
 from copy import deepcopy
+import json
 import os
 import stat
 
 from dnlab_runtime.libvirt_activation import SessionActivation, steps, validate_ready
 from dnlab_runtime.libvirt_session import DedicatedSession
-from dnlab_runtime.manifest import fingerprint, identifier
+from dnlab_runtime.manifest import Conflict, fingerprint, identifier
 from dnlab_runtime.vm_template import digest, require
 from tools.libvirt_service_generation import NativeServiceObserver, directory_identity
 from tools.vm_host_inventory import entry
@@ -29,6 +30,7 @@ class NativeVMSession:
                 'original dedicated service and source observation providers required')
         self.activation_id, self.activation_sha256 = activation_id, activation_sha256
         self._validated_activation = None
+        self._activation_value = None
         self.read_activation, self.verify_source = read_activation, verify_source
         self.root, self.pins, self.sockets = root, pins, socket_reader
         info = os.fstat(root)
@@ -59,15 +61,19 @@ class NativeVMSession:
         self.session = DedicatedSession(self.source['profile']['session'], self.proof)
 
     def _activation(self):
-        value = self.read_activation(self.activation_id)
+        # The provider must read the original row on every call. Reuse only
+        # this instance's authenticated, immutable serialized receipt, not any
+        # live process/unit/socket observation. Reading identical bytes does
+        # not justify decoding, copying and hashing the whole history again.
+        payload = self.read_activation(self.activation_id)
+        require(type(payload) is str, 'original encoded completed activation required')
+        if payload == self._validated_activation:return self._activation_value
+        try:value = json.loads(payload)
+        except (ValueError,TypeError) as error:
+            raise Conflict('original completed activation is not JSON') from error
         observed = fingerprint(value)
         require(observed == self.activation_sha256 and value['id'] == self.activation_id,
                 'original completed dedicated activation changed')
-        # This completed receipt is immutable data. Recheck its entire digest
-        # on every read, but derive its deterministic schema/inventory only
-        # once for these exact bytes. Live units, processes, sockets, files and
-        # context remain freshly observed by check()/proof() on every call.
-        if self._validated_activation == observed:return value
         require(value['phase'] in ('ready_empty','ready_owned')
                 and value['installation_sha256'] == fingerprint(value['installation']),
                 'original completed dedicated activation changed')
@@ -78,7 +84,7 @@ class NativeVMSession:
                     'all original dedicated start receipts required')
             SessionActivation._receipt(value, item, item['proof'])
         validate_ready(value)
-        self._validated_activation = observed
+        self._validated_activation, self._activation_value = payload, value
         return value
 
     def _source(self):

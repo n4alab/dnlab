@@ -1,0 +1,16 @@
+id: 20261219-222955-reuse-authenticated-immutable-libvirt-ac
+type: change
+title: Reuse authenticated immutable libvirt activation payloads
+description: Read the original serialized activation row on every check and reuse
+  decoding/schema validation only while its exact immutable payload is unchanged.
+  Authenticate changed bytes before reuse and retain all fresh daemon, socket, configuration
+  and namespace observations. Native activation readers must supply serialized JSON
+  rather than mutable dictionaries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

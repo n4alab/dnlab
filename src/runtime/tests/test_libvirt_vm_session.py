@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from dnlab_runtime.libvirt_activation import steps
-from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, canonical, fingerprint
 from test_libvirt_service_observer import service, install, request_profile
 from tools.libvirt_vm_session import NativeVMSession
 
@@ -96,7 +96,7 @@ def vm_session(service, tmp_path, monkeypatch):
 
     def construct():
         return NativeVMSession(activation_id='activation', activation_sha256=fingerprint(activation),
-            read_activation=lambda operation:deepcopy(state['activation']), root=root, pins=Pins(),
+            read_activation=lambda operation:state.get('activation_payload',canonical(state['activation'])), root=root, pins=Pins(),
             unit_reader=units, socket_reader=Sockets(), verify_source=verify_source)
     try:
         yield SimpleNamespace(construct=construct, state=state, source=source)
@@ -128,6 +128,30 @@ def test_completed_receipt_is_derived_once_but_digest_and_live_services_stay_fre
     vm_session.state['activation']['phase']='failed'
     with pytest.raises(RuntimeErrorBase,match='activation changed'):session.check()
     assert calls==[session.activation_sha256]
+
+
+def test_identical_completed_row_reuses_decoding_but_changed_payload_is_authenticated(vm_session,monkeypatch):
+    import tools.libvirt_vm_session as module
+    decode=module.json.loads;reads=[]
+    def counted(raw):reads.append(raw);return decode(raw)
+    monkeypatch.setattr(module.json,'loads',counted)
+    session=vm_session.construct()
+    for _ in range(10):session.check()
+    assert len(reads)==1
+    # A provider cannot authorize new contents merely by retaining the old
+    # digest column. Check the actual bytes and leave the valid cache intact.
+    changed=deepcopy(vm_session.state['activation']);changed['phase']='failed'
+    vm_session.state['activation_payload']=canonical(changed)
+    with pytest.raises(RuntimeErrorBase,match='activation changed'):session.check()
+    assert len(reads)==2
+    vm_session.state.pop('activation_payload')
+    session.check();assert len(reads)==2
+
+
+@pytest.mark.parametrize('payload',[None,'{broken','[]',{}])
+def test_invalid_completed_payload_never_reuses_previous_valid_cache(vm_session,payload):
+    session=vm_session.construct();vm_session.state['activation_payload']=payload
+    with pytest.raises(RuntimeErrorBase):session.check()
 
 
 def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session, monkeypatch):
