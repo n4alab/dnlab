@@ -1,0 +1,14 @@
+id: 20261219-000513-reuse-bounded-service-observations-durin
+type: bugfix
+title: Reuse bounded service observations during VM storage preflight
+description: Avoid rescanning the same libvirt daemons for nested host reads inside
+  an existing writer census, retaining fresh complete observations at both boundaries
+  and before mutations.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

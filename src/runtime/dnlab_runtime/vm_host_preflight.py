@@ -9,6 +9,7 @@ from copy import deepcopy
 from .libvirt_xml import absolute
 from .manifest import fingerprint
 from .vm_template import digest, fields, require, template_digest, validate_template
+from .vm_writer_census import SessionWriterCensus
 
 UNITS = ('dnlab-virtlogd.service', 'dnlab-virtlockd.service', 'dnlab-libvirtd.service')
 
@@ -72,7 +73,9 @@ class VMHostPreflight:
         require(session['host_id'] == self.context['host_id']
                 and session_proof['daemon']['boot_id'] == self.context['boot_id'],
                 'original dedicated session host/boot differs')
-        processes = self.services()
+        processes = (self.writers.borrowed_services(definition,self.services)
+                     if isinstance(self.writers,SessionWriterCensus) else None)
+        if processes is None:processes = self.services()
         fields(processes, UNITS, 'original dedicated service census')
         pids = set()
         for process in processes.values():

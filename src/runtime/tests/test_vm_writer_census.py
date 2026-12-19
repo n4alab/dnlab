@@ -117,6 +117,36 @@ def test_no_guest_writer_with_only_original_daemons(census):
     assert driver.journal.db.total_changes==before
 
 
+def test_host_services_reuse_only_the_original_bounded_layout(census,monkeypatch):
+    driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
+    calls=[];observe=driver.observe_services
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(driver,'observe_services',counted)
+    assert driver.borrowed_services(original,counted) is None
+    with driver.observe_layout(original):
+        count=len(calls)
+        for _ in range(10):
+            result=driver.borrowed_services(original,counted)
+            assert result==driver.services
+            result[UNITS[0]]['start_ticks']+=1
+        assert len(calls)==count
+        assert driver.borrowed_services(original,lambda:observe()) is None
+        changed=deepcopy(original);changed['lab_generation']+=1
+        with pytest.raises(TemplateError,match='owner or generation'):
+            driver.borrowed_services(changed,counted)
+    assert len(calls)>count and driver.borrowed_services(original,counted) is None
+
+
+def test_host_service_drift_after_borrowed_reads_refuses_whole_pass(census):
+    driver,storage,state,_,definitions=census;original=definitions.read(storage['id'])
+    before=definitions.journal.db.total_changes
+    with pytest.raises(TemplateError,match='service generations changed'):
+        with driver.observe_layout(original):
+            assert driver.borrowed_services(original,driver.observe_services)==driver.services
+            state['services'][UNITS[0]]['start_ticks']+=1
+    assert driver._layout is None and definitions.journal.db.total_changes==before
+
+
 def test_readonly_resource_pass_brackets_nested_readers_with_two_full_censuses(census,monkeypatch):
     driver,storage,state,boot,definitions=census
     writer=boot();original=definitions.read(storage['id']);calls=[];inventory=driver.inventory

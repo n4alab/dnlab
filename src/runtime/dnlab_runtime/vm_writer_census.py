@@ -189,6 +189,22 @@ class SessionWriterCensus:
             require(self(source)==writers and self._definitions()==before,
                     'original writers changed during readonly resource pass')
 
+    def borrowed_services(self, definition, observer):
+        """Share only this bounded layout's already bracketed service set.
+
+        A different provider or a call outside the pass retains fresh host
+        observation. No service receipt survives the layout's final census.
+        """
+        with self.journal.execution_lock:
+            if self._layout is None or observer != self.observe_services:return None
+            operation=definition['birth']['creator_operation_id']
+            require(self._layout['operation']==operation
+                    and self._layout['definitions']==self._definitions()
+                    and self._layout['definitions'].get(operation)==definition
+                    and fingerprint(self.services)==self.services_sha256,
+                    'original readonly service observation changed owner or generation')
+            return deepcopy(self.services)
+
     def __call__(self, storage):
         with self.journal.execution_lock:
             values = self._definitions();operation = storage['id']
