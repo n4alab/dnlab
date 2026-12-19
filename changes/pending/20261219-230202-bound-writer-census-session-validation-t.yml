@@ -1,0 +1,13 @@
+id: 20261219-230202-bound-writer-census-session-validation-t
+type: internal
+title: Bound writer census session validation to its readonly pass
+description: Reuse the original session proof across readonly historical domain lookups
+  while preserving fresh boundary, process, ownership and connection checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

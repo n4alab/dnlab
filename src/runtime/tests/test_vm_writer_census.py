@@ -222,7 +222,8 @@ def test_census_reuses_entry_proof_but_rechecks_each_call(census, monkeypatch, n
     before = driver.journal.db.total_changes
     for attempt in (1, 2):
         assert driver(storage) == []
-        assert len(calls) == attempt * 2
+        # Original caller binding, readonly entry and fresh readonly exit.
+        assert len(calls) == attempt * 3
     assert driver.journal.db.total_changes == before
 
 
@@ -232,13 +233,43 @@ def test_census_refuses_changed_session_at_final_check(census, monkeypatch):
     def proof():
         calls.append(True)
         result = original()
-        if len(calls) == 2:result['daemon']['boot_id'] = 'different-boot'
+        if len(calls) == 3:result['daemon']['boot_id'] = 'different-boot'
         return result
     monkeypatch.setattr(definitions.session, 'proof', proof)
     before = driver.journal.db.total_changes
     with pytest.raises(Conflict, match='session generation changed'):
         driver(storage)
     assert driver.journal.db.total_changes == before
+
+
+def test_census_brackets_repeated_sdk_session_reads_without_authorizing_mutation(census,monkeypatch):
+    driver,storage,state,boot,definitions=census;boot()
+    session=definitions.session;proof=session.proof;calls=[]
+    expected=definitions.read(storage['id'])['session_sha256']
+    def counted():calls.append(True);return proof()
+    monkeypatch.setattr(session,'proof',counted)
+    def sdk_reads():
+        for _ in range(20):session.verify(expected)
+        with pytest.raises(TemplateError,match='mutation forbidden'):session.require_mutation()
+    state['observer_hook']=sdk_reads
+    before=definitions.journal.db.total_changes
+    assert len(driver(storage))==1 and len(calls)==3
+    session.require_mutation()
+    assert len(driver(storage))==1 and len(calls)==6
+    assert definitions.journal.db.total_changes==before
+
+
+def test_failed_census_releases_borrowed_session_before_next_observation(census,monkeypatch):
+    driver,storage,state,boot,definitions=census;boot()
+    def fail():raise ValueError('original domain read failed')
+    state['observer_hook']=fail
+    with pytest.raises(ValueError,match='original domain read failed'):driver(storage)
+    definitions.session.require_mutation()
+    observe=definitions.session.observe
+    def changed():
+        value=observe();value['daemon']['start_ticks']+=1;return value
+    monkeypatch.setattr(definitions.session,'observe',changed)
+    with pytest.raises(Conflict,match='session generation changed'):driver(storage)
 
 
 def test_original_registered_qemu_is_verified_before_and_after_census(census):

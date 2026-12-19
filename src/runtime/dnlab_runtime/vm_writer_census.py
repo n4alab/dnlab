@@ -215,81 +215,90 @@ class SessionWriterCensus:
                 require(operation==self._layout['operation'] and values==self._layout['definitions'],
                         'original readonly writer pass generation changed')
                 return deepcopy(self._layout['writers'])
-            # Reuse only this call's verified boot binding. Both process
-            # inventories/services remain fresh, followed by a final session check.
-            session_proof = self.definitions._session(values[operation])
-            services = self._services(session_proof=session_proof)
-            first = self._inventory(session_proof=session_proof)
-            require(type(first) is list and len(first)<=65536, 'bounded dedicated session process list required')
-            candidates = {}
-            for item in first:
-                fields(item,('pid','uids','gids','groups'),'session census process')
-                require(type(item['pid']) is int and item['pid']>0 and item['pid'] not in candidates,
-                        'unique session census PID required')
-                candidates[item['pid']] = item
-            require(all(candidates.get(pid)==value for pid,value in services.items()),
-                    'original dedicated daemon missing or credentials changed')
-            qemu = {};writers = [];observers = [];inactive_starts = [];stopped = [];host_ended = [];retired = []
-            for value in values.values():
-                boot = value.get('boot')
-                if not boot:continue
-                if boot.get('process_record') is None:
-                    if boot.get('phase') == 'start_requested':
-                        # The first caller rechecks resources after saving the
-                        # intent, before issuing createWithFlags. This proves
-                        # absence only; it does not permit replaying start.
-                        # Any not-yet-attributed process is still rejected by
-                        # the complete inventory comparison below.
-                        self._inactive_start(value)
-                        inactive_starts.append(value)
-                    else:
-                        require(boot.get('phase') in ('prepared','arming_requested','armed'),
-                                'uncertain QEMU creation requires original boot recovery')
-                    continue
-                record = validate_process_record(boot['process_record']);reference = boot.get('reference')
-                session = self.definitions.session.profile
-                require(record['birth']==value['birth'] and record['uid']==session['uid']
-                        and record['gid']==session['gid'] and isinstance(reference,dict)
-                        and reference.get('birth')==record['birth']
-                        and reference.get('uri')==session['uri']
-                        and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
-                        and reference.get('process_sha256')==fingerprint(record['process']),
-                        'original unique QEMU writer receipt required')
-                if value['phase']=='retired':
-                    self._retired_absence(value);retired.append(value)
-                    continue
-                if record['process']['boot_id'] != session_proof['daemon']['boot_id']:
-                    # A previous-boot PID/pidfd is historical data. An owned,
-                    # currently inactive domain is not a current disk writer.
-                    # This grants no start/cleanup permission and leaves any
-                    # interrupted operation pending for its separate recovery.
-                    self._inactive_start(value);host_ended.append(value)
-                    continue
-                require(record['process']['pid'] not in services and record['process']['pid'] not in qemu,
-                        'original unique current QEMU writer receipt required')
-                from .vm_shutdown import stopped_proof
-                if stopped_proof(self.definitions,value,required=False) is not None:
-                    stopped.append(value)
-                    continue
-                pid = record['process']['pid'];candidate = candidates.get(pid)
-                require(candidate is not None and candidate['uids']==[record['uid']]*4
-                        and candidate['gids']==[record['gid']]*4, 'original QEMU writer missing or credentials changed')
-                observe = self.observer(deepcopy(reference),deepcopy(record))
-                observed = observe(deepcopy(value['birth']))
-                require(observed['birth']==value['birth'] and observed['process']==record['process'],
-                        'original QEMU writer observation differs')
-                qemu[pid] = record
-                observers.append((observe,deepcopy(value['birth']),deepcopy(observed)))
-                if value['birth']['creator_operation_id']==operation:writers.append(deepcopy(record))
-            require(set(candidates)==set(services)|set(qemu), 'unqualified process in dedicated libvirt session')
-            require(self._inventory(session_proof=session_proof)==first,
-                    'dedicated session processes changed during writer census')
-            for observe,birth,proof in observers:
-                require(observe(birth)==proof, 'QEMU writer changed during session census')
-            for value in inactive_starts+host_ended:self._inactive_start(value)
-            for value in stopped:stopped_proof(self.definitions,value)
-            for value in retired:self._retired_absence(value)
-            self._services(session_proof=session_proof)
-            self.definitions._session(values[operation])
-            require(self._definitions()==values, 'VM generation changed during writer census')
-            return writers
+            # A census only reads processes and domains. Bracket the complete
+            # pass, including historical absence lookups, with the original
+            # session observations instead of repeating them per SDK field.
+            # Connection/socket/event guards and both process inventories stay
+            # live; the existing scope forbids SDK mutation and expires here.
+            session_proof=self.definitions._session(values[operation])
+            with self.definitions.session.readonly_observation(fingerprint(session_proof)):
+                return self._observe(values,operation,session_proof)
+
+    def _observe(self, values, operation, session_proof):
+        # Reuse only this call's verified boot binding. Both process
+        # inventories/services remain fresh, followed by a final session check.
+        services = self._services(session_proof=session_proof)
+        first = self._inventory(session_proof=session_proof)
+        require(type(first) is list and len(first)<=65536, 'bounded dedicated session process list required')
+        candidates = {}
+        for item in first:
+            fields(item,('pid','uids','gids','groups'),'session census process')
+            require(type(item['pid']) is int and item['pid']>0 and item['pid'] not in candidates,
+                    'unique session census PID required')
+            candidates[item['pid']] = item
+        require(all(candidates.get(pid)==value for pid,value in services.items()),
+                'original dedicated daemon missing or credentials changed')
+        qemu = {};writers = [];observers = [];inactive_starts = [];stopped = [];host_ended = [];retired = []
+        for value in values.values():
+            boot = value.get('boot')
+            if not boot:continue
+            if boot.get('process_record') is None:
+                if boot.get('phase') == 'start_requested':
+                    # The first caller rechecks resources after saving the
+                    # intent, before issuing createWithFlags. This proves
+                    # absence only; it does not permit replaying start.
+                    # Any not-yet-attributed process is still rejected by
+                    # the complete inventory comparison below.
+                    self._inactive_start(value)
+                    inactive_starts.append(value)
+                else:
+                    require(boot.get('phase') in ('prepared','arming_requested','armed'),
+                            'uncertain QEMU creation requires original boot recovery')
+                continue
+            record = validate_process_record(boot['process_record']);reference = boot.get('reference')
+            session = self.definitions.session.profile
+            require(record['birth']==value['birth'] and record['uid']==session['uid']
+                    and record['gid']==session['gid'] and isinstance(reference,dict)
+                    and reference.get('birth')==record['birth']
+                    and reference.get('uri')==session['uri']
+                    and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
+                    and reference.get('process_sha256')==fingerprint(record['process']),
+                    'original unique QEMU writer receipt required')
+            if value['phase']=='retired':
+                self._retired_absence(value);retired.append(value)
+                continue
+            if record['process']['boot_id'] != session_proof['daemon']['boot_id']:
+                # A previous-boot PID/pidfd is historical data. An owned,
+                # currently inactive domain is not a current disk writer.
+                # This grants no start/cleanup permission and leaves any
+                # interrupted operation pending for its separate recovery.
+                self._inactive_start(value);host_ended.append(value)
+                continue
+            require(record['process']['pid'] not in services and record['process']['pid'] not in qemu,
+                    'original unique current QEMU writer receipt required')
+            from .vm_shutdown import stopped_proof
+            if stopped_proof(self.definitions,value,required=False) is not None:
+                stopped.append(value)
+                continue
+            pid = record['process']['pid'];candidate = candidates.get(pid)
+            require(candidate is not None and candidate['uids']==[record['uid']]*4
+                    and candidate['gids']==[record['gid']]*4, 'original QEMU writer missing or credentials changed')
+            observe = self.observer(deepcopy(reference),deepcopy(record))
+            observed = observe(deepcopy(value['birth']))
+            require(observed['birth']==value['birth'] and observed['process']==record['process'],
+                    'original QEMU writer observation differs')
+            qemu[pid] = record
+            observers.append((observe,deepcopy(value['birth']),deepcopy(observed)))
+            if value['birth']['creator_operation_id']==operation:writers.append(deepcopy(record))
+        require(set(candidates)==set(services)|set(qemu), 'unqualified process in dedicated libvirt session')
+        require(self._inventory(session_proof=session_proof)==first,
+                'dedicated session processes changed during writer census')
+        for observe,birth,proof in observers:
+            require(observe(birth)==proof, 'QEMU writer changed during session census')
+        for value in inactive_starts+host_ended:self._inactive_start(value)
+        for value in stopped:stopped_proof(self.definitions,value)
+        for value in retired:self._retired_absence(value)
+        self._services(session_proof=session_proof)
+        self.definitions._session(values[operation])
+        require(self._definitions()==values, 'VM generation changed during writer census')
+        return writers
