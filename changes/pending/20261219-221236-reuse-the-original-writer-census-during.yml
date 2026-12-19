@@ -1,0 +1,15 @@
+id: 20261219-221236-reuse-the-original-writer-census-during
+type: change
+title: Reuse the original writer census during definition retirement admission
+description: Share the existing bounded writer observation across readonly domain
+  and resource checks for qualified definition retirement. Refresh both boundaries,
+  reject process or service drift, and release borrowed observations before the one-shot
+  undefine operation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

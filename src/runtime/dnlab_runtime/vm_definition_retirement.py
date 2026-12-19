@@ -5,6 +5,7 @@ resources and journal history stay held for their separately qualified cleanup.
 Undefine is sent at most once; uncertain presence stays pending without resend.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 import json
 from xml.etree import ElementTree as ET
 
@@ -15,9 +16,14 @@ from .vm_template import require
 
 
 class UnstartedDefinitionRetirement:
-    def __init__(self, definitions, *, preflight):
+    def __init__(self, definitions, *, preflight, writers=None):
+        from .vm_writer_census import SessionWriterCensus
         require(callable(preflight), 'complete original definition retirement preflight required')
+        require(writers is None or (isinstance(writers,SessionWriterCensus)
+                and writers.definitions is definitions and writers.journal is definitions.journal),
+                'original definition retirement writer census required')
         self.definitions, self.journal, self.preflight = definitions, definitions.journal, preflight
+        self.writers = writers
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_definition_retirements '
                 '(id TEXT PRIMARY KEY,definition_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
@@ -62,6 +68,13 @@ class UnstartedDefinitionRetirement:
             (canonical(value), fingerprint(value), value['id']))
 
     def _source(self, value, *, held=True):
+        from .vm_managed_save import host_restore_binding
+        current=self.definitions.read(value['birth']['creator_operation_id'])
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(current)):
+            scope=self.writers.observe_layout(current) if self.writers is not None else nullcontext()
+            with scope:return self._observed_source(value,held=held)
+
+    def _observed_source(self, value, *, held=True):
         original = value['definition']
         current = self.definitions.read(original['birth']['creator_operation_id'])
         expected = deepcopy(original)
@@ -96,8 +109,14 @@ class UnstartedDefinitionRetirement:
 
     def _domain(self, value, *, held=True, absence=False):
         from .vm_managed_save import host_restore_binding
-        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
-            return self._observed_domain(value,held=held,absence=absence)
+        current=self.definitions.read(value['birth']['creator_operation_id'])
+        # UUID/XML/retained-state checks and both resource callbacks form one
+        # readonly admission. Reuse its writer set rather than rebuilding the
+        # entire census inside each directory/disk/TAP observer. This scope
+        # ends before undefineFlags, including after a rejected final census.
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(current)):
+            scope=self.writers.observe_layout(current) if self.writers is not None else nullcontext()
+            with scope:return self._observed_domain(value,held=held,absence=absence)
 
     def _observed_domain(self, value, *, held=True, absence=False):
         self._source(value, held=held)

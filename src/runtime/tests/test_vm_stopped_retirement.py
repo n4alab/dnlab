@@ -34,7 +34,7 @@ def stopped(shutdown):
         return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
             session_sha256=current['session_sha256'],never_started=False,
             shutdown_sha256=fingerprint(e.driver.read(e.operation)),writers_absent=True,resources_unchanged=True)
-    e.retire = StoppedDefinitionRetirement(definitions,preflight=preflight)
+    e.retire = StoppedDefinitionRetirement(definitions,preflight=preflight,writers=e.storage.writers)
     return e
 
 
@@ -55,6 +55,54 @@ def test_stopped_retirement_preserves_boot_exit_and_resources(stopped):
     assert e.retire.prepare('retire-stopped',e.p.events.operation) == result
     assert e.control['undefines'] == 1 and e.control['calls'] == 1
     assert [tuple(row) for row in definitions.journal.db.execute('SELECT * FROM resources ORDER BY key')] == reservations
+
+
+def test_definition_retirement_rejects_an_unqualified_writer_provider_before_journal_writes(stopped):
+    e=stopped;definitions=e.driver.definitions;before=definitions.journal.db.total_changes
+    with pytest.raises(RuntimeErrorBase,match='original definition retirement writer census'):
+        StoppedDefinitionRetirement(definitions,preflight=e.retire.preflight,writers=object())
+    assert definitions.journal.db.total_changes==before and e.control['undefines']==0
+
+
+@pytest.mark.parametrize('fault',[None,'foreign-process','session'])
+def test_stopped_definition_admission_reuses_census_and_rejects_drift_before_undefine(stopped,monkeypatch,fault):
+    e=stopped;operation=e.p.events.operation;definitions=e.driver.definitions
+    prepared=e.retire.prepare('retire-stopped',operation)
+    census=e.storage.writers;inventory=census.inventory;calls=[]
+    def counted():calls.append(True);return inventory()
+    monkeypatch.setattr(census,'inventory',counted)
+    preflight=e.retire.preflight;observe=definitions.session.observe;changed=[]
+    def current():
+        proof=deepcopy(observe())
+        if changed and fault=='session':proof['daemon']['start_ticks']+=1
+        return proof
+    monkeypatch.setattr(definitions.session,'observe',current)
+    def during_read(value):
+        result=preflight(value)
+        if fault=='foreign-process' and not e.control['extra']:
+            e.control['extra'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
+        if fault=='session':changed.append(True)
+        return result
+    monkeypatch.setattr(e.retire,'preflight',during_read)
+    before=definitions.journal.db.total_changes
+    if fault:
+        with pytest.raises(RuntimeErrorBase):e.retire._domain(prepared)
+        assert definitions.journal.db.total_changes==before and e.retire.read('retire-stopped')==prepared
+        assert e.control['undefines']==0 and census._layout is None
+        definitions.session.require_mutation()
+        return
+    domain=e.retire._domain(prepared)
+    assert len(calls)==4 and census._layout is None
+    e.retire._domain(prepared);assert len(calls)==8
+    # The next SDK mutation must run outside both borrowed observations.
+    undefine=domain.undefineFlags
+    def checked(flags):
+        definitions.session.require_mutation()
+        assert census._layout is None
+        return undefine(flags)
+    monkeypatch.setattr(domain,'undefineFlags',checked)
+    assert e.retire.apply('retire-stopped')['phase']=='retired'
+    assert e.control['undefines']==1
 
 
 def test_lost_undefine_reply_uses_original_exit_without_resend(stopped):
