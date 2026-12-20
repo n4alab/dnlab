@@ -122,9 +122,17 @@ class Connection:
     def _check(self):
         require(self._active and not self._broken and self._raw is not None, 'original libvirt connection unavailable')
         try:
-            if self._event_loop is not None:
+            if self._event_feed is not None:
+                require(self._event_loop is not None
+                        and self._event_feed.connection is self
+                        and self._event_feed.check_loop==self._event_loop.check
+                        and self._event_feed.loop_sha256==self._loop_sha256,
+                        'original libvirt event feed or loop differs')
+                # The original feed checks this same loop and both failure
+                # latches. Do not repeat its complete journal/runtime proof.
+                self._event_feed._healthy()
+            elif self._event_loop is not None:
                 require(self._event_loop.check()==self._loop_sha256, 'original libvirt event loop differs')
-            if self._event_feed is not None:self._event_feed._healthy()
             self._session.verify(fingerprint(self._original))
             require(_socket_identity(self._fd) == self._original['socket'], 'original libvirt socket FD changed')
             require(self._raw.isAlive() == 1 and self._raw.getURI() == self._transport_uri,

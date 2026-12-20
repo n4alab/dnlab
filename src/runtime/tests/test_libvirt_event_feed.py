@@ -60,6 +60,37 @@ def test_retained_ordered_events_and_explicit_ack(events):
     assert [call[0] for call in e.case.calls] == ['open','close']
 
 
+def test_sdk_observation_checks_original_event_loop_once_per_boundary(events):
+    e=events;checks=[]
+    with e.case.connect() as connection:
+        def loop():checks.append(True);return e.check_loop()
+        connection._event_loop.check=loop
+        connection.events(check_loop=loop)
+        checks.clear();connection._check()
+        assert len(checks)==1
+        checks.clear();connection._call(connection._raw,'lookupByUUIDString',UUID)
+        assert len(checks)==2  # Fresh before and after the SDK operation.
+        checks.clear();connection.lookupByUUIDString(UUID)
+        assert len(checks)==4  # Lookup and separate returned-UUID observation.
+
+
+@pytest.mark.parametrize('fault',['provider','receipt','connection'])
+def test_sdk_does_not_borrow_a_replaced_event_feed_witness(events,fault):
+    e=events
+    with e.case.connect() as connection:
+        feed=connection.events(check_loop=e.check_loop)
+        if fault=='provider':feed.check_loop=lambda:e.check_loop()
+        elif fault=='receipt':feed.loop_sha256='b'*64
+        else:feed.connection=object()
+        before=list(e.case.calls)
+        try:
+            with pytest.raises(RuntimeErrorBase,match='original libvirt event feed or loop differs'):
+                connection.lookupByUUIDString(UUID)
+        finally:
+            feed.connection=connection  # Let the fixture release its callbacks.
+        assert e.case.calls==before
+
+
 def test_overflow_latches_loss_and_prevents_domain_mutation(events):
     e = events
     with e.case.connect(False) as connection:

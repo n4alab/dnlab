@@ -1,0 +1,14 @@
+id: 20261220-164747-remove-duplicate-event-loop-proof-at-sdk
+type: internal
+title: Remove duplicate event-loop proof at SDK observation boundaries
+description: Use the original event feed health check for its bound loop instead of
+  verifying the same runtime and journal twice. Preserve original provider binding,
+  receipt identity, failure latches and fresh SDK pre/post checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
