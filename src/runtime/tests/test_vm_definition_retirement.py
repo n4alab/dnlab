@@ -75,6 +75,29 @@ def test_cleanup_rejects_session_change_after_readonly_pass(retirement,monkeypat
     assert driver.journal.db.total_changes==before and ('undefine',) not in state['calls']
 
 
+def test_completed_undefine_finalizes_only_its_original_domain_postcondition(retirement,monkeypatch):
+    retire,driver,birth,state,domain,_=retirement
+    retire.prepare('retire',birth['creator_operation_id']);undefine=domain.undefineFlags
+    def unrelated(*args,**kwargs):pytest.fail('post-undefine rebuilt unrelated resources')
+    def remove(flags):
+        result=undefine(flags)
+        monkeypatch.setattr(driver,'_resources',unrelated)
+        monkeypatch.setattr(retire,'preflight',unrelated)
+        return result
+    monkeypatch.setattr(domain,'undefineFlags',remove)
+    result=retire.apply('retire')
+    assert result['phase']=='retired' and result['proof']['domain_absent_verified']
+    assert retire.apply('retire')==result and state['calls'].count(('undefine',))==1
+
+
+def test_postcondition_scope_cannot_skip_pre_undefine_admission(retirement):
+    retire,_,birth,state,_,_=retirement
+    prepared=retire.prepare('retire',birth['creator_operation_id'])
+    with pytest.raises(RuntimeErrorBase,match='post-undefine observation requires'):
+        retire._domain(prepared,resources=False)
+    assert ('undefine',) not in state['calls']
+
+
 def test_retirement_preserves_birth_history_and_all_resource_reservations(retirement):
     retire,driver,birth,state,_,original = retirement
     held = [tuple(row) for row in driver.journal.db.execute('SELECT * FROM resources ORDER BY key')]

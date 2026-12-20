@@ -1,0 +1,15 @@
+id: 20261220-174350-finalize-domain-retirement-from-its-own
+type: internal
+title: Finalize domain retirement from its own postconditions
+description: After an original undefine intent, authenticate lineage, lab fence, session,
+  writer continuity and actual domain absence without rebuilding unrelated disk and
+  TAP admission. Preserve full resource preflight before undefine and each subsequent
+  resource retirement, uncertain-result handling and no-resend semantics.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -256,3 +256,31 @@ def test_changed_original_resources_or_history_prevents_undefine(stopped,fault):
         with definitions.journal.transaction():definitions._save(e.p.events.operation,value)
     with pytest.raises(RuntimeErrorBase):e.retire.apply('retire-stopped')
     assert e.control['undefines'] == 0
+
+
+def test_resource_change_after_undefine_does_not_authorize_storage_cleanup(stopped,monkeypatch):
+    e=stopped;domain=e.p.events.state['domains'][e.running['birth']['uuid']]
+    e.retire.prepare('retire-stopped',e.p.events.operation);undefine=domain.undefineFlags
+    def remove(flags):
+        result=undefine(flags)
+        next(iter(e.files['files'].values()))['identity']['inode']+=1
+        return result
+    monkeypatch.setattr(domain,'undefineFlags',remove)
+    result=e.retire.apply('retire-stopped')
+    assert result['phase']=='retired' and result['proof']['domain_absent_verified']
+    with pytest.raises(RuntimeErrorBase):e.storage.observe(e.p.events.operation)
+    assert e.control['undefines']==1 and e.files['files']
+
+
+def test_changed_lineage_after_undefine_preserves_pending_without_resend(stopped,monkeypatch):
+    e=stopped;definitions=e.driver.definitions
+    domain=e.p.events.state['domains'][e.running['birth']['uuid']]
+    e.retire.prepare('retire-stopped',e.p.events.operation);undefine=domain.undefineFlags
+    def remove(flags):
+        result=undefine(flags);value=definitions.read(e.p.events.operation);value['diagnostic']='changed'
+        with definitions.journal.transaction():definitions._save(e.p.events.operation,value)
+        return result
+    monkeypatch.setattr(domain,'undefineFlags',remove)
+    with pytest.raises(RuntimeErrorBase):
+        e.retire.apply('retire-stopped')
+    assert e.retire.read('retire-stopped')['phase']=='undefine_requested' and e.control['undefines']==1
