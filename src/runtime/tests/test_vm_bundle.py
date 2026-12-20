@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from dnlab_runtime.vm_bundle import read_bundle
+from dnlab_runtime.vm_bundle import read_bundle, pinned_file
 from dnlab_runtime.vm_template import TemplateError, template_digest
 from test_vm_template import template
 
@@ -63,3 +63,34 @@ def test_manifest_change_while_disk_is_read_is_not_reported_as_original_bundle(b
     with pytest.raises(TemplateError,match='member changed'):
         read_bundle(root,template_digest(template))
     assert changed==[True]
+
+
+@pytest.mark.parametrize('mutable',[False,True])
+def test_config_parent_content_policy_keeps_bundle_default_strict(tmp_path,mutable):
+    directory=tmp_path/'config';directory.mkdir();(directory/'original.conf').write_bytes(b'original')
+    root=os.open(tmp_path,os.O_RDONLY|os.O_DIRECTORY)
+    def read():
+        with pinned_file(root,'config/original.conf',mutable_parent_contents=mutable) as (fd,_):
+            assert os.read(fd,32)==b'original'
+            (directory/'unrelated-state').write_bytes(b'new state')
+    try:
+        if mutable:read()
+        else:
+            with pytest.raises(TemplateError,match='bundle directory changed during read: config expected='):
+                read()
+    finally:os.close(root)
+
+
+@pytest.mark.parametrize('fault',['file','permissions','parent-replacement'])
+def test_mutable_config_parents_still_reject_file_or_identity_changes(tmp_path,fault):
+    directory=tmp_path/'config';directory.mkdir();target=directory/'original.conf';target.write_bytes(b'original')
+    root=os.open(tmp_path,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        with pytest.raises(TemplateError,match='changed during read'):
+            with pinned_file(root,'config/original.conf',mutable_parent_contents=True) as (fd,_):
+                assert os.read(fd,32)==b'original'
+                if fault=='file':target.write_bytes(b'changed')
+                elif fault=='permissions':directory.chmod(0o700 if directory.stat().st_mode&0o777!=0o700 else 0o755)
+                else:
+                    directory.rename(tmp_path/'old-config');directory.mkdir();(directory/'original.conf').write_bytes(b'original')
+    finally:os.close(root)

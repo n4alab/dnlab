@@ -1,0 +1,15 @@
+id: 20261220-171906-keep-config-parent-identity-without-free
+type: internal
+title: Keep config parent identity without freezing unrelated state
+description: Permit explicit readonly configuration observations under parents with
+  changing child contents while preserving parent inode, type, ownership, permissions
+  and path continuity plus full file stability. Immutable bundle reads retain strict
+  directory-content checks by default; failures include parent metadata diagnostics.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

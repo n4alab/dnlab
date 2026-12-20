@@ -28,7 +28,14 @@ def unique_pairs(pairs):
 
 
 @contextmanager
-def pinned_file(root_fd, relative):
+def pinned_file(root_fd, relative, *, mutable_parent_contents=False):
+    require(type(mutable_parent_contents) is bool, 'explicit parent-content policy required')
+    # Published bundles keep strict directory-content continuity. Reading an
+    # administrative config in a live state directory needs parent identity,
+    # permissions and safe path continuity, not frozen unrelated children.
+    def parent_metadata(info):
+        value=metadata(info)
+        return value[:5] if mutable_parent_contents else value
     with ExitStack() as stack:
         parent = root_fd
         guards = []
@@ -36,8 +43,8 @@ def pinned_file(root_fd, relative):
         for part in parts[:-1]:
             fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
             stack.callback(os.close, fd)
-            before = metadata(os.fstat(fd))
-            require(before == metadata(os.stat(part, dir_fd=parent, follow_symlinks=False)), 'bundle directory path changed')
+            before = parent_metadata(os.fstat(fd))
+            require(before == parent_metadata(os.stat(part, dir_fd=parent, follow_symlinks=False)), 'bundle directory path changed')
             guards.append((parent, part, fd, before))
             parent = fd
         fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=parent)
@@ -50,8 +57,10 @@ def pinned_file(root_fd, relative):
         require(before == metadata(os.fstat(fd)) == metadata(os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)),
                 'bundle asset changed during read')
         for parent, part, fd, before in reversed(guards):
-            require(before == metadata(os.fstat(fd)) == metadata(os.stat(part, dir_fd=parent, follow_symlinks=False)),
-                    'bundle directory changed during read')
+            pinned=parent_metadata(os.fstat(fd));visible=parent_metadata(os.stat(part,dir_fd=parent,follow_symlinks=False))
+            require(before == pinned == visible,
+                    'bundle directory changed during read: '+part+' expected='+repr(before)
+                    +' pinned='+repr(pinned)+' visible='+repr(visible))
 
 
 def read_bundle(directory, expected_digest):
