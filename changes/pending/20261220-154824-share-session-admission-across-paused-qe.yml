@@ -1,0 +1,14 @@
+id: 20261220-154824-share-session-admission-across-paused-qe
+type: internal
+title: Share session admission across paused QEMU identity snapshots
+description: Bracket pure creation and CPU-query identity reads with the existing
+  readonly session scope, retaining fresh complete boundaries and ending reuse before
+  journal writes and the fixed QMP metadata mutation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

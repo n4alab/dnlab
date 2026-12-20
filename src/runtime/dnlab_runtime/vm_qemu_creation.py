@@ -37,6 +37,13 @@ class VMQEMUCreation:
                             value['boot']['source_id'],value['boot']['source_ack']])
 
     def _guard(self,value):
+        from .vm_managed_save import host_restore_binding
+        # One readonly identity pass; never retain this admission across the
+        # subsequent journal publication or the fixed QMP metadata effect.
+        with self.definitions.session.readonly_observation(host_restore_binding(value)):
+            return self._observed_guard(value)
+
+    def _observed_guard(self,value):
         require(fingerprint(self.runtime.check())==self.epoch, 'original QEMU creator runtime epoch differs')
         require(self.definitions.read(value['birth']['creator_operation_id'])==value
                 and value['phase']=='defined' and value['boot']['phase']=='start_requested'

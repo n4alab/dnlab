@@ -59,6 +59,37 @@ def test_only_fixed_query_is_dispatched_after_durable_effect_intent(query):
     assert cleanup_inventory(e.journal,'unrelated-lab')==dict(nodes=[],blocked=[])
 
 
+def test_paused_snapshot_reuses_session_for_fields_and_closes_before_monitor(query,monkeypatch):
+    e=query;session=e.connection._session;original=session.observe;calls=[]
+    domain=e.connection.lookupByUUIDString(e.birth['uuid'])._raw;state=domain.state
+    def observe():calls.append(True);return original()
+    def field(flags):
+        for _ in range(10):session.verify(fingerprint(e.connection._original))
+        with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):session.require_mutation()
+        return state(flags)
+    monkeypatch.setattr(session,'observe',observe);monkeypatch.setattr(domain,'state',field)
+    e.manager._snapshot(e.request)
+    assert len(calls)==2 and e.state['calls']==0
+    session.require_mutation()
+    e.manager._snapshot(e.request)
+    assert len(calls)==4
+
+
+def test_paused_snapshot_refuses_session_changed_during_fields_before_query(query,case,monkeypatch):
+    e=query;domain=e.connection.lookupByUUIDString(e.birth['uuid'])._raw;read=domain.XMLDesc
+    ticks=case.proof['daemon']['start_ticks'];changed=[]
+    def field(flags):
+        if not changed:case.proof['daemon']['start_ticks']+=1;changed.append(True)
+        return read(flags)
+    monkeypatch.setattr(domain,'XMLDesc',field)
+    try:
+        with pytest.raises(RuntimeErrorBase,match='session generation changed'):
+            e.manager._snapshot(e.request)
+        assert e.state['calls']==0
+        e.connection._session.require_mutation()
+    finally:case.proof['daemon']['start_ticks']=ticks
+
+
 def test_distinct_boot_sources_keep_separate_original_query_receipts(query):
     e=query;original_request=deepcopy(e.request);first=e.manager.query(e.request)
     saved=tuple(e.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries').fetchone())

@@ -51,6 +51,27 @@ def creator(boot,creation):
     return SimpleNamespace(driver=driver,capture=capture,operation=operation,state=state,kernel=c,control=control)
 
 
+def test_creation_identity_guard_bounds_nested_session_reads_and_expires_before_mutation(creator,monkeypatch):
+    e=creator;session=e.driver.definitions.session;guard=e.capture._guard;observations=[]
+    def checked(value):
+        domain=e.driver.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
+        state=domain.state;observe=session.observe;calls=[]
+        def proof():calls.append(True);return observe()
+        def field(flags):
+            for _ in range(10):e.driver.definitions._session(value)
+            with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):session.require_mutation()
+            return state(flags)
+        with monkeypatch.context() as patch:
+            patch.setattr(session,'observe',proof);patch.setattr(domain,'state',field)
+            result=guard(value)
+        assert 0<len(calls)<=2
+        session.require_mutation();observations.append(len(calls));return result
+    monkeypatch.setattr(e.capture,'_guard',checked)
+    assert e.driver.apply(e.operation)['boot']['phase']=='running'
+    assert observations and e.state['starts']==e.state['resumes']==1
+    assert e.control['queries']==e.control['correlations']==1
+
+
 def test_kernel_process_receipt_is_durable_before_boot_resume_and_not_reacquired(creator):
     e=creator;result=e.driver.apply(e.operation)
     assert result['boot']['phase']=='running'

@@ -31,13 +31,18 @@ def pipeline(event_boot,creation):
     policy=deepcopy(c.policy);policy['gid']=1001
     control=dict(queries=0,correlations=0)
     connection._sdk=object();connection._readonly=False;connection._event_feed=e.feed
+    connection._session=driver.definitions.session
+    connection._original=connection._session.proof()
     from types import SimpleNamespace
     def monitor(domain,command,flags):
         assert domain is e.state['domains'][e.original['birth']['uuid']] and command==COMMAND and flags==0
         control['queries']+=1
         return json.dumps({'return':[{'cpu-index':0,'thread-id':901,'qom-path':'/machine/cpu[0]','target':'x86_64'}],'id':'libvirt-1'})
     extension=SimpleNamespace(libvirt=connection._sdk,VIR_DOMAIN_QEMU_MONITOR_COMMAND_DEFAULT=0,qemuMonitorCommand=monitor)
-    connection._call=lambda target,name,*args,mutate=False:getattr(target,name)(*args)
+    def call(target,name,*args,mutate=False):
+        if mutate:connection._session.require_mutation()
+        return getattr(target,name)(*args)
+    connection._call=call
     domain=e.state['domains'][e.original['birth']['uuid']];domain._raw=domain
     runtime=e.source.runtime;runtime.journal=driver.journal
     queries=PausedCPUQuery(driver.journal,connection,runtime,extension,preflight=e.source.query_preflight)

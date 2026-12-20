@@ -78,6 +78,12 @@ class PausedCPUQuery:
                 '(id TEXT PRIMARY KEY,boot_source_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
 
     def _snapshot(self,request):
+        # Domain fields belong to one readonly snapshot. The scope ends
+        # before qemuMonitorCommand, whose metadata effect remains a mutation.
+        with self.connection._session.readonly_observation(fingerprint(self.connection._original)):
+            return self._observed_snapshot(request)
+
+    def _observed_snapshot(self,request):
         fields(request,('birth','source_id','creation_sha256','persistent_sha256','live_sha256','domain_id','expected_cpus'), 'original paused query request')
         validate_birth(request['birth'])
         require(isinstance(request['source_id'],str) and re.fullmatch('[0-9a-f]{32}',request['source_id'])
