@@ -113,7 +113,23 @@ class NativeVMSession:
         return processes
 
     def services(self):
-        """Fresh original process observations for SessionWriterCensus."""
+        """Use the existing session pass's three qualified generations.
+
+        proof() checks all three services, not only the daemon represented in
+        its public result. Its existing readonly scope brackets these reads
+        with fresh proof() calls and forbids SDK mutation. No service result
+        survives that scope or can be borrowed by another thread/provider.
+        """
+        borrowed=getattr(self.session._reads,'value',None)
+        if borrowed is not None:
+            require(self.session.observe is borrowed['observer']
+                    and borrowed['observer']==self.proof
+                    and fingerprint(self.session.profile)==borrowed['proof']['profile_sha256'],
+                    'original readonly native session provider or profile changed')
+            require(fingerprint(self.witnesses)==self.witnesses_sha256,
+                    'original readonly native service witnesses changed')
+            return {request['spec']['unit']:deepcopy(original['process'])
+                    for request,_,original in self.witnesses.values()}
         return self.check()
 
     def proof(self):

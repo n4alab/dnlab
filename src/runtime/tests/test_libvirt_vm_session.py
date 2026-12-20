@@ -114,6 +114,42 @@ def test_original_services_and_proof_are_available_without_opening_sdk(vm_sessio
     assert session.services()['dnlab-libvirtd.service']['pid'] != 1
 
 
+def test_readonly_session_reuses_its_already_verified_three_service_generations(vm_session,monkeypatch):
+    session=vm_session.construct();expected=fingerprint(session.session.proof())
+    calls=[];batch=session.observer.batch
+    def observe(*args):calls.append(True);return batch(*args)
+    monkeypatch.setattr(session.observer,'batch',observe)
+    with session.session.readonly_observation(expected):
+        for _ in range(9):
+            value=session.services();assert len(value)==3
+            value['dnlab-libvirtd.service']['pid']=1
+        assert len(calls)==1
+        with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):session.session.require_mutation()
+    assert len(calls)==2
+    session.services();assert len(calls)==3  # No observation survives the pass.
+
+
+def test_service_change_invalidates_the_borrowed_pass_before_admission(vm_session):
+    session=vm_session.construct();expected=fingerprint(session.session.proof())
+    with pytest.raises(RuntimeErrorBase,match='generation changed'):
+        with session.session.readonly_observation(expected):
+            vm_session.state['services']['dnlab-virtlogd.service']['process']['start_ticks']+=1
+            session.services()
+
+
+@pytest.mark.parametrize('fault',['witness','provider'])
+def test_borrowed_service_proof_cannot_change_source_or_witness(vm_session,fault):
+    session=vm_session.construct();expected=fingerprint(session.session.proof())
+    with session.session.readonly_observation(expected):
+        observe=session.session.observe;witnesses=deepcopy(session.witnesses)
+        try:
+            if fault=='provider':session.session.observe=lambda:deepcopy(session.session._reads.value['proof'])
+            else:session.witnesses['libvirtd'][2]['process']['start_ticks']+=1
+            with pytest.raises(RuntimeErrorBase):session.services()
+        finally:
+            session.session.observe=observe;session.witnesses=witnesses
+
+
 def test_completed_receipt_is_derived_once_but_digest_and_live_services_stay_fresh(vm_session,monkeypatch):
     import tools.libvirt_vm_session as module
     original=module.validate_ready;calls=[]

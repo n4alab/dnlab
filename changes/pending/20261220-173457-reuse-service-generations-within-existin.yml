@@ -1,0 +1,15 @@
+id: 20261220-173457-reuse-service-generations-within-existin
+type: internal
+title: Reuse service generations within existing readonly session admission
+description: Avoid redundant global service censuses inside a session pass whose original
+  native proof already verifies all three daemons. Preserve fresh entry/exit observations,
+  provider and witness integrity, thread scoping, mutation exclusion and independent
+  mutable return values.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
