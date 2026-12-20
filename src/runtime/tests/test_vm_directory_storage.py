@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from dnlab_runtime.manifest import Conflict, fingerprint
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_directory_storage import DirectoryVMStorage
 from dnlab_runtime.vm_template import TemplateError
 from test_vm_directories import directories
@@ -72,6 +72,23 @@ def test_standalone_disk_observation_brackets_the_full_session_only_once(storage
     monkeypatch.setattr(definitions.session,'observe',counted)
     assert driver.observe(operation)==ready and len(calls)==2
     assert driver.observe(operation)==ready and len(calls)==4
+
+
+@pytest.mark.parametrize('mutating',[False,True])
+def test_formatter_admission_brackets_nested_directory_session_reads(storage,monkeypatch,mutating):
+    driver,operation,_,_,directory,_,definitions,_=storage
+    original=directory.preflight;observe=definitions.session.observe;calls=[]
+    def proof():calls.append(True);return observe()
+    def fields(value,*,mutating):
+        for _ in range(10):definitions._session(definitions.read(operation))
+        with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):
+            definitions.session.require_mutation()
+        return original(value,mutating=mutating)
+    monkeypatch.setattr(directory,'preflight',fields);monkeypatch.setattr(definitions.session,'observe',proof)
+    value=driver.read(operation);before=definitions.journal.db.total_changes
+    assert driver._overlay_preflight(value['items'][0],operation,mutating=mutating)==[]
+    assert len(calls)==2 and definitions.journal.db.total_changes==before
+    definitions.session.require_mutation()
 
 
 def test_allocation_admission_brackets_session_without_borrowing_into_create(storage,monkeypatch):

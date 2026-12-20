@@ -1,0 +1,14 @@
+id: 20261220-160729-bound-directory-and-formatter-resource-a
+type: internal
+title: Bound directory and formatter resource admissions
+description: Reuse existing readonly session and writer scopes for pure directory
+  and formatter preflight callbacks, ending them before file, journal and formatter
+  mutations.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

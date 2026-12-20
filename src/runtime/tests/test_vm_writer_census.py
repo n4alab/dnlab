@@ -381,6 +381,27 @@ def test_composed_directory_storage_uses_session_census_at_overlay_checkpoints(c
     assert files['creates']==1 and definitions.journal.db.total_changes==before
 
 
+def test_standalone_formatter_admission_reuses_nested_host_writer_checks(census,directory_storage):
+    _,_,state,_,_=census
+    storage,operation,files,_,directory,_,definitions,_=directory_storage
+    inventories=[]
+    def inventory():inventories.append(True);return deepcopy(state['rows'])
+    writers=SessionWriterCensus(definitions,inventory=inventory,services=state['services'],
+        observe_services=lambda:deepcopy(state['services']))
+    storage.writers=writers;preflight=directory.preflight;source=storage.read(operation)
+    def host(value,*,mutating):
+        assert writers(source)==[]
+        return preflight(value,mutating=mutating)
+    directory.preflight=host;before=definitions.journal.db.total_changes
+    assert storage._overlay_preflight(source['items'][0],operation,mutating=True)==[]
+    assert len(inventories)==4 and writers._layout is None and files['creates']==0
+    assert definitions.journal.db.total_changes==before
+    state['rows'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
+    with pytest.raises(TemplateError,match='unqualified process'):
+        storage._overlay_preflight(source['items'][0],operation,mutating=True)
+    assert files['creates']==0 and definitions.journal.db.total_changes==before
+
+
 @pytest.mark.parametrize('fault',[None,'active','foreign-process'])
 def test_previous_boot_inactive_owner_is_not_adopted_as_current_writer(census,monkeypatch,fault):
     driver,storage,state,boot,definitions=census

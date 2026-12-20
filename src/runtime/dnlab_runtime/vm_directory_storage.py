@@ -83,7 +83,15 @@ class DirectoryVMStorage(VMStorage):
         value = self.read(operation)
         require(sum(original==item for original in value['items'])==1,
                 'original persisted overlay item required')
-        return self._owner(value,mutating=mutating)
+        from .vm_managed_save import host_restore_binding
+        with self.journal.execution_lock:
+            definition=self.definitions.read(operation)
+            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+                observation=getattr(self.writers,'observe_layout',None)
+                with observation(definition) if callable(observation) else nullcontext():
+                    # The callback verifies only. No FD initialization,
+                    # formatter release or journal write is inside this scope.
+                    return self._owner(value,mutating=mutating)
 
     def _check(self, value, *, mutate):
         # Allocation admission itself is readonly, including when it guards

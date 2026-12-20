@@ -100,6 +100,13 @@ class VMDirectories:
 
     def _check(self, value, *, mutate):
         definition = self.definitions.read(value['id'])
+        from .vm_managed_save import host_restore_binding
+        # Admission only: actual mkdir/fsync and journal checkpoints happen
+        # after this pass. Nested field reads share its session proof.
+        with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+            return self._observed_check(value,definition,mutate=mutate)
+
+    def _observed_check(self, value, definition, *, mutate):
         require(definition['birth']==value['birth'] and definition['request_fingerprint']==value['definition_sha256'],
                 'original VM directory definition changed')
         session_proof = self.definitions._session(definition)
