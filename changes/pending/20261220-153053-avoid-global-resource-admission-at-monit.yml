@@ -1,0 +1,14 @@
+id: 20261220-153053-avoid-global-resource-admission-at-monit
+type: internal
+title: Avoid global resource admission at monitor-only boot checkpoints
+description: Keep host ownership and fences fresh at every transition while checking
+  complete resources at preparation, start and resume boundaries and verified running
+  admission.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -172,6 +172,36 @@ def test_lost_start_response_retains_paused_domain_without_second_start(boot):
     assert len(state['domains']) == 1
 
 
+def test_monitor_checkpoints_do_not_repeat_global_resources_but_mutation_boundaries_do(boot,monkeypatch):
+    driver,operation,state,_,_=boot;checks=[];check=driver._check
+    def observed(value,*,resources=True):
+        checks.append((value.get('boot',{}).get('phase'),resources))
+        return check(value,resources=resources)
+    monkeypatch.setattr(driver,'_check',observed)
+    assert driver.apply(operation)['boot']['phase']=='running'
+    assert checks and sum(resources for _,resources in checks)<=6
+    for phase in ('arming_requested','activation_requested'):
+        assert any(stage==phase for stage,_ in checks)
+        assert all(not resources for stage,resources in checks if stage==phase)
+    for phase in ('start_requested','resume_requested','running'):
+        assert any(stage==phase and resources for stage,resources in checks)
+    assert state['starts']==state['resumes']==1
+
+
+@pytest.mark.parametrize('phase',['start_requested','resume_requested'])
+def test_resource_change_after_checkpoint_blocks_original_start_or_resume(boot,monkeypatch,phase):
+    driver,operation,state,_,_=boot;advance=driver._advance
+    def checkpoint(identifier,before,after,**updates):
+        value=advance(identifier,before,after,**updates)
+        if after==phase:driver.definitions.preflight=lambda value:{}
+        return value
+    monkeypatch.setattr(driver,'_advance',checkpoint)
+    with pytest.raises(TemplateError,match='complete qualified VM preflight'):
+        driver.apply(operation)
+    assert state['starts']==(phase=='resume_requested') and state['resumes']==0
+    assert driver.definitions.read(operation)['boot']['phase']==phase
+
+
 def test_lost_resume_response_recovers_original_running_instance_readonly(boot):
     driver, operation, state, _, _ = boot
     state['lost_resume'] = True

@@ -375,11 +375,14 @@ class VMBootDriver:
             try:
                 while True:
                     value = self.definitions.read(operation_id); boot = self._boot(value); stage = boot['phase']
-                    self._check(value)
+                    # Check host/owner/fences on every transition. Resource
+                    # admission belongs to prepare and the actual start/resume
+                    # boundaries below, not each monitor/journal phase.
+                    self._check(value,resources=False)
                     if stage == 'prepared':
                         self._inactive(value)
                         value = self._advance(operation_id, stage, 'arming_requested')
-                        self._check(value); self._inactive(value)
+                        self._check(value,resources=False); self._inactive(value)
                         ack = self.source.arm(deepcopy(value))
                         candidate = deepcopy(value); candidate['boot']['source_ack'] = ack
                         self._source_ack(candidate)
@@ -412,7 +415,7 @@ class VMBootDriver:
                         require(self._domain(value).state(0)[0] == 3, 'VM is not paused before event activation')
                         self._restored(value, self._domain(value))
                         value = self._advance(operation_id, stage, 'activation_requested')
-                        self._check(value); self._source_ack(value)
+                        self._check(value,resources=False); self._source_ack(value)
                         ack = self.source.activate(deepcopy(value))
                         candidate = deepcopy(value); candidate['boot']['activation_ack'] = ack
                         self._activation(candidate)
