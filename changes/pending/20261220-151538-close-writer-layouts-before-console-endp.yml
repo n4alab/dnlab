@@ -1,0 +1,13 @@
+id: 20261220-151538-close-writer-layouts-before-console-endp
+type: internal
+title: Close writer layouts before console endpoint publication
+description: Retain the console resource admissions on either side of endpoint receipt
+  publication without carrying a readonly writer snapshot across the journal mutation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

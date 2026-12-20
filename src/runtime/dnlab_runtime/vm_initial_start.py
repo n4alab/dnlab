@@ -6,7 +6,6 @@ running receipt; it neither invents new births nor repeats uncertain VM calls.
 Factories must retain the original runtime/collector capabilities on recovery.
 """
 from copy import deepcopy
-from contextlib import nullcontext
 import json
 from pathlib import PurePosixPath
 
@@ -158,18 +157,16 @@ class VMInitialStart:
                 verified = resources(running)
                 value = self._step(value,'console')
                 # Infrastructure health requires an actual original-peer
-                # connection, never a guest prompt or command. Share existing
-                # readonly admissions only during this short, no-I/O probe.
+                # connection, never a guest prompt or command. The console
+                # brackets resource reads itself and publishes its endpoint
+                # receipt between them. Do not retain a readonly writer layout
+                # across that journal mutation; the following read must refresh.
                 from .vm_managed_save import host_restore_binding
-                observation=getattr(storage.writers,'observe_layout',None)
                 with self.definitions.session.readonly_observation(host_restore_binding(running)):
-                    scope=(observation(running) if storage.writers is self.taps.writers
-                           and callable(observation) else nullcontext())
-                    with scope:
-                        console=VMConsole(boot,self.directories,operation,pin_directory=storage.files._root)
-                        with console.connect(timeout=1):pass
-                        endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
-                        require(endpoint is not None, 'verified original console connection required')
+                    console=VMConsole(boot,self.directories,operation,pin_directory=storage.files._root)
+                    with console.connect(timeout=1):pass
+                    endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
+                    require(endpoint is not None, 'verified original console connection required')
                 receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
                     reference=deepcopy(running['boot']['reference']),
                     process_record_sha256=fingerprint(running['boot']['process_record']),

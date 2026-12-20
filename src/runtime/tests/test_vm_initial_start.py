@@ -15,6 +15,7 @@ from test_vm_directory_storage import storage as storage_fixture, directories, d
 from test_vm_taps import taps as taps_fixture
 from test_vm_boot import boot as boot_fixture
 from test_vm_definition_fences import install_fence
+from test_vm_writer_census import census
 
 
 def synthetic_console(monkeypatch,state):
@@ -122,6 +123,36 @@ def test_console_completion_does_not_require_guest_readiness_or_serial_io(initia
     assert e.state['console_active']==0
     source=e.definitions.read(e.operation)['boot']['source_id']
     assert e.state['boot'][2]['tracker'].read(source)['guest_readiness']=='unknown'
+
+
+def test_console_receipt_publication_closes_readonly_writer_layout_before_sql_write(initial,census):
+    from dnlab_runtime.vm_writer_census import SessionWriterCensus
+    e=initial;provider,_,state,_,_=census;definitions=e.definitions
+    def inventory():
+        rows=deepcopy(state['rows'])
+        record=definitions.read(e.operation).get('boot',{}).get('process_record')
+        if record:rows.append(dict(pid=record['process']['pid'],uids=[record['uid']]*4,
+                                   gids=[record['gid']]*4,groups=[]))
+        return rows
+    writers=SessionWriterCensus(definitions,inventory=inventory,services=provider.services,
+        observe_services=provider.observe_services,observer=provider.observer)
+    factory=e.driver.storage_factory
+    def storage(operation):
+        result=factory(operation);result.writers=writers;return result
+    e.driver.storage_factory=storage;e.driver.taps.writers=writers
+    boot_factory=e.driver.boot_factory
+    def boot(operation):
+        result=boot_factory(operation)
+        e.state['boot'][3]['boot_id']=definitions.session.proof()['daemon']['boot_id']
+        return result
+    e.driver.boot_factory=boot
+    e.state['after_console']=lambda:e.state['boot'][0]._instance(definitions.read(e.operation),1)
+    e.driver.prepare(*e.args)
+    running=e.driver.apply(e.operation)
+    assert running['phase']=='running' and running['receipt']['console_endpoint_sha256']
+    assert writers._layout is None and e.state['console_active']==0
+    assert e.state['console_connections']==1
+    assert e.state['boot'][2]['starts']==e.state['boot'][2]['resumes']==1
 
 
 def test_fence_changed_during_console_connection_prevents_success_publication(initial):
