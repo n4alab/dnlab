@@ -86,16 +86,16 @@ def test_console_availability_connection_never_reads_or_writes_guest_data(consol
     assert state['starts']==state['resumes']==1
 
 
-def test_full_resources_are_admitted_at_connection_boundaries_not_per_serial_io(console,monkeypatch):
+def test_console_checks_its_endpoint_and_process_without_disk_or_network_admission(console,monkeypatch):
     value,observed,_,_,_=console
     resources=value.boot.definitions.preflight;calls=[]
     def checked(original):calls.append(True);return resources(original)
     monkeypatch.setattr(value.boot.definitions,'preflight',checked)
     with value.connect() as stream:
-        assert len(calls)==2
+        assert calls==[]
         stream.recv();stream.send(b'command');stream.recv()
-        assert len(calls)==2
-    with value.connect():assert len(calls)==4
+        assert calls==[]
+    with value.connect():assert calls==[]
 
 
 def test_serial_polls_reuse_admission_but_refresh_live_peer_and_generation(console,monkeypatch):
@@ -139,14 +139,17 @@ def test_identity_change_after_idle_poll_is_rejected_before_next_read(console):
         assert not stream._active and not observed['sends']
 
 
-def test_resource_conflict_after_socket_connect_blocks_stream_admission(console,monkeypatch):
+def test_owned_console_remains_available_to_diagnose_unrelated_resource_failure(console,monkeypatch):
     value,observed,_,_,_=console;resources=value.boot.definitions.preflight
     def checked(original):
         if observed['connects']:raise RuntimeError('resource changed after connect')
         return resources(original)
     monkeypatch.setattr(value.boot.definitions,'preflight',checked)
-    with pytest.raises(RuntimeError,match='resource changed after connect'):
-        with value.connect():pytest.fail('stream exposed before final full admission')
+    with value.connect() as stream:
+        original=value.boot.definitions.read(value.operation)
+        with pytest.raises(RuntimeError,match='resource changed after connect'):
+            value.boot.definitions._resources(original)
+        assert stream.recv()==b'guest prompt'
     assert not observed['sends'] and observed['closed']==1
 
 

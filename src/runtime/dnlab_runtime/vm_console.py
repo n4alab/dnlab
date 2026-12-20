@@ -120,7 +120,10 @@ class VMConsole:
         with self.boot.journal.execution_lock:
             original = definitions.read(self.operation)
             require(self.boot._boot(original)['phase'] == 'running', 'original running VM boot required for console')
-            self.boot._instance(original, 1)
+            # Console owns the original running QEMU and serial endpoint.
+            # Disk/TAP health belongs to lifecycle admission, not diagnostic
+            # access to an otherwise valid guest during a resource failure.
+            self.boot._instance(original, 1, resources=False)
             directory = self.directories.observe(self.operation)
             require(directory['phase'] == 'ready' and directory['birth'] == original['birth']
                     and directory['definition_sha256'] == original['request_fingerprint'],
@@ -160,7 +163,7 @@ class VMConsole:
             stack.callback(stream.close)
             stream.settimeout(timeout)
 
-            def verify(*, connected=True, events=True, resources=False):
+            def verify(*, connected=True, events=True, domain=False):
                 with self.boot.journal.execution_lock:
                     if exit_witness is not None:
                         require(exit_witness.reference() == reference
@@ -175,10 +178,10 @@ class VMConsole:
                             and socket_identity(fd, path.name) == endpoint,
                             'original console endpoint replaced')
                     # The original peer/pidfd and endpoint remain fresh for
-                    # every byte. Complete hypervisor/XML/resource admission
+                    # every byte. Complete hypervisor/XML admission
                     # brackets the transaction instead of recapturing it per
                     # read, including every period with no serial data.
-                    if resources:self.boot._instance(original, 1)
+                    if domain:self.boot._instance(original, 1, resources=False)
                     elif events:self.boot._console_check(original)
                     if exit_witness is None:
                         with process.capture(deepcopy(original['birth'])) as proof:
@@ -194,7 +197,7 @@ class VMConsole:
                     verify(events=False)
                     remember(self.boot.journal,original,directory,endpoint)
                     verify(events=False)
-            verify(resources=True)
+            verify(domain=True)
             lease = ConsoleStream(stream, verify, expected_exit=exit_witness is not None)
             try:
                 yield lease

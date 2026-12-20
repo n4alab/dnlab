@@ -1,0 +1,15 @@
+id: 20261220-175027-keep-serial-admission-scoped-to-original
+type: internal
+title: Keep serial admission scoped to original QEMU and endpoint
+description: Avoid rebuilding disk and TAP health to open a verified diagnostic console.
+  Preserve original domain/XML/process, pidfd, endpoint parent and inode, socket peer,
+  event generation and per-byte checks; lifecycle publication retains complete resource
+  admission.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
