@@ -64,6 +64,34 @@ def test_nested_tap_checks_defer_only_global_census(host):
     assert len(calls)==2
 
 
+def test_owned_directory_read_does_not_reenter_global_admission(host,monkeypatch):
+    e=host;e.directory.prepare(e.operation);ready=e.directory.apply(e.operation)
+    def unrelated(*args,**kwargs):raise AssertionError('unrelated global observation')
+    # Keep provider identities fixed. A child directory read must not invoke
+    # these operations; the separate mutating and disk/TAP paths still do.
+    monkeypatch.setattr(e.driver.assets,'verify',unrelated)
+    monkeypatch.setattr(e.driver,'_scope',unrelated)
+    monkeypatch.setattr(e.driver,'_source',unrelated)
+    e.state['writers']=[{'other-running-VM':True}]
+    assert e.directory.observe(e.operation)==ready
+    proof=e.driver.directory(ready,mutating=False)
+    assert proof['directory_parent_verified'] and 'assets_verified' not in proof
+    with pytest.raises(AssertionError,match='unrelated global'):
+        e.driver.directory(ready,mutating=True)
+
+
+@pytest.mark.parametrize('fault',['context','parent','owner','template','binding'])
+def test_local_directory_read_keeps_its_live_identity_boundaries(host,fault):
+    e=host;e.directory.prepare(e.operation);ready=e.directory.apply(e.operation)
+    if fault=='context':e.state['context']['namespaces']['mnt']['inode']+=1
+    elif fault=='parent':e.state['parent']['inode']+=1
+    elif fault=='owner':ready['birth']['node_id']='foreign'
+    elif fault=='template':e.driver.template['hardware']['memory_mib']+=1
+    else:ready['definition_sha256']='0'*64
+    with pytest.raises(RuntimeErrorBase):e.driver.directory(ready,mutating=False)
+    assert e.allocation['creates']==1
+
+
 @pytest.mark.parametrize('fault',['context','parent'])
 def test_nested_tap_checks_still_reject_live_resource_conflicts(host,fault):
     e=host

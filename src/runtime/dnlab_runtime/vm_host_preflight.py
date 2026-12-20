@@ -100,16 +100,32 @@ class VMHostPreflight:
 
     def directory(self, value, *, mutating):
         require(type(mutating) is bool, 'explicit VM directory preflight mode required')
-        definition = self._source(value)
+        if mutating:
+            definition = self._source(value)
+        else:
+            # Reading an owned directory does not allocate or access a disk.
+            # Disk/domain mutation callers retain their own asset, writer and
+            # global admission boundaries; do not rebuild them in this child.
+            self._local_scope()
+            definition = self.definitions.read(value['id'])
+            require(definition['birth']==value['birth']
+                    and definition['request_fingerprint']==value['definition_sha256']
+                    and value['id']==value['birth']['creator_operation_id']
+                    and value['birth']['host_id']==self.context['host_id']
+                    and value['birth']['template_sha256']==template_digest(self.template),
+                    'original VM directory owner or template differs')
+            proof=self.definitions._session(definition)
+            require(proof['daemon']['boot_id']==self.context['boot_id'],
+                    'original VM directory session boot differs')
         require(value['root'] == self.root and value['parent'] == self.parent,
                 'original VM directory parent binding differs')
         result = dict(definition_sha256=definition['request_fingerprint'],
             birth_sha256=fingerprint(value['birth']), parent_sha256=fingerprint(dict(root=self.root, identity=self.parent)),
-            template_sha256=value['birth']['template_sha256'], assets_verified=True)
+            template_sha256=value['birth']['template_sha256'], directory_parent_verified=True)
         if mutating:
             require(self.writers(deepcopy(value)) == [], 'VM directory allocation has a guest writer')
             result['exclusive_writer'] = True
-        self._scope()
+        (self._scope if mutating else self._local_scope)()
         require(self.definitions.read(value['id']) == definition, 'VM changed before directory admission')
         return result
 

@@ -63,7 +63,7 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         finally:os.close(parent_fd)
         def directory_preflight(value,*,mutating):
             result = dict(definition_sha256=value['definition_sha256'],birth_sha256=fingerprint(birth),
-                parent_sha256=fingerprint(dict(root=str(root),identity=parent)),template_sha256=birth['template_sha256'],assets_verified=True)
+                parent_sha256=fingerprint(dict(root=str(root),identity=parent)),template_sha256=birth['template_sha256'],directory_parent_verified=True)
             if mutating:result['exclusive_writer'] = True
             return result
         directories = VMDirectories(definitions,root=str(root),parent_identity=parent,

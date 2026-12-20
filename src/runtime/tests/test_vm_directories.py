@@ -67,7 +67,7 @@ def directories(definition,template,instance,tmp_path,request):
         if not state['preflight']:return {}
         result = dict(definition_sha256=value['definition_sha256'],birth_sha256=fingerprint(value['birth']),
                       parent_sha256=fingerprint(dict(root=root,identity=parent)),
-                      template_sha256=value['birth']['template_sha256'],assets_verified=True)
+                      template_sha256=value['birth']['template_sha256'],directory_parent_verified=True)
         if mutating:result['exclusive_writer'] = True
         return result
     def make():

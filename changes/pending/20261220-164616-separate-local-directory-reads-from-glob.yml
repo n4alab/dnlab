@@ -1,0 +1,14 @@
+id: 20261220-164616-separate-local-directory-reads-from-glob
+type: internal
+title: Separate local directory reads from global VM admission
+description: Keep fresh directory context, parent, owner, session and file identity
+  checks without repeating asset verification or full host admission for readonly
+  child observations. Preserve full creation and disk/domain mutation boundaries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

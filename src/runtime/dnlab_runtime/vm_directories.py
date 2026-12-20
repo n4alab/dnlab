@@ -126,7 +126,7 @@ class VMDirectories:
 
         expected = dict(definition_sha256=value['definition_sha256'],birth_sha256=fingerprint(value['birth']),
                         parent_sha256=fingerprint(dict(root=self.root,identity=self.parent)),
-                        template_sha256=value['birth']['template_sha256'],assets_verified=True)
+                        template_sha256=value['birth']['template_sha256'],directory_parent_verified=True)
         if mutate:expected['exclusive_writer'] = True
         require(self.preflight(deepcopy(value),mutating=mutate)==expected,'complete VM directory parent/asset preflight differs')
         if value['phase']!='creating':
