@@ -125,6 +125,32 @@ def test_console_completion_does_not_require_guest_readiness_or_serial_io(initia
     assert e.state['boot'][2]['tracker'].read(source)['guest_readiness']=='unknown'
 
 
+def test_metadata_checkpoints_do_not_revalidate_bundle_contents(initial,monkeypatch):
+    e=initial;value=e.driver.prepare(*e.args);calls=[];verify=e.driver.assets.verify
+    def assets(**request):calls.append(True);return verify(**request)
+    monkeypatch.setattr(e.driver.assets,'verify',assets)
+    e.driver._step(value,'directory')
+    assert calls==[] and e.driver.read(e.operation)['last_step']=='directory'
+    e.state['asset_scope']=False
+    with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
+    assert calls and e.directory['creates']==0 and not e.taps['creates']
+
+
+def test_parent_admits_complete_resources_once_at_actual_publication(initial,monkeypatch):
+    import sys
+    from dnlab_runtime.vm_resources import VMResourcePreflight
+    e=initial;calls=[]
+    class Observed(VMResourcePreflight):
+        def __call__(self,value):
+            if sys._getframe(1).f_code is VMInitialStart.apply.__code__:
+                calls.append(e.state['console_connections'])
+            return super().__call__(value)
+    monkeypatch.setattr('dnlab_runtime.vm_initial_start.VMResourcePreflight',Observed)
+    e.driver.prepare(*e.args);result=e.driver.apply(e.operation)
+    assert result['phase']=='running' and calls==[1]
+    assert e.state['console_active']==0
+
+
 def test_console_receipt_publication_closes_readonly_writer_layout_before_sql_write(initial,census):
     from dnlab_runtime.vm_writer_census import SessionWriterCensus
     e=initial;provider,_,state,_,_=census;definitions=e.definitions

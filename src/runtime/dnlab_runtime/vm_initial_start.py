@@ -37,7 +37,8 @@ class VMInitialStart:
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_initial_starts '
                 '(id TEXT PRIMARY KEY,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
 
-    def _source(self, value):
+    def _source(self, value, *, assets=True):
+        require(type(assets) is bool, 'explicit initial asset-admission mode required')
         definition = self.definitions.read(value['id'])
         require(value['birth'] == definition['birth']
                 and value['definition_sha256'] == definition['request_fingerprint']
@@ -46,10 +47,11 @@ class VMInitialStart:
         self.definitions._fence(definition)
         self.definitions._session(definition)
         disk_plan(definition,value['template'],value['bundle_root'],self.definitions.session.profile)
-        require(self.assets.verify(birth=deepcopy(value['birth']),template=deepcopy(value['template']),
-                                   bundle_root=value['bundle_root']) ==
-                dict(template_sha256=value['birth']['template_sha256'],assets_verified=True),
-                'original published VM bundle required before initial allocation')
+        if assets:
+            require(self.assets.verify(birth=deepcopy(value['birth']),template=deepcopy(value['template']),
+                                       bundle_root=value['bundle_root']) ==
+                    dict(template_sha256=value['birth']['template_sha256'],assets_verified=True),
+                    'original published VM bundle required before initial allocation')
         return definition
 
     def read(self, operation):
@@ -104,11 +106,11 @@ class VMInitialStart:
             return self.read(operation)
 
     def _step(self, value, name):
-        value = self.read(value['id']);self._source(value)
+        value = self.read(value['id']);self._source(value,assets=False)
         if value['phase'] != 'running':
             value.update(last_step=name,error_type='');self._save(value)
         # A saved checkpoint is not authority to ignore a newly closed lab.
-        self._source(value)
+        self._source(value,assets=False)
         return value
 
     def apply(self, operation, *, recover=False):
@@ -154,7 +156,6 @@ class VMInitialStart:
                 elif recover and stage == 'start_requested':
                     boot.recover_creation(operation)
                 running = boot.apply(operation)
-                verified = resources(running)
                 value = self._step(value,'console')
                 # Infrastructure health requires an actual original-peer
                 # connection, never a guest prompt or command. The console
@@ -167,20 +168,23 @@ class VMInitialStart:
                     with console.connect(timeout=1):pass
                     endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
                     require(endpoint is not None, 'verified original console connection required')
-                receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
-                    reference=deepcopy(running['boot']['reference']),
-                    process_record_sha256=fingerprint(running['boot']['process_record']),
-                    resource_sha256=fingerprint(verified),console_endpoint_sha256=fingerprint(endpoint))
-                current = self.read(operation);self._source(current)
-                if current['phase'] == 'running':
-                    require(current['receipt'] == receipt, 'original initial VM completion changed')
-                    return current
-                current.update(phase='running',last_step='running',error_type='',receipt=receipt)
                 with self.journal.transaction():
-                    original = self._source(current)
-                    require(original == running and boot._boot(original)['phase'] == 'running'
-                            and fingerprint(resources(original)) == receipt['resource_sha256'],
+                    current = self.read(operation);original = self._source(current,assets=False)
+                    require(original == running and boot._boot(original)['phase'] == 'running',
                             'original running VM changed before initial publication')
+                    # Admit the complete resource set once, at the actual
+                    # publication boundary after console metadata is durable.
+                    # Child allocation/start/resume retain their own fresh
+                    # mutation checks; metadata checkpoints do not redo them.
+                    verified = resources(original)
+                    receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
+                        reference=deepcopy(running['boot']['reference']),
+                        process_record_sha256=fingerprint(running['boot']['process_record']),
+                        resource_sha256=fingerprint(verified),console_endpoint_sha256=fingerprint(endpoint))
+                    if current['phase'] == 'running':
+                        require(current['receipt'] == receipt, 'original initial VM completion changed')
+                        return current
+                    current.update(phase='running',last_step='running',error_type='',receipt=receipt)
                     # The connection has been released. Refresh only its
                     # endpoint identity before publication, not another full
                     # console connection or host census.

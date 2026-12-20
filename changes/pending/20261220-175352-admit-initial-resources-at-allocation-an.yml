@@ -1,0 +1,15 @@
+id: 20261220-175352-admit-initial-resources-at-allocation-an
+type: internal
+title: Admit initial resources at allocation and publication boundaries
+description: Metadata checkpoints retain owner, fence, session and template binding
+  without rereading bundle assets. Keep full asset admission before allocation and
+  in child mutation paths, and obtain the parent resource proof once at actual publication
+  after verified console connectivity.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
