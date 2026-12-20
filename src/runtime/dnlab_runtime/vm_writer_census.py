@@ -153,8 +153,13 @@ class SessionWriterCensus:
                 and self.definitions._ack(value, domain) == value['ack'],
                 'uncertain QEMU creation requires original boot recovery')
 
-    def _retired_absence(self, value):
-        """Reuse a completed retirement without reusing its historical PID."""
+    def _retired_absence(self, value, *, physical=True):
+        """Authenticate retirement; physical absence belongs to its owner.
+
+        A historical inactive definition is not a storage writer. Current
+        dedicated processes are independently accounted for by both inventories;
+        collision/reuse and retirement controllers still check physical absence.
+        """
         from .vm_definition import creation_acknowledgement
         from .vm_definition_retirement import StoppedDefinitionRetirement, stopped_retirement_lineage
         from .vm_shutdown import _read
@@ -166,9 +171,10 @@ class SessionWriterCensus:
         receipt = stopped_retirement_lineage(self.definitions,value,shutdown['original'],shutdown)
         require(value['phase']=='retired' and receipt['phase']=='retired',
                 'completed original VM retirement required')
-        reader = StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement)
-        reader.definitions = self.definitions
-        reader._absent(self.definitions.connection,creation_acknowledgement(value))
+        if physical:
+            reader = StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement)
+            reader.definitions = self.definitions
+            reader._absent(self.definitions.connection,creation_acknowledgement(value))
 
     @contextmanager
     def observe_layout(self, definition):
@@ -245,6 +251,7 @@ class SessionWriterCensus:
     def _observe(self, values, operation, session_proof):
         # Reuse only this call's verified boot binding. Both process
         # inventories/services remain fresh, followed by a final session check.
+        version = self._journal_version()
         services = self._services(session_proof=session_proof)
         first = self._inventory(session_proof=session_proof)
         require(type(first) is list and len(first)<=65536, 'bounded dedicated session process list required')
@@ -283,7 +290,8 @@ class SessionWriterCensus:
                     and reference.get('process_sha256')==fingerprint(record['process']),
                     'original unique QEMU writer receipt required')
             if value['phase']=='retired':
-                self._retired_absence(value);retired.append(value)
+                self._retired_absence(value,physical=value['birth']['creator_operation_id']==operation)
+                retired.append(value)
                 continue
             if record['process']['boot_id'] != session_proof['daemon']['boot_id']:
                 # A previous-boot PID/pidfd is historical data. An owned,
@@ -315,8 +323,10 @@ class SessionWriterCensus:
             require(observe(birth)==proof, 'QEMU writer changed during session census')
         for value in inactive_starts+host_ended:self._inactive_start(value)
         for value in stopped:stopped_proof(self.definitions,value)
-        for value in retired:self._retired_absence(value)
+        for value in retired:
+            if value['birth']['creator_operation_id']==operation:self._retired_absence(value)
         self._services(session_proof=session_proof)
         self.definitions._session(values[operation])
         require(self._definitions()==values, 'VM generation changed during writer census')
+        require(self._journal_version()==version, 'retirement evidence changed during writer census')
         return writers

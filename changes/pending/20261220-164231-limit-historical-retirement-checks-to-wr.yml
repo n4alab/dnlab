@@ -1,0 +1,14 @@
+id: 20261220-164231-limit-historical-retirement-checks-to-wr
+type: internal
+title: Limit historical retirement checks to writer census responsibility
+description: Authenticate completed retirement lineage during writer admission without
+  repeating unrelated physical domain absence checks. Preserve fresh process inventories,
+  original-owner absence checks and journal continuity guards.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

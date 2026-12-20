@@ -134,6 +134,46 @@ def test_reappearing_retired_domain_blocks_writer_absence(stopped):
     assert e.control['undefines'] == 1
 
 
+@pytest.mark.parametrize('fault',[None,'inactive-domain','foreign-process','receipt','receipt-at-end'])
+def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,template,instance,monkeypatch,fault):
+    from dnlab_runtime.libvirt_xml import render_domain
+    from dnlab_runtime.vm_template import template_digest
+    e=stopped;definitions=e.driver.definitions;journal=definitions.journal
+    old=deepcopy(e.running['birth']);domain=e.p.events.state['domains'][old['uuid']]
+    e.retire.prepare('retire-stopped',e.p.events.operation);e.retire.apply('retire-stopped')
+    instance=deepcopy(instance)
+    instance['domain'].update(name='dnlab-new-vd',uuid='22345678-1234-4234-8234-123456789abc',
+        lab_id='new-lab',creator_operation_id='a'*32,nonce='b'*32)
+    instance['overlays']={key:'/persist/new/'+key+'.qcow2' for key in instance['overlays']}
+    instance['console_path']='/run/dnlab/new/console.sock'
+    for index,item in enumerate(instance['interfaces'].values()):item['tap']='new-tap'+str(index)
+    birth={key:instance['domain'][key] for key in old if key!='template_sha256'}
+    birth['template_sha256']=template_digest(template)
+    current=definitions.prepare('new-define',birth,render_domain(template,**instance))
+    census=e.storage.writers;calls=[];lookup=definitions.connection.lookupByUUIDString
+    def observe(uuid):calls.append(uuid);return lookup(uuid)
+    monkeypatch.setattr(definitions.connection,'lookupByUUIDString',observe)
+    def changed_receipt():
+        value=e.retire.read('retire-stopped');value['proof']['domain_absent_verified']=False
+        with journal.transaction():e.retire._save(value)
+    if fault=='inactive-domain':e.p.events.state['domains'][old['uuid']]=domain
+    if fault=='foreign-process':e.control['extra']=[dict(pid=60000,uids=[1001]*4,gids=[1001]*4,groups=[])]
+    if fault=='receipt':changed_receipt()
+    if fault=='receipt-at-end':
+        inventory=census.inventory;observations=[]
+        def altered():
+            observations.append(True)
+            if len(observations)==2:changed_receipt()
+            return inventory()
+        census.inventory=altered
+    source=dict(id=birth['creator_operation_id'],birth=birth,definition_sha256=current['request_fingerprint'])
+    if fault in ('foreign-process','receipt','receipt-at-end'):
+        with pytest.raises(RuntimeErrorBase):census(source)
+    else:assert census(source)==[]
+    assert old['uuid'] not in calls
+    assert e.control['calls']==e.control['undefines']==1
+
+
 @pytest.mark.parametrize('fault',[None,'uuid','name','shutdown','retirement','foreign-process','reappears-at-end'])
 def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkeypatch,fault):
     e=stopped;definitions=e.driver.definitions;journal=definitions.journal
