@@ -183,6 +183,7 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
     deadline = started + timeout
     last = started
     sent = False
+    invitation_answered = False
     idle_polls = 0
     response_start = None
     prepared = dict(phase='prepared', nonce=nonce, command=command.decode(), timeout=timeout)
@@ -206,6 +207,14 @@ def observe_shell(stream, nonce, *, record, timeout=120, clock=time.monotonic,
             output.extend(block)
             require(len(output) <= 1024 * 1024, 'OpenWrt console output exceeds bound')
             text = output.decode('utf-8', errors='replace').replace('\r', '')
+            if (not sent and not invitation_answered and not primary_prompt(text)
+                    and 'Please press Enter to activate this console' in text):
+                # With a fast native boot, the initial newline can precede
+                # init's serial console. Answer its explicit invitation once;
+                # never retry the guest command or blindly repeat activation.
+                record(dict(phase='activation_invitation_observed', nonce=nonce))
+                invitation_answered = True
+                require(stream.send(b'\n') == 1, 'invited console activation delivery uncertain; no resend')
             if not sent and primary_prompt(text):
                 record(dict(phase='command_requested', nonce=nonce))
                 response_start = len(output)

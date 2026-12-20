@@ -51,6 +51,24 @@ def test_terminal_echo_alone_cannot_certify_the_guest():
     assert len(serial.sent) == 2 and records[-1]['phase'] == 'failed'
 
 
+def test_early_activation_answers_only_the_explicit_guest_invitation_once():
+    serial=Serial([b'Booting Linux...\r\nPlease press Enter to activate ',
+        b'this console.\r\n',TimeoutError('idle'),b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.1\n'+BOOT+'\nroot@OpenWrt:/# ').encode()])
+    records=[]
+    assert observe_shell(serial,NONCE,record=records.append)['guest_shell_verified']
+    assert serial.sent[:2]==[b'\n',b'\n'] and len(serial.sent)==3
+    assert sum(row['phase']=='activation_invitation_observed' for row in records)==1
+    assert sum(row['phase']=='command_requested' for row in records)==1
+
+
+def test_boot_output_without_activation_invitation_does_not_repeat_input():
+    serial=Serial([b'Booting Linux...\r\n',TimeoutError('idle'),b''])
+    with pytest.raises(TemplateError,match='console closed'):
+        observe_shell(serial,NONCE,record=lambda value:None)
+    assert serial.sent==[b'\n']
+
+
 def test_partial_boot_id_waits_for_the_rest_of_the_same_response():
     serial = Serial([b'root@OpenWrt:/# ',
         ('__DNLAB_VM_' + NONCE + '__\n6.12.1\n' + BOOT[:16]).encode(),

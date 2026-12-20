@@ -1,0 +1,15 @@
+id: 20261220-171159-answer-explicit-openwrt-console-activati
+type: internal
+title: Answer explicit OpenWrt console activation during fast-boot qualification
+description: The experimental guest-readiness probe answers the explicit init console
+  invitation once if its initial newline preceded serial activation. Keep production
+  console availability unchanged and never resend the guest command or retry input
+  without an invitation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
