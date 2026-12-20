@@ -100,6 +100,11 @@ class VMDirectories:
 
     def _check(self, value, *, mutate):
         definition = self.definitions.read(value['id'])
+        if not mutate:
+            # Reading an owned filesystem birth does not access libvirt.
+            # Its original kernel context, parent, marker and journal owner
+            # remain fresh; disk/domain callers own daemon admission.
+            return self._observed_check(value,definition,mutate=False)
         from .vm_managed_save import host_restore_binding
         # Admission only: actual mkdir/fsync and journal checkpoints happen
         # after this pass. Nested field reads share its session proof.
@@ -109,12 +114,12 @@ class VMDirectories:
     def _observed_check(self, value, definition, *, mutate):
         require(definition['birth']==value['birth'] and definition['request_fingerprint']==value['definition_sha256'],
                 'original VM directory definition changed')
-        session_proof = self.definitions._session(definition)
+        session_proof = self.definitions._session(definition) if mutate else None
         available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         context = self.window.receipt['context'] if mutate else self.observation_context(value,definition)
         require(context.get('host_id')==value['birth']['host_id']
-                and context.get('boot_id')==session_proof['daemon']['boot_id']
+                and (not mutate or context.get('boot_id')==session_proof['daemon']['boot_id'])
                 and self.read_context()==context,'original VM directory host/boot/thread context differs')
         if mutate:
             self.definitions._fence(definition)
@@ -134,7 +139,7 @@ class VMDirectories:
             if value['phase']=='prepared' and actual is not None:raise Conflict('VM directory already occupied; no adoption')
             if value['phase']=='ready' and actual!=value['proof']:raise Conflict('original VM directory missing or replaced')
         require(self.read_context()==context,'VM directory context changed during preflight')
-        self.definitions._session(definition)
+        if mutate:self.definitions._session(definition)
         require(self.definitions.read(value['id'])==definition,'VM definition changed during directory preflight')
         if mutate:
             self.definitions._fence(definition)

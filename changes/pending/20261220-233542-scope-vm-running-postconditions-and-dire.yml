@@ -1,0 +1,14 @@
+id: 20261220-233542-scope-vm-running-postconditions-and-dire
+type: internal
+title: Scope VM running postconditions and directory observations to their resources
+description: Avoid rebuilding disk and network admission for CPU-running postconditions;
+  keep owned directory reads independent of daemon availability and bracket native
+  session proofs without duplicate source admission.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

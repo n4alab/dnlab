@@ -97,6 +97,12 @@ class NativeVMSession:
 
     def check(self):
         self._source()
+        processes = self._processes()
+        self._source()
+        return processes
+
+    def _processes(self):
+        """One readonly daemon batch within the caller's source checks."""
         require(fingerprint(self.witnesses) == self.witnesses_sha256
                 and set(self.witnesses) == {'virtlogd', 'virtlockd', 'libvirtd'},
                 'all original dedicated daemon witnesses required')
@@ -109,7 +115,6 @@ class NativeVMSession:
             processes[request['spec']['unit']] = deepcopy(current['process'])
         require(len({value['pid'] for value in processes.values()}) == 3,
                 'distinct original dedicated daemon processes required')
-        self._source()
         return processes
 
     def services(self):
@@ -159,7 +164,11 @@ class NativeVMSession:
                 executable_sha256=process['executable_sha256']),
             socket={key:service['socket'][key] for key in ('device', 'inode', 'uid', 'gid', 'mode')},
             directories=directories)
-        self.check()
+        # The source check at entry already covers these readonly directory
+        # and daemon reads. Bracket the whole proof, rather than inserting a
+        # second complete source check solely on entering check().
+        self._processes()
+        self._source()
         return value
 
     @contextmanager

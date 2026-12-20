@@ -114,9 +114,9 @@ class VMHostPreflight:
                     and value['birth']['host_id']==self.context['host_id']
                     and value['birth']['template_sha256']==template_digest(self.template),
                     'original VM directory owner or template differs')
-            proof=self.definitions._session(definition)
-            require(proof['daemon']['boot_id']==self.context['boot_id'],
-                    'original VM directory session boot differs')
+            # _local_scope has already checked the actual host/boot and all
+            # namespace/parent identities. A readonly filesystem observation
+            # neither uses nor claims the health of the libvirt daemons.
         require(value['root'] == self.root and value['parent'] == self.parent,
                 'original VM directory parent binding differs')
         result = dict(definition_sha256=definition['request_fingerprint'],

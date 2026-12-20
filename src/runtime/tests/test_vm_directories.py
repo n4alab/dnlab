@@ -90,7 +90,7 @@ def test_directory_create_once_and_original_durable_reply(directories):
     assert driver.observe(operation) == ready and state['creates'] == 1
 
 
-def test_directory_check_reuses_fresh_verified_session_proof(directories, monkeypatch):
+def test_directory_creation_check_reuses_fresh_verified_session_proof(directories, monkeypatch):
     driver, definitions, birth, _, _, _ = directories
     value = driver.prepare(birth['creator_operation_id'])
     original, calls = definitions.session.proof, []
@@ -98,12 +98,12 @@ def test_directory_check_reuses_fresh_verified_session_proof(directories, monkey
         calls.append(True)
         return original()
     monkeypatch.setattr(definitions.session, 'proof', proof)
-    driver._check(value, mutate=False)
+    driver._check(value, mutate=True)
     # One verified entry proof and one final recheck; no separate boot-ID read.
     assert len(calls) == 2
 
 
-def test_directory_check_still_rejects_changed_final_session(directories, monkeypatch):
+def test_directory_creation_check_still_rejects_changed_final_session(directories, monkeypatch):
     driver, definitions, birth, _, _, _ = directories
     value = driver.prepare(birth['creator_operation_id'])
     original, calls = definitions.session.proof, []
@@ -114,7 +114,29 @@ def test_directory_check_still_rejects_changed_final_session(directories, monkey
         return result
     monkeypatch.setattr(definitions.session, 'proof', proof)
     with pytest.raises(Conflict, match='session generation changed'):
-        driver._check(value, mutate=False)
+        driver._check(value, mutate=True)
+
+
+def test_owned_directory_read_needs_local_birth_and_context_not_live_libvirt(directories,monkeypatch):
+    driver,definitions,birth,state,_,_=directories;operation=birth['creator_operation_id']
+    driver.prepare(operation);ready=driver.apply(operation)
+    def forbidden(*args,**kwargs):raise AssertionError('unrelated live libvirt admission')
+    monkeypatch.setattr(definitions,'_session',forbidden)
+    monkeypatch.setattr(definitions.session,'proof',forbidden)
+    assert driver.observe(operation)==ready
+    assert state['creates']==1
+    state['files'][ready['spec']['path']]['identity']['inode']+=1
+    with pytest.raises(Conflict,match='missing or replaced'):driver.observe(operation)
+
+
+def test_local_directory_read_rechecks_kernel_context_after_observation(directories,monkeypatch):
+    driver,_,birth,state,_,_=directories;operation=birth['creator_operation_id']
+    driver.prepare(operation);ready=driver.apply(operation);observe=driver.files.observe
+    def changed(*args):
+        result=observe(*args);state['context']['namespaces']['mnt']['inode']+=1;return result
+    monkeypatch.setattr(driver.files,'observe',changed)
+    with pytest.raises(TemplateError,match='context changed'):driver.observe(operation)
+    assert state['creates']==1 and state['files'][ready['spec']['path']]==ready['proof']
 
 
 @pytest.mark.parametrize('directories',[True],indirect=True)

@@ -426,12 +426,18 @@ class VMBootDriver:
                         value = self._advance(operation_id, stage, 'resume_requested')
                         domain = self._instance(value, 3)
                         require(domain.resume() == 0, 'guest CPU resume did not complete')
-                        self._instance(value, 1)
+                        # Resume changes CPU state, not the allocated disk/TAP
+                        # set. Verify its actual process/events/XML/state here;
+                        # the initial-start publisher checks the complete
+                        # resource set before publishing VD infrastructure health.
+                        self._instance(value, 1, resources=False)
                         self._advance(operation_id, 'resume_requested', 'running')
                     elif stage in ('running', 'resume_requested'):
                         # A lost resume response is recoverable in read-only
                         # mode once the same proven incarnation is running.
-                        self._instance(value, 1)
+                        # apply() has already performed fresh resource admission
+                        # in prepare(), including when recovering a lost resume.
+                        self._instance(value, 1, resources=False)
                         if stage == 'resume_requested':value = self._advance(operation_id, stage, 'running')
                         return value
                     else:

@@ -80,6 +80,17 @@ def test_owned_directory_read_does_not_reenter_global_admission(host,monkeypatch
         e.driver.directory(ready,mutating=True)
 
 
+def test_local_directory_read_is_independent_of_daemon_admission(host,monkeypatch):
+    e=host;e.directory.prepare(e.operation);ready=e.directory.apply(e.operation)
+    def unavailable(*args,**kwargs):raise AssertionError('live daemon unavailable')
+    monkeypatch.setattr(e.driver.definitions,'_session',unavailable)
+    assert e.directory.observe(e.operation)==ready
+    assert e.driver.directory(ready,mutating=False)['directory_parent_verified']
+    with pytest.raises(AssertionError,match='live daemon unavailable'):
+        e.driver.directory(ready,mutating=True)
+    assert e.allocation['creates']==1
+
+
 @pytest.mark.parametrize('fault',['context','parent','owner','template','binding'])
 def test_local_directory_read_keeps_its_live_identity_boundaries(host,fault):
     e=host;e.directory.prepare(e.operation);ready=e.directory.apply(e.operation)

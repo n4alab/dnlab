@@ -179,13 +179,38 @@ def test_monitor_checkpoints_do_not_repeat_global_resources_but_mutation_boundar
         return check(value,resources=resources)
     monkeypatch.setattr(driver,'_check',observed)
     assert driver.apply(operation)['boot']['phase']=='running'
-    assert checks and sum(resources for _,resources in checks)<=6
+    assert checks and sum(resources for _,resources in checks)<=4
     for phase in ('arming_requested','activation_requested'):
         assert any(stage==phase for stage,_ in checks)
         assert all(not resources for stage,resources in checks if stage==phase)
-    for phase in ('start_requested','resume_requested','running'):
+    for phase in ('start_requested','resume_requested'):
         assert any(stage==phase and resources for stage,resources in checks)
+    assert all(not resources for stage,resources in checks if stage=='running')
     assert state['starts']==state['resumes']==1
+
+
+def test_running_postconditions_observe_qemu_without_repeating_resource_admission(boot,monkeypatch):
+    driver,operation,state,_,_=boot;checks=[];instance=driver._instance
+    def observe(value,cpu,*,resources=True):
+        checks.append((cpu,resources))
+        return instance(value,cpu,resources=resources)
+    monkeypatch.setattr(driver,'_instance',observe)
+    assert driver.apply(operation)['boot']['phase']=='running'
+    assert checks==[(3,True),(3,True),(1,False),(1,False)]
+    assert state['starts']==state['resumes']==1
+
+
+def test_running_postcondition_still_rejects_lost_original_monitor(boot,monkeypatch):
+    driver,operation,state,_,_=boot
+    domain=state['domains'][driver.definitions.read(operation)['birth']['uuid']]
+    resume=type(domain).resume
+    def changed(self):
+        result=resume(self);state['monitor_alive']=False;return result
+    monkeypatch.setattr(type(domain),'resume',changed)
+    with pytest.raises(TemplateError,match='event source'):
+        driver.apply(operation)
+    assert state['starts']==state['resumes']==1
+    assert driver.definitions.read(operation)['boot']['phase']=='resume_requested'
 
 
 @pytest.mark.parametrize('phase',['start_requested','resume_requested'])
@@ -212,6 +237,16 @@ def test_lost_resume_response_recovers_original_running_instance_readonly(boot):
     assert result['boot']['phase'] == 'running'
     assert result['boot']['reference'] == saved['reference']
     assert state['starts'] == state['resumes'] == 1
+
+
+def test_lost_resume_recovery_refreshes_resources_before_running_postcondition(boot):
+    driver,operation,state,_,_=boot;state['lost_resume']=True
+    with pytest.raises(OSError,match='lost resume'):driver.apply(operation)
+    driver.definitions.preflight=lambda value:{}
+    with pytest.raises(TemplateError,match='complete qualified VM preflight'):
+        driver.apply(operation)
+    assert state['starts']==state['resumes']==1
+    assert driver.definitions.read(operation)['boot']['phase']=='resume_requested'
 
 
 def test_managed_save_is_not_discarded_or_restored_implicitly(boot):

@@ -203,6 +203,16 @@ def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session
     assert len(calls) == 4
 
 
+def test_proof_brackets_its_reads_with_two_source_checks(vm_session,monkeypatch):
+    session=vm_session.construct();check=session._source;calls=[]
+    def source():calls.append(True);return check()
+    monkeypatch.setattr(session,'_source',source)
+    session.proof()
+    assert len(calls)==2
+    session.check()
+    assert len(calls)==4
+
+
 def test_proof_reads_one_complete_service_batch_and_refreshes_next_call(vm_session, monkeypatch):
     session = vm_session.construct()
     original, calls = session.observer.unit_reader, []
