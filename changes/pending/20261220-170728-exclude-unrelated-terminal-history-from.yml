@@ -1,0 +1,16 @@
+id: 20261220-170728-exclude-unrelated-terminal-history-from
+type: internal
+title: Exclude unrelated terminal history from active writer admission
+description: 'Select only current, live and unresolved definition records for writer
+  census using an atomically maintained partial SQLite index. A terminal phase is
+  never an ownership or absence proof: complete fresh
+  inventories reject any unaccounted process, while current-owner retirement and resource
+  cleanup retain full authentication and physical checks.'
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

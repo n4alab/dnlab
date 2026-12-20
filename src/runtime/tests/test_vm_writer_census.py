@@ -195,7 +195,7 @@ def test_nested_disk_read_uses_the_same_original_writer_pass(census,monkeypatch)
 def test_nested_resource_count_does_not_repeat_global_definition_scans(census,monkeypatch):
     driver,storage,_,_,definitions=census;original=definitions.read(storage['id'])
     scans=[];read=driver._definitions;counts=[]
-    def counted():scans.append(True);return read()
+    def counted(*args,**kwargs):scans.append(True);return read(*args,**kwargs)
     monkeypatch.setattr(driver,'_definitions',counted)
     before=definitions.journal.db.total_changes
     for resource_count in (1,9,18):

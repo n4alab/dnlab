@@ -124,9 +124,16 @@ class SessionWriterCensus:
                     'native session inventory profile differs')
         return self.inventory()
 
-    def _definitions(self):
+    def _definitions(self, operation):
         values = {}
-        for row in self.journal.db.execute('SELECT id FROM vm_definition_intents ORDER BY id'):
+        # This is a writer census, not an audit of every past retirement.
+        # The phase is only a selection hint, never an absence/ownership proof:
+        # any process hidden by an incorrect terminal hint remains unaccounted
+        # for and is rejected by both fresh complete inventories. Always read
+        # the requested owner, including its full terminal lineage when used.
+        for row in self.journal.db.execute('SELECT id FROM vm_definition_intents WHERE id=? UNION '
+                'SELECT id FROM vm_definition_intents INDEXED BY vm_definition_live_ids '
+                "WHERE json_extract(payload,'$.phase') IS NOT 'retired' ORDER BY id",(operation,)):
             value = self.definitions.read(row['id'])
             if value['birth']['host_id']==self.definitions.session.profile['host_id']:values[row['id']] = value
         return values
@@ -139,8 +146,9 @@ class SessionWriterCensus:
         return (db.total_changes,db.execute('PRAGMA data_version').fetchone()[0],
                 db.execute('PRAGMA schema_version').fetchone()[0])
 
-    def _layout_definitions(self):
-        if self._layout is None:return self._definitions()
+    def _layout_definitions(self, operation):
+        if self._layout is None:return self._definitions(operation)
+        require(operation==self._layout['operation'], 'original readonly writer pass owner or generation changed')
         require(self._journal_version()==self._layout['journal_version'],
                 'original readonly writer pass generation changed')
         return self._layout['definitions']
@@ -153,13 +161,8 @@ class SessionWriterCensus:
                 and self.definitions._ack(value, domain) == value['ack'],
                 'uncertain QEMU creation requires original boot recovery')
 
-    def _retired_absence(self, value, *, physical=True):
-        """Authenticate retirement; physical absence belongs to its owner.
-
-        A historical inactive definition is not a storage writer. Current
-        dedicated processes are independently accounted for by both inventories;
-        collision/reuse and retirement controllers still check physical absence.
-        """
+    def _retired_absence(self, value):
+        """Authenticate the requested owner's retirement and current absence."""
         from .vm_definition import creation_acknowledgement
         from .vm_definition_retirement import StoppedDefinitionRetirement, stopped_retirement_lineage
         from .vm_shutdown import _read
@@ -171,10 +174,9 @@ class SessionWriterCensus:
         receipt = stopped_retirement_lineage(self.definitions,value,shutdown['original'],shutdown)
         require(value['phase']=='retired' and receipt['phase']=='retired',
                 'completed original VM retirement required')
-        if physical:
-            reader = StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement)
-            reader.definitions = self.definitions
-            reader._absent(self.definitions.connection,creation_acknowledgement(value))
+        reader = StoppedDefinitionRetirement.__new__(StoppedDefinitionRetirement)
+        reader.definitions = self.definitions
+        reader._absent(self.definitions.connection,creation_acknowledgement(value))
 
     @contextmanager
     def observe_layout(self, definition):
@@ -188,14 +190,14 @@ class SessionWriterCensus:
         with self.journal.execution_lock:
             operation=definition['birth']['creator_operation_id']
             version=self._journal_version()
-            before=self._layout_definitions()
+            before=self._layout_definitions(operation)
             if self._layout is not None:
                 original=self._layout
                 require(original['operation']==operation and original['definitions']==before
                         and before.get(operation)==definition,
                         'nested readonly writer observation changed owner or generation')
                 yield
-                require(self._layout is original and self._layout_definitions()==before,
+                require(self._layout is original and self._layout_definitions(operation)==before,
                         'VM changed during nested readonly writer observation')
                 return
             require(self._layout is None and before.get(operation)==definition,
@@ -203,13 +205,13 @@ class SessionWriterCensus:
             source=dict(id=operation,birth=deepcopy(definition['birth']),
                         definition_sha256=definition['request_fingerprint'])
             writers=self(source)
-            require(self._definitions()==before and self._journal_version()==version,
+            require(self._definitions(operation)==before and self._journal_version()==version,
                     'VM changed before readonly writer pass')
             self._layout=dict(operation=operation,definitions=before,writers=deepcopy(writers),
                               journal_version=version)
             try:yield
             finally:self._layout=None
-            require(self(source)==writers and self._definitions()==before
+            require(self(source)==writers and self._definitions(operation)==before
                     and self._journal_version()==version,
                     'original writers changed during readonly resource pass')
 
@@ -223,7 +225,7 @@ class SessionWriterCensus:
             if self._layout is None or observer != self.observe_services:return None
             operation=definition['birth']['creator_operation_id']
             require(self._layout['operation']==operation
-                    and self._layout['definitions']==self._layout_definitions()
+                    and self._layout['definitions']==self._layout_definitions(operation)
                     and self._layout['definitions'].get(operation)==definition
                     and fingerprint(self.services)==self.services_sha256,
                     'original readonly service observation changed owner or generation')
@@ -231,7 +233,7 @@ class SessionWriterCensus:
 
     def __call__(self, storage):
         with self.journal.execution_lock:
-            values = self._layout_definitions();operation = storage['id']
+            operation = storage['id'];values = self._layout_definitions(operation)
             require(operation in values and storage['birth']==values[operation]['birth']
                     and storage['definition_sha256']==values[operation]['request_fingerprint'],
                     'original VM owner required for writer census')
@@ -290,7 +292,7 @@ class SessionWriterCensus:
                     and reference.get('process_sha256')==fingerprint(record['process']),
                     'original unique QEMU writer receipt required')
             if value['phase']=='retired':
-                self._retired_absence(value,physical=value['birth']['creator_operation_id']==operation)
+                self._retired_absence(value)
                 retired.append(value)
                 continue
             if record['process']['boot_id'] != session_proof['daemon']['boot_id']:
@@ -327,6 +329,6 @@ class SessionWriterCensus:
             if value['birth']['creator_operation_id']==operation:self._retired_absence(value)
         self._services(session_proof=session_proof)
         self.definitions._session(values[operation])
-        require(self._definitions()==values, 'VM generation changed during writer census')
+        require(self._definitions(operation)==values, 'VM generation changed during writer census')
         require(self._journal_version()==version, 'retirement evidence changed during writer census')
         return writers

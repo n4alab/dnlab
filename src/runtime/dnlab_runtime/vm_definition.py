@@ -40,6 +40,8 @@ class VMDefinitionDriver:
         self.preflight, self.missing = preflight, no_domain_code
         with journal.transaction():
             journal.db.execute('CREATE TABLE IF NOT EXISTS vm_definition_intents (id TEXT PRIMARY KEY,lab TEXT NOT NULL,node TEXT NOT NULL,request_id TEXT NOT NULL,domain_uuid TEXT NOT NULL UNIQUE,domain_name TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,UNIQUE(lab,request_id),UNIQUE(lab,node))')
+            journal.db.execute('CREATE INDEX IF NOT EXISTS vm_definition_live_ids '
+                "ON vm_definition_intents(id) WHERE json_extract(payload,'$.phase') IS NOT 'retired'")
 
     def read(self, operation_id):
         with self.journal.lock:

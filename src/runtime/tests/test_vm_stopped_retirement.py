@@ -134,7 +134,7 @@ def test_reappearing_retired_domain_blocks_writer_absence(stopped):
     assert e.control['undefines'] == 1
 
 
-@pytest.mark.parametrize('fault',[None,'inactive-domain','foreign-process','receipt','receipt-at-end'])
+@pytest.mark.parametrize('fault',[None,'inactive-domain','foreign-process','retired-process','receipt','receipt-at-end'])
 def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,template,instance,monkeypatch,fault):
     from dnlab_runtime.libvirt_xml import render_domain
     from dnlab_runtime.vm_template import template_digest
@@ -150,7 +150,9 @@ def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,templ
     birth={key:instance['domain'][key] for key in old if key!='template_sha256'}
     birth['template_sha256']=template_digest(template)
     current=definitions.prepare('new-define',birth,render_domain(template,**instance))
-    census=e.storage.writers;calls=[];lookup=definitions.connection.lookupByUUIDString
+    census=e.storage.writers;calls=[];reads=[];lookup=definitions.connection.lookupByUUIDString;read=definitions.read
+    def definition_read(operation):reads.append(operation);return read(operation)
+    monkeypatch.setattr(definitions,'read',definition_read)
     def observe(uuid):calls.append(uuid);return lookup(uuid)
     monkeypatch.setattr(definitions.connection,'lookupByUUIDString',observe)
     def changed_receipt():
@@ -158,6 +160,7 @@ def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,templ
         with journal.transaction():e.retire._save(value)
     if fault=='inactive-domain':e.p.events.state['domains'][old['uuid']]=domain
     if fault=='foreign-process':e.control['extra']=[dict(pid=60000,uids=[1001]*4,gids=[1001]*4,groups=[])]
+    if fault=='retired-process':e.control['extra']=[dict(pid=e.running['boot']['process_record']['process']['pid'],uids=[1001]*4,gids=[1001]*4,groups=[])]
     if fault=='receipt':changed_receipt()
     if fault=='receipt-at-end':
         inventory=census.inventory;observations=[]
@@ -167,9 +170,27 @@ def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,templ
             return inventory()
         census.inventory=altered
     source=dict(id=birth['creator_operation_id'],birth=birth,definition_sha256=current['request_fingerprint'])
-    if fault in ('foreign-process','receipt','receipt-at-end'):
+    reads.clear()
+    if fault is None:
+        queries=[];journal.db.set_trace_callback(queries.append)
+        try:
+            assert set(census._definitions(birth['creator_operation_id']))=={birth['creator_operation_id']}
+        finally:journal.db.set_trace_callback(None)
+        query=next(sql for sql in queries if sql.startswith('SELECT id FROM vm_definition_intents WHERE id='))
+        plan=[row[3] for row in journal.db.execute('EXPLAIN QUERY PLAN '+query)]
+        assert any('vm_definition_live_ids' in step for step in plan)
+        assert not any(step.startswith('SCAN vm_definition_intents') and 'vm_definition_live_ids' not in step for step in plan)
+        reads.clear()
+    if fault in ('foreign-process','retired-process','receipt-at-end'):
         with pytest.raises(RuntimeErrorBase):census(source)
     else:assert census(source)==[]
+    assert old['creator_operation_id'] not in reads
+    if fault=='receipt':
+        # The ignored history is not trusted as evidence. When its own owner
+        # requests admission, complete terminal authentication still fails.
+        with pytest.raises(RuntimeErrorBase):
+            census(dict(id=old['creator_operation_id'],birth=old,
+                definition_sha256=read(old['creator_operation_id'])['request_fingerprint']))
     assert old['uuid'] not in calls
     assert e.control['calls']==e.control['undefines']==1
 
