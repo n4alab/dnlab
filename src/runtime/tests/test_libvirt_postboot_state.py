@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from dnlab_runtime.manifest import Conflict, fingerprint
+from dnlab_runtime.manifest import Conflict, canonical, fingerprint
 from test_libvirt_activation import activation
 from test_libvirt_install import request_profile
 from tools.libvirt_postboot_state import PostBootEmptyState, PostBootOwnedState
@@ -165,7 +165,13 @@ def test_owned_activation_and_native_connector_preserve_historical_empty_receipt
     assert ready['inventory_proof']==inventory_proof(ready)
     assert driver.read(previous['id'])==previous and previous['phase']=='ready_empty'
     connector=NativeVMSession.__new__(NativeVMSession)
-    connector.activation_id=ready['id'];connector.activation_sha256=fingerprint(ready);connector.read_activation=driver.read
+    connector.activation_id=ready['id'];connector.activation_sha256=fingerprint(ready)
+    # Native connectors consume encoded rows, unlike SessionActivation.read's
+    # authenticated dictionary. This isolated parser test bypasses __init__;
+    # initialize its receipt state exactly as a real connector does.
+    connector._validated_activation=None;connector._activation_value=None
+    connector.read_activation=lambda operation:canonical(driver.read(operation))
+    assert connector._activation()==ready
     assert connector._activation()==ready
     reopened=SessionActivation(driver.journal,adapter)
     count=len(adapter.calls)

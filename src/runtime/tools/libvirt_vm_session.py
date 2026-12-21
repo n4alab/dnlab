@@ -4,6 +4,10 @@ The caller retains the original activation journal, root and process pins for
 the whole attempt. Native unit/socket readers and SDK provenance are qualified
 by that caller. This adapter neither installs services nor imports libvirt,
 opens an SDK connection during construction, or discovers domains by name.
+
+read_activation must return the original encoded JSON row as str on every
+call; SessionActivation.read returns a dictionary and needs an explicit reader
+adapter. Decoded values are never silently accepted or used as cached proof.
 """
 from contextlib import contextmanager
 from copy import deepcopy

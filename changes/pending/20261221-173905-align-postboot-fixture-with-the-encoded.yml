@@ -1,0 +1,14 @@
+id: 20261221-173905-align-postboot-fixture-with-the-encoded
+type: internal
+title: Align postboot fixture with the encoded activation reader contract
+description: Correct the isolated native connector fixture to supply authenticated
+  encoded activation JSON and initialize receipt state. Keep rejection of decoded
+  values and all activation fingerprint and history checks unchanged.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
