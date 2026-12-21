@@ -1,0 +1,13 @@
+id: 20261221-122314-use-the-original-definition-journal-for
+type: bugfix
+title: Use the original definition journal for stopped VM observation
+description: Fix the shared inactive-domain observer when called by a stopped VM observation,
+  preserving the original session and journal execution lock.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

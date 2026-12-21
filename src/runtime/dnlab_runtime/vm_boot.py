@@ -112,7 +112,7 @@ class VMBootDriver:
         # This is one readonly admission, not a series of independent service
         # censuses for UUID, XML and saved-RAM reads. The returned handle is
         # outside the scope: createWithFlags retains its fresh mutation guard.
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+        with self.definitions.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
             domain = self._domain(value)
             if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
             boot = value.get('boot', {})
