@@ -1,8 +1,8 @@
 """Retire one original VM directory; never recursively delete its contents.
 
-The explicit preflight qualifies completed storage/TAP removal and writer
-absence. A residual console additionally needs the immutable original peer
-receipt. Root writers must honor the qualified administration window.
+The explicit preflight qualifies completed storage/TAP removal. Empty-directory
+removal is enforced by the kernel; a residual console additionally needs the
+immutable original peer receipt. Root writers must honor the qualified window.
 """
 from contextlib import contextmanager
 from copy import deepcopy
@@ -11,7 +11,6 @@ import os
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
-from .backend_reservations import available, verify_tap_reservations
 from .libvirt_configuration_swap import NOREPLACE, rename_siblings
 from .libvirt_install_files import InstallationFiles, MARKER
 from .libvirt_provisioning import ProvisioningWindow
@@ -70,11 +69,6 @@ class VMDirectoryRetirement:
                                 (canonical(value),fingerprint(value),value['id']))
 
     def _source(self, value, *, held=True):
-        from .vm_managed_save import host_restore_binding
-        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
-            return self._observed_source(value,held=held)
-
-    def _observed_source(self, value, *, held=True):
         if held:require(self.read(value['id']) == value, 'original directory retirement changed')
         require(self.directories.definitions is self.definitions and self.directories.files is self.files
                 and self.retirement.definitions is self.definitions and self.files.journal is self.journal,
@@ -93,22 +87,16 @@ class VMDirectoryRetirement:
                 and value['file_birth']['proof'] == directory['proof'], 'original durable directory birth changed')
         context = self.directories.observation_context(directory,expected)
         require(self.directories.read_context() == self.window.receipt['context'] == context
-                and context['host_id'] == value['birth']['host_id']
-                and context['boot_id'] == self.definitions.session.proof()['daemon']['boot_id'],
+                and context['host_id'] == value['birth']['host_id'],
                 'original directory retirement context differs')
-        self.definitions._fence(expected);self.definitions._session(expected)
-        available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
-        verify_tap_reservations(self.journal,value['birth'],expected['xml'])
-        ack = original['definition']['creation_ack']
-        self.definitions._absent(self.definitions.connection.lookupByUUIDString,ack['uuid'])
-        self.definitions._absent(self.definitions.connection.lookupByName,ack['name'])
+        self.definitions._fence(expected)
         console = endpoint_receipt(self.journal,original['definition'],directory) if 'boot' in original['definition'] else None
         require(console == value['console'], 'original console cleanup proof changed')
         receipt = dict(definition_sha256=expected['request_fingerprint'],retirement_sha256=fingerprint(original),
             storage_retirement_sha256=value['storage_retirement_sha256'],tap_retirement_sha256=value['tap_retirement_sha256'],
-            storage_removed_verified=True,taps_absent_verified=True,writers_absent=True)
+            storage_removed_verified=True,taps_absent_verified=True)
         require(fingerprint(self.preflight(deepcopy(value))) == fingerprint(receipt),
-                'complete disk/TAP retirement and writer absence preflight required')
+                'original disk/TAP retirement preflight required')
         self.window.verify(self.directories._item(directory),operation,value['window_sha256'])
         self.definitions._fence(expected)
         require(self.definitions.read(operation) == expected and self.directories.read_context() == context,

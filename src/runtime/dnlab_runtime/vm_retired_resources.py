@@ -1,11 +1,9 @@
 """Readonly remaining-resource capability for original VM directory removal."""
-from copy import deepcopy
-
 from .manifest import fingerprint
 from .vm_storage_retirement import VMStorageRetirement
 from .vm_tap_retirement import VMTapRetirement
 from .vm_taps import PersistentVMTaps
-from .vm_template import require, template_digest
+from .vm_template import require
 
 
 class VMRetiredResources:
@@ -20,12 +18,10 @@ class VMRetiredResources:
         self.storage_sha256,self.tap_sha256 = fingerprint(self.storage_receipt),fingerprint(self.tap_receipt)
 
     def __call__(self, value):
-        from .vm_managed_save import host_restore_binding
-        # This entire pass only observes original cleanup receipts, files and
-        # writer absence. Fresh session proofs bracket it; SDK mutations and
-        # the caller's directory removal remain outside the borrowed proof.
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(
-                host_restore_binding(value['definition'])):
+        # Completed child receipts retain ownership and native exclusion at
+        # their actual mutation. Final rmdir must authenticate those receipts
+        # and local absence, not readmit the daemon or immutable boot assets.
+        with self.journal.execution_lock:
             storage,taps = self.storage_receipt,self.tap_receipt
             persistent=isinstance(self.taps,PersistentVMTaps)
             require(self.storage.definitions is self.taps.definitions is self.definitions
@@ -45,7 +41,7 @@ class VMRetiredResources:
                     'original retired resource lineage changed')
             definition = self.definitions.read(value['birth']['creator_operation_id'])
             require(definition == value['definition'], 'original retired VM owner changed')
-            self.definitions._fence(definition);self.definitions._session(definition)
+            self.definitions._fence(definition)
             require(self.storage.storage.read(storage['storage']['id']) == storage['storage']
                     and (persistent or self.taps.taps.read(taps['tap_set']['id']) == taps['tap_set']),
                     'original storage or TAP birth changed')
@@ -53,16 +49,14 @@ class VMRetiredResources:
                 require(definition['phase']=='retired'
                         and definition['request_fingerprint']==taps['definition_sha256']
                         and definition['retirement']['id']==storage['retirement']['id']
-                        and self.taps._local(taps)==definition
+                        and self.taps.kernel is self.taps._kernel
+                        and self.taps.endpoints is self.taps.kernel
+                        and self.taps.read_context()==taps['context']
+                        and self.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices WHERE operation_id=?',
+                            (taps['id'],)).fetchone()[0]==0
                         and all(self.taps.kernel.absent(item['spec']['tap'],taps['context'],item['proof'])
                                 for item in taps['items']), 'original persistent TAP cleanup lineage changed')
             else:self.taps._layout(taps)
-            require(self.storage.storage._writer_state(storage['storage']) == []
-                    and (persistent or self.taps.taps._writers(taps['tap_set'],definition) == []),
-                    'qualified writer absence required before directory cleanup')
-            require(self.storage.storage.assets(deepcopy(storage['storage'])) == dict(
-                template_sha256=template_digest(storage['storage']['template']),assets_verified=True),
-                'original immutable template changed during final cleanup')
             for item in storage['storage']['items']:
                 child = self.storage.files.read(item,storage['storage']['id'])
                 require(child['phase'] == 'removed' and child['definition_retirement_sha256'] == fingerprint(value['retirement'])
@@ -73,4 +67,4 @@ class VMRetiredResources:
             self.definitions._fence(definition)
             return dict(definition_sha256=definition['request_fingerprint'],retirement_sha256=fingerprint(value['retirement']),
                 storage_retirement_sha256=self.storage_sha256,tap_retirement_sha256=self.tap_sha256,
-                storage_removed_verified=True,taps_absent_verified=True,writers_absent=True)
+                storage_removed_verified=True,taps_absent_verified=True)

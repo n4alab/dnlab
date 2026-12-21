@@ -36,12 +36,12 @@ def cleanup(directories,definition):
     retirement = UnstartedDefinitionRetirement(definitions)
     retirement.prepare('retire-domain',operation);receipt = retirement.apply('retire-domain')
     agreement = deepcopy(directories.window.receipt);agreement['nonce'] = 'e'*32
-    state = dict(window=deepcopy(agreement),storage=True,taps=True,writers=True)
+    state = dict(window=deepcopy(agreement),storage=True,taps=True)
     window = ProvisioningWindow(agreement,lambda:deepcopy(state['window']))
     def preflight(value):
         return dict(definition_sha256=ready['definition_sha256'],retirement_sha256=fingerprint(receipt),
             storage_retirement_sha256='a'*64,tap_retirement_sha256='b'*64,
-            storage_removed_verified=state['storage'],taps_absent_verified=state['taps'],writers_absent=state['writers'])
+            storage_removed_verified=state['storage'],taps_absent_verified=state['taps'])
     def make():return VMDirectoryRetirement(directories,retirement,window=window,preflight=preflight)
     driver = make()
     def prepare():return driver.prepare('retire-directory',operation,'retire-domain',
@@ -49,28 +49,25 @@ def cleanup(directories,definition):
     return driver,operation,state,make,Path(ready['spec']['path']),ready,prepare
 
 
-def test_directory_cleanup_brackets_sdk_reads_and_rejects_changed_session(cleanup,monkeypatch):
+@pytest.mark.parametrize('context_changed',[False,True])
+def test_directory_cleanup_uses_local_context_and_birth_without_daemon_admission(cleanup,monkeypatch,context_changed):
     driver,_,_,_,path,_,prepare=cleanup
-    prepared=prepare();session=driver.definitions.session;observe=session.observe;calls=[]
-    def counted():calls.append(True);return observe()
-    monkeypatch.setattr(session,'observe',counted)
-    for name in ('lookupByUUIDString','lookupByName'):
-        original=getattr(driver.definitions.connection,name)
-        def guarded(*args,original=original):
-            session.verify(prepared['definition']['session_sha256'])
-            try:return original(*args)
-            finally:session.verify(prepared['definition']['session_sha256'])
-        monkeypatch.setattr(driver.definitions.connection,name,guarded)
-    driver._observed_source(prepared);baseline=len(calls);calls.clear()
-    driver._source(prepared);assert len(calls)<baseline
-    def changed():
-        value=deepcopy(observe());calls.append(True)
-        if len(calls)>1:value['daemon']['start_ticks']+=1
-        return value
-    calls.clear();monkeypatch.setattr(session,'observe',changed)
-    before=driver.journal.db.total_changes
-    with pytest.raises(RuntimeErrorBase):driver._source(prepared)
-    assert driver.journal.db.total_changes==before and path.is_dir()
+    prepared=prepare()
+    def forbidden(*args,**kwargs):pytest.fail('directory removal rebuilt daemon admission')
+    monkeypatch.setattr(driver.definitions.session,'observe',forbidden)
+    monkeypatch.setattr(driver.definitions.session,'proof',forbidden)
+    monkeypatch.setattr(driver.definitions,'_session',forbidden)
+    monkeypatch.setattr(driver.definitions.connection,'lookupByUUIDString',forbidden)
+    monkeypatch.setattr(driver.definitions.connection,'lookupByName',forbidden)
+    if context_changed:
+        read=driver.directories.read_context
+        def changed():
+            value=deepcopy(read());value['boot_id']='22345678-1234-4234-8234-123456789abc';return value
+        monkeypatch.setattr(driver.directories,'read_context',changed)
+        before=driver.journal.db.total_changes
+        with pytest.raises(RuntimeErrorBase):driver.apply(prepared['id'])
+        assert path.is_dir() and driver.journal.db.total_changes==before
+    else:assert driver.apply(prepared['id'])['phase']=='removed' and not path.exists()
 
 
 def test_empty_original_directory_is_removed_once_and_history_preserved(cleanup):
@@ -98,7 +95,7 @@ def test_unqualified_contents_prevent_quarantine_or_deletion(cleanup,kind):
     assert driver.journal.db.execute('SELECT count(*) FROM vm_directory_retirements').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('fault',['storage','taps','writers','window'])
+@pytest.mark.parametrize('fault',['storage','taps','window'])
 def test_changed_dependencies_prevent_any_filesystem_mutation(cleanup,fault):
     driver,_,state,_,path,_,prepare = cleanup
     prepare()

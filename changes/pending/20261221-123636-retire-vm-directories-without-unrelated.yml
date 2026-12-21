@@ -1,0 +1,15 @@
+id: 20261221-123636-retire-vm-directories-without-unrelated
+type: change
+title: Retire VM directories without unrelated backend readmission
+description: Authenticate original directory and completed child cleanup locally.
+  Preserve namespace, window, inode, marker, qualified console, empty-directory and
+  uncertain-operation guards while removing repeated daemon, asset and global writer
+  checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

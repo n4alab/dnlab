@@ -13,7 +13,7 @@ from dnlab_runtime.libvirt_install_files import InstallationFiles
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
 from dnlab_runtime.libvirt_session import DedicatedSession
 from dnlab_runtime.libvirt_xml import render_domain
-from dnlab_runtime.manifest import Conflict, fingerprint
+from dnlab_runtime.manifest import RuntimeErrorBase,Conflict, fingerprint
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from dnlab_runtime.vm_definition_retirement import UnstartedDefinitionRetirement
 from dnlab_runtime.vm_directories import VMDirectories
@@ -33,8 +33,8 @@ from test_vm_tap_device import kernel
 from test_vm_definition import definition, template, instance
 
 
-@pytest.mark.parametrize('session_drift',[False,True])
-def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel,monkeypatch,session_drift):
+@pytest.mark.parametrize('retirement_drift',[False,True])
+def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel,monkeypatch,retirement_drift):
     import os
     fixture_root = tmp_path/'formatter';fixture_root.mkdir()
     fixture = overlay_fixture.__wrapped__(fixture_root)
@@ -113,23 +113,16 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         cleanup = VMDirectoryRetirement(directories,retirement,window=window,preflight=remaining)
         cleanup.prepare('remove-directory',operation,'remove-domain',
             storage_retirement_sha256=remaining.storage_sha256,tap_retirement_sha256=remaining.tap_sha256)
-        reads=[];drift=[];observe=session.observe;assets=storage.assets
-        def current():
-            reads.append(True);value=deepcopy(observe())
-            if drift:value['daemon']['start_ticks']+=1
-            return value
-        def checked_assets(value):
-            before=len(reads);session.verify(definitions.read(operation)['session_sha256'])
-            result=assets(value)
-            session.verify(definitions.read(operation)['session_sha256'])
-            assert len(reads)==before
-            if session_drift:drift.append(True)
-            return result
-        monkeypatch.setattr(session,'observe',current);monkeypatch.setattr(storage,'assets',checked_assets)
-        if session_drift:
-            before=path.stat().st_ino;changes=definitions.journal.db.total_changes
-            with pytest.raises(Conflict,match='session generation changed'):cleanup.apply('remove-directory')
-            assert path.stat().st_ino==before and definitions.journal.db.total_changes==changes
+        def forbidden(*args,**kwargs):pytest.fail('retired directory readmitted daemon/base/writer inventory')
+        monkeypatch.setattr(session,'observe',forbidden)
+        monkeypatch.setattr(storage,'assets',forbidden)
+        monkeypatch.setattr(storage,'_writer_state',forbidden)
+        if retirement_drift:
+            before=path.stat().st_ino;prepared=cleanup.read('remove-directory')
+            receipt=disks.read('remove-disks');receipt['proof']['all_overlays_removed']=False
+            with definitions.journal.transaction():disks._write(receipt)
+            with pytest.raises(RuntimeErrorBase):cleanup.apply('remove-directory')
+            assert path.stat().st_ino==before and cleanup.read('remove-directory')==prepared
             session.require_mutation()
             return
         result = cleanup.apply('remove-directory')
