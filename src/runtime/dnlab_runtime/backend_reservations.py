@@ -17,14 +17,32 @@ class BackendOwnershipConflict(Conflict):
     pass
 
 
-def verify_vm_tap_claims(journal):
-    """Unattributable or lost TAP claims must not silently unblock cleanup."""
+def verify_vm_tap_claims(journal, *, operations=None):
+    """Authenticate affected claims, or the complete set at allocation/cleanup.
+
+    Ordinary owner reads need not decode all other TAP history. Unattributable
+    orphan claims still block every admission; allocation and global cleanup
+    retain the complete namespace/collision validation via the default call.
+    """
     tables={row[0] for row in journal.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {'vm_tap_intents','vm_tap_ifindices'} & tables:return
     try:
+        if operations is not None:
+            if (type(operations) is not tuple or any(not isinstance(op,str) or not op for op in operations)
+                    or len(set(operations))!=len(operations)):raise ValueError('claim scope')
+            if 'vm_tap_ifindices' in tables:
+                orphan=('SELECT 1 FROM vm_tap_ifindices c LEFT JOIN vm_tap_intents t '
+                        'ON t.id=c.operation_id WHERE t.id IS NULL LIMIT 1'
+                        if 'vm_tap_intents' in tables else 'SELECT 1 FROM vm_tap_ifindices LIMIT 1')
+                if journal.db.execute(orphan).fetchone() is not None:raise ValueError('orphan claims')
+        def suffix(column):
+            if operations is None:return '',()
+            if not operations:return ' WHERE 0',()
+            return ' WHERE '+column+' IN ('+','.join('?' for _ in operations)+')',operations
         wanted=set();scoped=set()
         if 'vm_tap_intents' in tables:
-            for row in journal.db.execute('SELECT * FROM vm_tap_intents'):
+            where,parameters=suffix('id')
+            for row in journal.db.execute('SELECT * FROM vm_tap_intents'+where,parameters):
                 value=json.loads(row['payload'])
                 if fingerprint(value)!=row['fingerprint'] or value['id']!=row['id']:raise ValueError('integrity')
                 persistent=value.get('protocol')=='linux-persistent-tap-v1'
@@ -44,7 +62,9 @@ def verify_vm_tap_claims(journal):
                     wanted.add((index,value['id'],tap['name']))
         actual=set()
         if 'vm_tap_ifindices' in tables:
-            actual={tuple(row) for row in journal.db.execute('SELECT ifindex,operation_id,interface_name FROM vm_tap_ifindices')}
+            where,parameters=suffix('operation_id')
+            actual={tuple(row) for row in journal.db.execute(
+                'SELECT ifindex,operation_id,interface_name FROM vm_tap_ifindices'+where,parameters)}
         if actual!=wanted:raise ValueError('claims')
     except (ValueError,KeyError,TypeError) as error:
         raise BackendOwnershipConflict('VM TAP ifindex reservation lineage requires qualified recovery') from error
@@ -82,7 +102,7 @@ def _reservation_rows(journal, table, lab, node, domain_uuid, owners):
 
 def vm_reservations(journal, lab, node, *, domain_uuid=None):
     with journal.lock:
-        verify_vm_tap_claims(journal)
+        verify_vm_tap_claims(journal,operations=())
         tables = {row[0] for row in journal.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         owners=[]
         if 'vm_definition_intents' in tables:
@@ -131,6 +151,7 @@ def vm_reservations(journal, lab, node, *, domain_uuid=None):
                             or value['spec']['path'] != row['path']):raise ValueError('owner')
                     if table == 'vm_tap_intents' and (row['domain_uuid'] != birth['uuid']
                             or row['id'] != birth['creator_operation_id']):raise ValueError('owner')
+                    if table == 'vm_tap_intents':verify_vm_tap_claims(journal,operations=(row['id'],))
                     if table == 'vm_tap_handoffs' and (row['id'] != value['id']
                             or row['id'] != birth['creator_operation_id'] or row['domain_uuid'] != birth['uuid']
                             or value['tap_set']['birth'] != birth):raise ValueError('owner')

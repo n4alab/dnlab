@@ -10,6 +10,63 @@ from dnlab_runtime.manifest import Conflict
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from test_runtime import runtime, request, stop, run
 from test_vm_definition import definition, template, instance
+from test_vm_persistent_taps import persistent, persistent_case
+
+
+def retained_tap_owners(current, template, instance):
+    current.taps.prepare(current.operation,current.scope,current.requests);current.taps.apply(current.operation)
+    other,_=unrelated_vm(current.definitions,template,instance)
+    definition=(current.definitions,other,current.definitions.read(other['creator_operation_id'])['xml'],
+                *current.original_definition[3:])
+    foreign=persistent_case(definition)
+    # Distinct namespaces may legitimately retain the same numerical ifindex.
+    foreign.scope['inode']+=1;foreign.state['scope']=deepcopy(foreign.scope)
+    foreign.taps.prepare(foreign.operation,foreign.scope,foreign.requests);foreign.taps.apply(foreign.operation)
+    return foreign
+
+
+def test_owner_read_authenticates_only_its_original_tap_claims(persistent,template,instance,monkeypatch):
+    from dnlab_runtime import backend_reservations as ownership
+    e=persistent;foreign=retained_tap_owners(e,template,instance)
+    decoded=ownership.json.loads;reads=[]
+    other_birth=foreign.taps.read(foreign.operation)['birth']
+    def own(payload):
+        value=decoded(payload);reads.append(value['birth']);assert value['birth']!=other_birth;return value
+    monkeypatch.setattr(ownership.json,'loads',own)
+    result=ownership.vm_reservations(e.definitions.journal,e.original_definition[1]['lab_id'],
+        e.original_definition[1]['node_id'],domain_uuid=e.original_definition[1]['uuid'])
+    assert reads and {row['table'] for row in result}=={'vm_definition_intents','vm_tap_intents'}
+
+
+@pytest.mark.parametrize('fault',['missing','extra','orphan','namespace'])
+def test_own_or_unattributable_tap_claim_conflicts_still_block_reads(persistent,fault):
+    from dnlab_runtime.backend_reservations import vm_reservations
+    from dnlab_runtime.manifest import canonical,fingerprint,RuntimeErrorBase
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    db=e.definitions.journal.db
+    if fault=='missing':db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(e.operation,))
+    elif fault in ('extra','orphan'):
+        db.execute('INSERT INTO vm_tap_ifindices VALUES(?,?,?)',(77777,e.operation if fault=='extra' else 'unattributable','extra-tap'))
+    else:
+        ready['context']={'boot_id':ready['context']['boot_id']}
+        db.execute('UPDATE vm_tap_intents SET payload=?,fingerprint=? WHERE id=?',(canonical(ready),fingerprint(ready),e.operation))
+    before=db.total_changes;birth=e.original_definition[1]
+    with pytest.raises(RuntimeErrorBase):vm_reservations(e.definitions.journal,birth['lab_id'],birth['node_id'])
+    assert db.total_changes==before
+
+
+def test_new_index_allocation_still_authenticates_foreign_namespace_claims(persistent,template,instance):
+    from dnlab_runtime.backend_reservations import verify_vm_tap_claims
+    from dnlab_runtime.vm_taps import _claim_index
+    from dnlab_runtime.manifest import canonical,fingerprint
+    e=persistent;foreign=retained_tap_owners(e,template,instance)
+    value=foreign.taps.read(foreign.operation);value['context']=deepcopy(e.scope)
+    db=e.definitions.journal.db
+    db.execute('UPDATE vm_tap_intents SET payload=?,fingerprint=? WHERE id=?',(canonical(value),fingerprint(value),foreign.operation))
+    before=db.total_changes
+    with pytest.raises(Conflict):verify_vm_tap_claims(e.definitions.journal)
+    with pytest.raises(Conflict):_claim_index(e.definitions.journal,99999,'new-owner','unused-tap',e.scope)
+    assert db.total_changes==before
 
 
 def unrelated_vm(driver, template, instance):

@@ -1,0 +1,14 @@
+id: 20261221-124050-scope-ordinary-tap-claim-authentication
+type: change
+title: Scope ordinary TAP claim authentication to its VM owner
+description: Avoid decoding unrelated TAP history on ordinary owner reads. Preserve
+  fail-closed orphan detection and full namespace/collision validation at TAP index
+  allocation, schema reconciliation and global cleanup.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
