@@ -50,16 +50,51 @@ def verify_vm_tap_claims(journal):
         raise BackendOwnershipConflict('VM TAP ifindex reservation lineage requires qualified recovery') from error
 
 
+def _reservation_rows(journal, table, lab, node, domain_uuid, owners):
+    """Select related owners in SQLite before decoding/authenticating history.
+
+    Inspect both indexed ownership and payload ownership: disagreement must not
+    hide a record from either owner. Unattributable payloads remain fail-closed.
+    Unrelated, attributable history is verified by its own operation, not every
+    VM field read. The existing resources UNIQUE keys still exclude collisions.
+    """
+    columns={row['name'] for row in journal.db.execute(f'PRAGMA table_info({table})')}
+    clauses=[];parameters=[]
+    if {'lab','node'} <= columns:
+        clauses.append('(lab=? AND node=?)');parameters.extend((lab,node))
+    uuids={uuid for _,uuid in owners}
+    if domain_uuid is not None:uuids.add(domain_uuid)
+    if 'domain_uuid' in columns and uuids:
+        values=sorted(uuids);clauses.append('domain_uuid IN ('+','.join('?' for _ in values)+')');parameters.extend(values)
+    operations=sorted(operation for operation,_ in owners)
+    if operations:
+        for column in ('id','definition_id','operation_id'):
+            if column in columns:
+                clauses.append(column+' IN ('+','.join('?' for _ in operations)+')');parameters.extend(operations)
+    unknown=' OR '.join(f"json_type(payload,'$.birth.{key}') IS NOT 'text' OR json_extract(payload,'$.birth.{key}')=''"
+                        for key in ('lab_id','node_id','uuid'))
+    clauses.append("CASE WHEN json_valid(payload) THEN ("+unknown+
+                   " OR (json_extract(payload,'$.birth.lab_id')=? AND json_extract(payload,'$.birth.node_id')=?)"
+                   " OR json_extract(payload,'$.birth.uuid')=?) ELSE 1 END")
+    parameters.extend((lab,node,domain_uuid))
+    return journal.db.execute(f'SELECT * FROM {table} WHERE '+ ' OR '.join(clauses)+' ORDER BY id',parameters)
+
+
 def vm_reservations(journal, lab, node, *, domain_uuid=None):
     with journal.lock:
         verify_vm_tap_claims(journal)
         tables = {row[0] for row in journal.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        owners=[]
+        if 'vm_definition_intents' in tables:
+            owners=[tuple(row) for row in journal.db.execute(
+                'SELECT id,domain_uuid FROM vm_definition_intents WHERE (lab=? AND node=?) OR domain_uuid=?',
+                (lab,node,domain_uuid))]
         result = []
         for table in ('vm_definition_intents', 'vm_event_streams', 'vm_storage_intents', 'vm_definition_retirements',
                       'vm_tap_intents','vm_tap_actors','vm_tap_creators','vm_tap_tasks','vm_runtime_references',
                       'vm_directory_intents','vm_initial_starts','vm_shutdown_intents','vm_storage_retirements','vm_tap_retirements','vm_console_endpoints','vm_directory_retirements','vm_tap_handoffs'):
             if table not in tables:continue
-            for row in journal.db.execute(f'SELECT * FROM {table} ORDER BY id'):
+            for row in _reservation_rows(journal,table,lab,node,domain_uuid,owners):
                 try:
                     value = json.loads(row['payload'])
                     if fingerprint(value) != row['fingerprint']:raise ValueError('integrity')

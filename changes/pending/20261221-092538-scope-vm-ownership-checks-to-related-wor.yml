@@ -1,0 +1,14 @@
+id: 20261221-092538-scope-vm-ownership-checks-to-related-wor
+type: internal
+title: Scope VM ownership checks to related workload records
+description: Select VM reservation records by indexed and payload ownership before
+  authentication, retaining unknown-payload refusal and global TAP collision validation
+  while avoiding unrelated history decoding.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

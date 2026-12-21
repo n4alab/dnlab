@@ -1,5 +1,6 @@
 """Cross-backend admission must reserve the logical node before allocation."""
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import threading
 
 import pytest
@@ -9,6 +10,91 @@ from dnlab_runtime.manifest import Conflict
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from test_runtime import runtime, request, stop, run
 from test_vm_definition import definition, template, instance
+
+
+def unrelated_vm(driver, template, instance):
+    from dnlab_runtime.libvirt_xml import render_domain
+    from dnlab_runtime.vm_template import template_digest
+    value=deepcopy(instance)
+    value['domain'].update(uuid='22345678-1234-4234-8234-123456789abc',lab_id='unrelated',
+        node_id='unrelated-vd',name='dnlab-unrelated-vd',creator_operation_id='e'*32,nonce='f'*32)
+    value['console_path']='/persist/unrelated/console.sock'
+    value['overlays']={key:'/persist/unrelated/'+key+'.qcow2' for key in value['overlays']}
+    for index,link in enumerate(value['interfaces'].values()):link['tap']='unrelated'+str(index)
+    birth={key:value['domain'][key] for key in ('uuid','lab_id','node_id','host_id','generation','creator_operation_id','nonce')}
+    birth['template_sha256']=template_digest(template)
+    driver.prepare('unrelated-request',birth,render_domain(template,**value))
+    return birth,value
+
+
+def test_ordinary_owner_read_does_not_decode_unrelated_history(definition,template,instance,monkeypatch):
+    from dnlab_runtime import backend_reservations as ownership
+    driver,birth,_,_,_,_=definition;other,_=unrelated_vm(driver,template,instance)
+    original=ownership.json.loads;reads=[]
+    def decode(payload):
+        value=original(payload);reads.append(value['birth'])
+        assert value['birth']!=other, 'ordinary observation decoded unrelated VM history'
+        return value
+    monkeypatch.setattr(ownership.json,'loads',decode)
+    rows=ownership.vm_reservations(driver.journal,birth['lab_id'],birth['node_id'],domain_uuid=birth['uuid'])
+    assert reads==[birth] and [row['birth'] for row in rows]==[birth]
+
+
+def test_unrelated_corrupt_owner_stays_reserved_without_blocking_own_observation(definition,template,instance):
+    from dnlab_runtime.backend_reservations import vm_reservations
+    driver,birth,_,_,_,_=definition;other,plan=unrelated_vm(driver,template,instance)
+    driver.journal.db.execute('UPDATE vm_definition_intents SET fingerprint=? WHERE id=?',('bad',other['creator_operation_id']))
+    assert [row['birth'] for row in vm_reservations(driver.journal,birth['lab_id'],birth['node_id'])]==[birth]
+    with pytest.raises(Conflict,match='reservation requires qualified recovery'):
+        vm_reservations(driver.journal,other['lab_id'],other['node_id'])
+    native=request(lab_id='native-lab',node_id='native-node')
+    native['spec']['endpoints'][0]['host_interface']=next(iter(plan['interfaces'].values()))['tap']
+    with pytest.raises(Conflict,match='resource reserved'):driver.journal.submit(native)
+
+
+def test_orphan_storage_still_holds_node_without_definition_index(definition,template):
+    from test_vm_storage import make_storage
+    from dnlab_runtime.backend_reservations import vm_reservations
+    driver,birth,_,_,_,_=definition;make_storage(driver,birth,template)
+    driver.journal.db.execute('DELETE FROM vm_definition_intents WHERE id=?',(birth['creator_operation_id'],))
+    rows=vm_reservations(driver.journal,birth['lab_id'],birth['node_id'])
+    assert [row['table'] for row in rows]==['vm_storage_intents']
+    with pytest.raises(Conflict,match='reserved by VM'):driver.journal.submit(native_start())
+
+
+def test_unattributable_child_payload_still_blocks_scope_without_mutation(definition,template,instance):
+    from test_vm_storage import make_storage
+    from dnlab_runtime.backend_reservations import vm_reservations
+    driver,birth,_,_,_,_=definition;other,_=unrelated_vm(driver,template,instance)
+    make_storage(driver,other,template)
+    driver.journal.db.execute('UPDATE vm_storage_intents SET payload=? WHERE id=?',('{',other['creator_operation_id']))
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict,match='reservation requires qualified recovery'):
+        vm_reservations(driver.journal,birth['lab_id'],birth['node_id'])
+    assert driver.journal.db.total_changes==before
+
+
+@pytest.mark.parametrize('fault',['payload_owner','indexed_owner','malformed'])
+def test_scoped_read_cannot_hide_ownership_disagreement_or_unknown_payload(definition,template,instance,fault):
+    import json
+    from dnlab_runtime.backend_reservations import vm_reservations
+    from dnlab_runtime.manifest import canonical,fingerprint
+    driver,birth,_,_,_,_=definition;other,_=unrelated_vm(driver,template,instance)
+    if fault=='indexed_owner':
+        driver.journal.db.execute('UPDATE vm_definition_intents SET lab=?,node=? WHERE id=?',
+            (birth['lab_id'],'changed-node',other['creator_operation_id']))
+        lab,node=birth['lab_id'],'changed-node'
+    else:
+        row=driver.journal.db.execute('SELECT payload FROM vm_definition_intents WHERE id=?',(other['creator_operation_id'],)).fetchone()
+        value=json.loads(row['payload'])
+        if fault=='payload_owner':value['birth']=deepcopy(birth)
+        else:value={}
+        driver.journal.db.execute('UPDATE vm_definition_intents SET payload=?,fingerprint=? WHERE id=?',
+            (canonical(value),fingerprint(value),other['creator_operation_id']))
+        lab,node=birth['lab_id'],birth['node_id']
+    before=driver.journal.db.total_changes
+    with pytest.raises(Conflict,match='reservation requires qualified recovery'):vm_reservations(driver.journal,lab,node)
+    assert driver.journal.db.total_changes==before
 
 
 def native_start():
