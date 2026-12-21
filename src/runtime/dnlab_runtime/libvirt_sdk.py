@@ -120,6 +120,25 @@ class Connection:
         self._sdk = sdk
 
     def _check(self):
+        self._available()
+        try:
+            self._session.verify(fingerprint(self._original))
+            require(_socket_identity(self._fd) == self._original['socket'], 'original libvirt socket FD changed')
+            require(self._raw.getURI() == self._transport_uri, 'original libvirt connection/URI differs')
+            if self._event_loop is not None:
+                require(self._event_loop.check()==self._loop_sha256, 'original libvirt event loop differs')
+        except Exception:
+            self._broken = True
+            raise
+        return self._session.profile['uri']
+
+    def _available(self):
+        """Use the original authenticated transport; never reconnect or readmit.
+
+        Libvirt handles retain their UUID and connection. Readonly SDK fields
+        do not require requalifying daemon installation or another UUID query.
+        Ownership/XML/process postconditions remain controller responsibilities.
+        """
         require(self._active and not self._broken and self._raw is not None, 'original libvirt connection unavailable')
         try:
             if self._event_feed is not None:
@@ -128,15 +147,12 @@ class Connection:
                         and self._event_feed.check_loop==self._event_loop.check
                         and self._event_feed.loop_sha256==self._loop_sha256,
                         'original libvirt event feed or loop differs')
-                # The original feed checks this same loop and both failure
-                # latches. Do not repeat its complete journal/runtime proof.
-                self._event_feed._healthy()
-            elif self._event_loop is not None:
-                require(self._event_loop.check()==self._loop_sha256, 'original libvirt event loop differs')
-            self._session.verify(fingerprint(self._original))
-            require(_socket_identity(self._fd) == self._original['socket'], 'original libvirt socket FD changed')
-            require(self._raw.isAlive() == 1 and self._raw.getURI() == self._transport_uri,
-                    'original libvirt connection/URI differs')
+                with self._event_feed.lock:
+                    require(not self._event_feed.closed and not self._event_feed.failure,
+                            'original libvirt event feed unavailable: '+self._event_feed.failure)
+            if self._event_loop is not None:
+                require(self._event_loop.live()==self._loop_sha256, 'original libvirt event loop differs')
+            require(self._raw.isAlive() == 1, 'original libvirt connection unavailable')
         except Exception:
             self._broken = True
             raise
@@ -145,18 +161,21 @@ class Connection:
     def _call(self, target, method, *args, mutate=False, uuid=None):
         if mutate and self._readonly:raise Conflict('readonly libvirt connection cannot mutate')
         if mutate:self._session.require_mutation()
-        self._check()
-        if uuid is not None and target.UUIDString() != uuid:raise Conflict('original libvirt domain UUID differs')
+        check = self._check if mutate else self._available
+        check()
+        if mutate and uuid is not None and target.UUIDString() != uuid:raise Conflict('original libvirt domain UUID differs')
         try:result = getattr(target, method)(*args)
         except Exception as error:
-            try:self._check()
+            try:check()
             except Exception:raise Conflict('libvirt session changed during failed call; outcome uncertain') from error
             raise
-        self._check()
-        if uuid is not None and target.UUIDString() != uuid:raise Conflict('original libvirt domain UUID changed during call')
+        check()
+        if uuid is not None and ((mutate and target.UUIDString() != uuid)
+                or (method=='UUIDString' and result!=uuid)):
+            raise Conflict('original libvirt domain UUID changed during call')
         return result
 
-    def getURI(self):return self._check()
+    def getURI(self):return self._available()
 
     def running_configuration(self, uuid):
         """One readonly UUID/XML observation between fresh session checks.
@@ -255,7 +274,8 @@ def open_connection(session, *, pin_socket, readonly=True, sdk=None, event_loop=
             'qualified libvirt open flags required')
     loop_sha256=None
     if event_loop is not None:
-        require(event_loop.sdk is sdk and callable(getattr(event_loop,'check',None)), 'original event loop SDK required')
+        require(event_loop.sdk is sdk and callable(getattr(event_loop,'check',None))
+                and callable(getattr(event_loop,'live',None)), 'original event loop SDK required')
         loop_sha256=event_loop.check()
         require(digest(loop_sha256), 'original running event-loop receipt required before SDK connection')
     original = session.proof()

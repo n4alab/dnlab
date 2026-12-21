@@ -289,6 +289,43 @@ def test_replaced_domain_uuid_refused(case):
     assert not any(call[0] == 'resume' for call in case.calls)
 
 
+def test_readonly_fields_use_admitted_transport_without_session_readmission(case,monkeypatch):
+    with case.connect(False) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        def unexpected(*args):pytest.fail('readonly field repeated session or UUID admission')
+        monkeypatch.setattr(connection._session,'verify',unexpected)
+        monkeypatch.setattr(case.domain,'UUIDString',unexpected)
+        for _ in range(10):
+            assert domain.name()=='sample' and domain.ID()==22
+            assert domain.autostart()==0
+            assert connection.getURI()=='qemu:///session'
+
+
+def test_mutation_still_requalifies_session_after_readonly_fields(case):
+    with case.connect(False) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        case.proof['daemon']['start_ticks']+=1
+        assert domain.name()=='sample'
+        with pytest.raises(RuntimeErrorBase,match='generation changed'):domain.resume()
+        assert not any(row[0]=='resume' for row in case.calls)
+
+
+def test_dead_transport_latches_readonly_handle_without_retry(case,monkeypatch):
+    with case.connect() as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        monkeypatch.setattr(case.raw,'isAlive',lambda:0)
+        with pytest.raises(RuntimeErrorBase,match='unavailable'):domain.name()
+        monkeypatch.setattr(case.raw,'isAlive',lambda:1)
+        with pytest.raises(RuntimeErrorBase,match='unavailable'):domain.name()
+
+
+def test_readonly_uuid_query_still_rejects_mismatched_response(case):
+    with case.connect() as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        case.domain.uuid='00000000-0000-4000-8000-000000000002'
+        with pytest.raises(Conflict,match='UUID'):domain.UUIDString()
+
+
 @pytest.mark.parametrize('flags', [0, 2, True])
 def test_unpaused_start_refused(case, flags):
     with case.connect(False) as connection:

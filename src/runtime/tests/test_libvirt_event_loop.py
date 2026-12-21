@@ -57,6 +57,30 @@ def test_original_loop_receipt_is_stable_while_heartbeat_advances(event_loop):
     assert e.state['starts']==1
 
 
+def test_dispatcher_liveness_does_not_repeat_runtime_epoch_authentication(event_loop,monkeypatch):
+    e=event_loop;receipt=e.loop.start()
+    def unexpected():pytest.fail('liveness repeated runtime epoch admission')
+    monkeypatch.setattr(e.runtime,'check',unexpected)
+    assert e.loop.live()==receipt
+    e.loop._iterate()
+    assert e.loop.live()==receipt
+
+
+@pytest.mark.parametrize('fault',['dead_thread','tid','stale','clock_back','pid','callback'])
+def test_lightweight_liveness_preserves_failure_latches(event_loop,fault):
+    e=event_loop;e.loop.start()
+    if fault=='dead_thread':e.loop.thread.alive=False
+    elif fault=='tid':e.loop.thread.native_id+=1
+    elif fault=='stale':e.state['clock']+=3
+    elif fault=='clock_back':e.state['clock']=-1
+    elif fault=='pid':e.runtime_state['pid']+=1
+    else:e.loop._heartbeat(999,e.loop)
+    with pytest.raises(RuntimeErrorBase):e.loop.live()
+    e.loop.thread.alive=True;e.loop.thread.native_id=700;e.state['clock']=e.loop.last_tick
+    e.runtime_state['pid']=e.epoch['snapshot']['record']['pid']
+    with pytest.raises(RuntimeErrorBase):e.loop.live()
+
+
 def test_process_global_reservation_prevents_second_loop_even_with_same_epoch(event_loop):
     e=event_loop;e.loop.start()
     with pytest.raises(RuntimeErrorBase,match='already reserved'):e.make().start()

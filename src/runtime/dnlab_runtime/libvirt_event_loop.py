@@ -157,6 +157,23 @@ class LibvirtEventLoop:
             self._fail(type(error).__name__+': '+str(error))
             raise
 
+    def live(self):
+        """Observe the admitted dispatcher, without reopening runtime admission.
+
+        Full epoch/journal authentication remains in check(), at admission and
+        mutation boundaries. A normal SDK read only needs the original process,
+        dispatcher and heartbeat; failures stay latched until explicit recovery.
+        """
+        try:
+            require(self.receipt is not None and self.epoch is not None
+                    and self.process_id()==self.epoch['snapshot']['record']['pid'],
+                    'original event-loop process required')
+            self._live()
+            return fingerprint(self.receipt)
+        except Exception as error:
+            self._fail(type(error).__name__+': '+str(error))
+            raise
+
     def _check(self):
         require(self.runtime.check()==self.epoch, 'original running event-loop epoch required')
         self._live()

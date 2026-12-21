@@ -28,7 +28,7 @@ def events(case):
     case.raw.registerCloseCallback = register_close
     case.raw.unregisterCloseCallback = lambda: removed.append('close')
     check_loop=lambda:state['loop']
-    loop=SimpleNamespace(sdk=case.sdk,check=check_loop)
+    loop=SimpleNamespace(sdk=case.sdk,check=check_loop,live=check_loop)
     connect=case.connect
     case.connect=lambda readonly=True:connect(readonly,event_loop=loop)
     def emit(event_id, event=2, detail=0, *, raw=None, domain=None):
@@ -69,9 +69,9 @@ def test_sdk_observation_checks_original_event_loop_once_per_boundary(events):
         checks.clear();connection._check()
         assert len(checks)==1
         checks.clear();connection._call(connection._raw,'lookupByUUIDString',UUID)
-        assert len(checks)==2  # Fresh before and after the SDK operation.
+        assert len(checks)==0  # Readonly calls check liveness, not epoch admission.
         checks.clear();connection.lookupByUUIDString(UUID)
-        assert len(checks)==4  # Lookup and separate returned-UUID observation.
+        assert len(checks)==0
 
 
 @pytest.mark.parametrize('fault',['provider','receipt','connection'])

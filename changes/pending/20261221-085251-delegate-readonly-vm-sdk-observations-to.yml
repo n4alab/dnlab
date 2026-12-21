@@ -1,0 +1,14 @@
+id: 20261221-085251-delegate-readonly-vm-sdk-observations-to
+type: internal
+title: Delegate readonly VM SDK observations to admitted libvirt transport
+description: Avoid repeating installation and runtime admission around ordinary SDK
+  fields and event queue reads; retain full mutation checks and latched connection
+  and dispatcher failures.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

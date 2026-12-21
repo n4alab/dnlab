@@ -34,10 +34,10 @@ class LibvirtEventFeed:
     def _healthy(self):
         with self.lock:
             require(not self.closed and not self.failure, 'original libvirt event feed unavailable: ' + self.failure)
-        # Do not hold the callback queue lock while consulting a supervisor.
-        if self.check_loop() != self.loop_sha256:
-            self._fail('original event loop changed or stopped')
-            raise Conflict('original event loop changed or stopped')
+        # Draining this process-local queue is not session admission. The
+        # connection checks the original dispatcher heartbeat and both latches.
+        # Full runtime/journal authentication belongs to explicit boundaries.
+        self.connection._available()
         with self.lock:
             require(not self.closed and not self.failure, 'original libvirt event feed unavailable: ' + self.failure)
 
@@ -97,7 +97,6 @@ class LibvirtEventFeed:
             raise
 
     def read(self, after_sequence):
-        self.connection._check()
         self._healthy()
         with self.lock:
             require(self.registered and not self.closed and not self.failure and type(after_sequence) is int
@@ -108,7 +107,7 @@ class LibvirtEventFeed:
 
     def acknowledge(self, sequence):
         """Release memory only after the caller has durably consumed events."""
-        self.connection._check()
+        self.connection._available()
         with self.lock:
             require(self.registered and not self.closed and not self.failure and type(sequence) is int
                     and self.acknowledged <= sequence <= self.sequence, 'invalid event acknowledgement')
