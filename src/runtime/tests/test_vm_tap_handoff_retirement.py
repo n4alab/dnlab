@@ -55,10 +55,7 @@ def cleanup_case(stopped, monkeypatch, *, reobserved=False):
         if gone and value == domain.name():raise Missing()
         return old_name(value)
     connection.lookupByUUIDString,connection.lookupByName = uuid,name
-    def qualified(value):
-        return dict(definition_sha256=fingerprint(s.running),session_sha256=value['session_sha256'],never_started=False,
-                    shutdown_sha256=fingerprint(shutdown),writers_absent=True,resources_unchanged=True)
-    retire = StoppedDefinitionRetirement(definitions,preflight=qualified)
+    retire = StoppedDefinitionRetirement(definitions)
     retire.prepare('retire-original',e.operation);receipt = retire.apply('retire-original')
     control = dict(storage=True,directory=True)
     def remaining(value):

@@ -24,11 +24,7 @@ def retirement(definition):
         if state.get('lost_undefine'):raise OSError('lost undefine response')
         return 0
     domain.undefineFlags = undefine
-    def preflight(current):
-        return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
-            session_sha256=current['session_sha256'],never_started=True,
-            writers_absent=not state.get('writer'),resources_unchanged=True)
-    retire = UnstartedDefinitionRetirement(driver,preflight=preflight)
+    retire = UnstartedDefinitionRetirement(driver)
     return retire,driver,birth,state,domain,value
 
 
@@ -50,7 +46,7 @@ def test_readonly_cleanup_observation_shares_session_checks_but_not_undefine(ret
     assert retire._domain(prepared) is domain
     assert len(calls)==2
     calls.clear();assert retire._observed_domain(prepared) is domain
-    assert len(calls)>20
+    assert len(calls)>2
     original=domain.undefineFlags
     def undefine(flags):
         session.require_mutation()
@@ -75,27 +71,20 @@ def test_cleanup_rejects_session_change_after_readonly_pass(retirement,monkeypat
     assert driver.journal.db.total_changes==before and ('undefine',) not in state['calls']
 
 
-def test_completed_undefine_finalizes_only_its_original_domain_postcondition(retirement,monkeypatch):
+def test_undefine_only_checks_its_own_domain_and_preserves_resources(retirement,monkeypatch):
     retire,driver,birth,state,domain,_=retirement
-    retire.prepare('retire',birth['creator_operation_id']);undefine=domain.undefineFlags
-    def unrelated(*args,**kwargs):pytest.fail('post-undefine rebuilt unrelated resources')
-    def remove(flags):
-        result=undefine(flags)
-        monkeypatch.setattr(driver,'_resources',unrelated)
-        monkeypatch.setattr(retire,'preflight',unrelated)
-        return result
-    monkeypatch.setattr(domain,'undefineFlags',remove)
+    from dnlab_runtime import backend_reservations
+    from dnlab_runtime.vm_writer_census import SessionWriterCensus
+    before=[tuple(row) for row in driver.journal.db.execute('SELECT * FROM resources ORDER BY key')]
+    def unrelated(*args,**kwargs):pytest.fail('definition-only undefine rebuilt unrelated resources')
+    monkeypatch.setattr(driver,'_resources',unrelated)
+    monkeypatch.setattr(backend_reservations,'available',unrelated)
+    monkeypatch.setattr(SessionWriterCensus,'observe_layout',unrelated)
+    retire.prepare('retire',birth['creator_operation_id'])
     result=retire.apply('retire')
     assert result['phase']=='retired' and result['proof']['domain_absent_verified']
     assert retire.apply('retire')==result and state['calls'].count(('undefine',))==1
-
-
-def test_postcondition_scope_cannot_skip_pre_undefine_admission(retirement):
-    retire,_,birth,state,_,_=retirement
-    prepared=retire.prepare('retire',birth['creator_operation_id'])
-    with pytest.raises(RuntimeErrorBase,match='post-undefine observation requires'):
-        retire._domain(prepared,resources=False)
-    assert ('undefine',) not in state['calls']
+    assert [tuple(row) for row in driver.journal.db.execute('SELECT * FROM resources ORDER BY key')]==before
 
 
 def test_retirement_preserves_birth_history_and_all_resource_reservations(retirement):
@@ -115,7 +104,7 @@ def test_retirement_preserves_birth_history_and_all_resource_reservations(retire
     assert state['calls'].count(('define',)) == state['calls'].count(('undefine',)) == 1
 
 
-@pytest.mark.parametrize('fault',['active','xml','autostart','save','snapshots','checkpoints','writer','boot'])
+@pytest.mark.parametrize('fault',['active','xml','autostart','save','snapshots','checkpoints','boot'])
 def test_conflicts_prevent_retirement_mutations(retirement,fault):
     retire,driver,birth,state,domain,_ = retirement
     if fault == 'active':domain.active = 1
@@ -228,10 +217,7 @@ def test_unqualified_normalization_can_retire_only_the_recorded_original_respons
     def undefine(flags):
         assert flags==0;state['calls'].append(('undefine',));state['domains'].pop(birth['uuid']);return 0
     domain.undefineFlags=undefine
-    def preflight(current):
-        return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
-            session_sha256=current['session_sha256'],never_started=True,writers_absent=True,resources_unchanged=True)
-    retire=UnstartedDefinitionRetirement(driver,preflight=preflight)
+    retire=UnstartedDefinitionRetirement(driver)
     retire.prepare('retire',birth['creator_operation_id'])
     assert retire.apply('retire')['phase']=='retired'
     assert state['calls'].count(('define',))==state['calls'].count(('undefine',))==1

@@ -116,11 +116,7 @@ def test_retirement_keeps_crash_receipt_without_claiming_guest_shutdown(crash):
     def undefine(flags):
         assert flags==0;e.p.events.state['domains'].pop(e.running['birth']['uuid']);return 0
     domain.undefineFlags=undefine
-    def preflight(value):
-        return dict(definition_sha256=value.get('retirement',{}).get('definition_sha256',fingerprint(value)),
-            session_sha256=value['session_sha256'],never_started=False,
-            shutdown_sha256=fingerprint(result),writers_absent=True,resources_unchanged=True)
-    retirement=StoppedDefinitionRetirement(definitions,preflight=preflight)
+    retirement=StoppedDefinitionRetirement(definitions)
     retirement.prepare('retire-crashed',e.p.events.operation);retired=retirement.apply('retire-crashed')
     assert retired['phase']=='retired' and retired['shutdown']==result
     assert retired['shutdown']['proof']['guest_shutdown_verified'] is False

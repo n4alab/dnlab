@@ -1,0 +1,18 @@
+id: 20261221-121416-limit-native-vm-retirement-checks-to-the
+type: change
+title: Limit native VM retirement checks to the affected resource
+description: Definition-only retirement preserves reservations and verifies the original
+  inactive domain without readmitting disks, TAPs or global writers. Persistent TAP
+  retirement uses original namespace and claims with exclusive single-queue acquisition
+  before removal. Overlay retirement retains an exclusive native image lock across
+  quarantine and unlink, with original inode, marker, path reservation and retirement
+  lineage checks instead of recursive whole-VM readmission. Uncertain operations
+  remain pending without automatic replay.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

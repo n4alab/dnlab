@@ -33,11 +33,7 @@ def cleanup(directories,definition):
     def undefine(flags):
         assert flags == 0;definition[3]['domains'].pop(birth['uuid']);return 0
     domain.undefineFlags = undefine
-    def before(current):
-        assert directories.observe(operation) == ready
-        return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
-            session_sha256=current['session_sha256'],never_started=True,writers_absent=True,resources_unchanged=True)
-    retirement = UnstartedDefinitionRetirement(definitions,preflight=before)
+    retirement = UnstartedDefinitionRetirement(definitions)
     retirement.prepare('retire-domain',operation);receipt = retirement.apply('retire-domain')
     agreement = deepcopy(directories.window.receipt);agreement['nonce'] = 'e'*32
     state = dict(window=deepcopy(agreement),storage=True,taps=True,writers=True)

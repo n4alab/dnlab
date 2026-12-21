@@ -208,53 +208,48 @@ def test_retirement_uses_existing_domain_receipt_and_never_resends_delete(persis
     assert e.taps.retire(e.operation,retire,'retire')==removed
 
 
-def test_retirement_absence_lookups_share_readonly_proof_but_deletion_does_not(persistent,monkeypatch):
+def test_retirement_uses_original_claims_and_kernel_without_global_admission(persistent,monkeypatch):
     from test_vm_definition_retirement import retirement as definition_retirement
+    from dnlab_runtime import vm_taps
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.taps.apply(e.operation)
     retire,*_=definition_retirement.__wrapped__(e.original_definition)
     retire.prepare('retire',e.operation);retire.apply('retire')
-    session=e.definitions.session;observe=session.observe;reads=[];lookups=[]
-    def counted():reads.append(True);return observe()
-    monkeypatch.setattr(session,'observe',counted)
-    expected=e.definitions.read(e.operation)['session_sha256']
-    for name in ('lookupByUUIDString','lookupByName'):
-        original=getattr(e.definitions.connection,name)
-        def lookup(key,original=original,name=name):
-            before=len(reads);session.verify(expected)
-            try:return original(key)
-            finally:
-                session.verify(expected)
-                assert len(reads)==before
-                lookups.append(name)
-        monkeypatch.setattr(e.definitions.connection,name,lookup)
-    delete=e.taps.kernel.delete
-    def outside_scope(*args):session.require_mutation();return delete(*args)
-    monkeypatch.setattr(e.taps.kernel,'delete',outside_scope)
+    def forbidden(*args,**kwargs):pytest.fail('kernel deletion rebuilt unrelated admission')
+    monkeypatch.setattr(e.definitions.session,'observe',forbidden)
+    monkeypatch.setattr(e.taps,'preflight',forbidden)
+    monkeypatch.setattr(vm_taps,'available',forbidden)
+    monkeypatch.setattr(e.definitions.connection,'lookupByUUIDString',forbidden)
+    monkeypatch.setattr(e.definitions.connection,'lookupByName',forbidden)
     assert e.taps.retire(e.operation,retire,'retire')['phase']=='removed'
-    assert set(lookups)=={'lookupByUUIDString','lookupByName'} and e.state['deletes']==len(e.requests)
+    assert e.state['deletes']==len(e.requests)
 
 
-def test_retirement_session_change_after_lookup_blocks_first_delete(persistent,monkeypatch):
+@pytest.mark.parametrize('fault',['namespace','claim','name-claim','lineage','queue-busy'])
+def test_retirement_local_conflicts_preserve_original_taps(persistent,monkeypatch,fault):
+    import errno
     from test_vm_definition_retirement import retirement as definition_retirement
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
     retire,*_=definition_retirement.__wrapped__(e.original_definition)
     retire.prepare('retire',e.operation);retire.apply('retire')
-    session=e.definitions.session;observe=session.observe;drift=[]
-    def current():
-        value=deepcopy(observe())
-        if drift:value['daemon']['start_ticks']+=1
-        return value
-    lookup=e.definitions.connection.lookupByName
-    def changed(name):
-        try:return lookup(name)
-        finally:drift.append(True)
-    monkeypatch.setattr(session,'observe',current)
-    monkeypatch.setattr(e.definitions.connection,'lookupByName',changed)
-    before=e.definitions.journal.db.total_changes;links=deepcopy(e.state['links'])
-    with pytest.raises(Conflict,match='session generation changed'):
-        e.taps.retire(e.operation,retire,'retire')
-    assert e.taps.read(e.operation)==ready and e.state['links']==links and e.state['deletes']==0
-    assert e.definitions.journal.db.total_changes==before
+    if fault=='namespace':e.state['scope']['inode']+=1
+    elif fault=='claim':e.definitions.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(e.operation,))
+    elif fault=='name-claim':
+        with e.definitions.journal.transaction():
+            e.definitions.journal.db.execute('UPDATE resources SET operation_id=? WHERE key=?',
+                ('foreign','interface:'+e.requests[0]['name']))
+    elif fault=='lineage':
+        value=e.definitions.read(e.operation);value['other']=True
+        with e.definitions.journal.transaction():e.definitions._save(e.operation,value)
+    else:
+        def busy(*args):raise OSError(errno.EBUSY,'single queue occupied')
+        monkeypatch.setattr(e.taps.kernel,'delete',busy)
+    links=deepcopy(e.state['links'])
+    with pytest.raises((RuntimeErrorBase,OSError)):e.taps.retire(e.operation,retire,'retire')
+    assert e.state['links']==links and e.state['deletes']==0
+    value=e.taps.read(e.operation)
+    assert value==ready if fault!='queue-busy' else value['items'][0]['phase']=='remove_requested'
+    if fault=='queue-busy':
+        with pytest.raises(RuntimeErrorBase,match='no automatic resend'):e.taps.retire(e.operation,retire,'retire')
 
 
 def test_ordinary_initial_start_uses_persistent_taps_without_creator_handoff(directories,definition,template,monkeypatch):

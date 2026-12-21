@@ -7,8 +7,10 @@ on this same descriptor; explicit post-close observation confirms absence.
 from copy import deepcopy
 from contextlib import contextmanager, ExitStack
 import json
+import fcntl
 import os
 import socket
+import stat
 import struct
 
 from .manifest import Conflict,canonical,fingerprint,identifier
@@ -175,11 +177,36 @@ class PersistentTapKernel:
 
     def delete(self, spec, scope, proof):
         from .kernel_endpoint import delete_packet
+        from .vm_tap_device import IFREQ,TUNSETIFF,TUNGETIFF,IFF_TAP,IFF_NO_PI,IFF_VNET_HDR
         with self.pin(spec,scope,proof['kernel_identity'],removing=True):
             self.observe(spec,scope,proof)
-            self._netlink(scope,lambda seq,port:delete_packet(proof['link']['ifindex'],seq,port))
-            require(not any(link['ifname']==spec['name'] or link['ifindex']==proof['link']['ifindex']
-                            for link in self.inventory()), 'owned persistent TAP removal incomplete')
+            link=self.projection(self._link(spec,scope))
+            require(link['tun']['multi_queue'] is False,
+                    'single-queue persistent TAP required for exclusive removal')
+            # RTM_DELLINK alone also removes a TAP attached to a live QEMU.
+            # Linux permits only one owner of a single-queue TAP: attachment
+            # fails EBUSY while another descriptor is attached. Hold our queue
+            # until deletion, excluding a concurrent QEMU attach as well.
+            fd=os.open('/dev/net/tun',os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+            try:
+                info=os.fstat(fd)
+                require(stat.S_ISCHR(info.st_mode) and info.st_rdev==os.makedev(10,200),
+                        'original Linux TUN character device required')
+                flags=IFF_TAP|IFF_NO_PI|(IFF_VNET_HDR if link['tun']['vnet_hdr'] else 0)
+                self._scope(scope)
+                fcntl.ioctl(fd,TUNSETIFF,IFREQ.pack(spec['name'].encode(),flags))
+                name,attached=IFREQ.unpack(fcntl.ioctl(fd,TUNGETIFF,bytes(IFREQ.size)))
+                require(name.split(b'\0')[0].decode()==spec['name']
+                        and attached==(flags|PERSIST), 'original persistent TAP queue differs')
+                # Attaching by name must never authorize removal of a raced
+                # replacement. Recheck the pinned sysfs inode and full birth
+                # configuration after acquisition, before RTM_DELLINK.
+                with self.pin(spec,scope,proof['kernel_identity'],removing=True):
+                    self.observe(spec,scope,proof)
+                    self._netlink(scope,lambda seq,port:delete_packet(proof['link']['ifindex'],seq,port))
+                    require(not any(link['ifname']==spec['name'] or link['ifindex']==proof['link']['ifindex']
+                                    for link in self.inventory()), 'owned persistent TAP removal incomplete')
+            finally:os.close(fd)
 
     def absent(self, spec, scope, proof):
         self._scope(scope)

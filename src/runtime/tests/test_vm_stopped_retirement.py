@@ -30,11 +30,7 @@ def stopped(shutdown):
         if e.control.get('lost_undefine'):raise OSError('lost undefine reply')
         return 0
     domain.undefineFlags = undefine
-    def preflight(current):
-        return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
-            session_sha256=current['session_sha256'],never_started=False,
-            shutdown_sha256=fingerprint(e.driver.read(e.operation)),writers_absent=True,resources_unchanged=True)
-    e.retire = StoppedDefinitionRetirement(definitions,preflight=preflight,writers=e.storage.writers)
+    e.retire = StoppedDefinitionRetirement(definitions)
     return e
 
 
@@ -57,44 +53,34 @@ def test_stopped_retirement_preserves_boot_exit_and_resources(stopped):
     assert [tuple(row) for row in definitions.journal.db.execute('SELECT * FROM resources ORDER BY key')] == reservations
 
 
-def test_definition_retirement_rejects_an_unqualified_writer_provider_before_journal_writes(stopped):
-    e=stopped;definitions=e.driver.definitions;before=definitions.journal.db.total_changes
-    with pytest.raises(RuntimeErrorBase,match='original definition retirement writer census'):
-        StoppedDefinitionRetirement(definitions,preflight=e.retire.preflight,writers=object())
-    assert definitions.journal.db.total_changes==before and e.control['undefines']==0
-
-
-@pytest.mark.parametrize('fault',[None,'foreign-process','session'])
-def test_stopped_definition_admission_reuses_census_and_rejects_drift_before_undefine(stopped,monkeypatch,fault):
+@pytest.mark.parametrize('session_change',[False,True])
+def test_stopped_definition_has_local_admission_without_writer_census(stopped,monkeypatch,session_change):
     e=stopped;operation=e.p.events.operation;definitions=e.driver.definitions
     prepared=e.retire.prepare('retire-stopped',operation)
-    census=e.storage.writers;inventory=census.inventory;calls=[]
-    def counted():calls.append(True);return inventory()
-    monkeypatch.setattr(census,'inventory',counted)
-    preflight=e.retire.preflight;observe=definitions.session.observe;changed=[]
+    census=e.storage.writers;observe=definitions.session.observe;changed=[]
+    def forbidden(*args,**kwargs):pytest.fail('metadata undefine rebuilt global writer census')
+    monkeypatch.setattr(census,'inventory',forbidden)
+    monkeypatch.setattr(definitions,'_resources',forbidden)
+    # An unrelated process does not own this inactive domain's metadata.
+    # Disk/TAP removal retains its own separate writer exclusion.
+    e.control['extra'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
     def current():
         proof=deepcopy(observe())
-        if changed and fault=='session':proof['daemon']['start_ticks']+=1
+        if changed and session_change:proof['daemon']['start_ticks']+=1
         return proof
     monkeypatch.setattr(definitions.session,'observe',current)
-    def during_read(value):
-        result=preflight(value)
-        if fault=='foreign-process' and not e.control['extra']:
-            e.control['extra'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
-        if fault=='session':changed.append(True)
-        return result
-    monkeypatch.setattr(e.retire,'preflight',during_read)
+    domain=e.p.events.state['domains'][e.running['birth']['uuid']]
+    xml=domain.XMLDesc
+    def during_read(flags):
+        result=xml(flags);changed.append(True);return result
+    monkeypatch.setattr(domain,'XMLDesc',during_read)
     before=definitions.journal.db.total_changes
-    if fault:
+    if session_change:
         with pytest.raises(RuntimeErrorBase):e.retire._domain(prepared)
         assert definitions.journal.db.total_changes==before and e.retire.read('retire-stopped')==prepared
-        assert e.control['undefines']==0 and census._layout is None
+        assert e.control['undefines']==0
         definitions.session.require_mutation()
         return
-    domain=e.retire._domain(prepared)
-    assert len(calls)==4 and census._layout is None
-    e.retire._domain(prepared);assert len(calls)==8
-    # The next SDK mutation must run outside both borrowed observations.
     undefine=domain.undefineFlags
     def checked(flags):
         definitions.session.require_mutation()
@@ -242,13 +228,11 @@ def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkey
     assert e.control['calls']==e.control['undefines']==1
 
 
-@pytest.mark.parametrize('fault',['writer','overlay','shutdown','boot'])
-def test_changed_original_resources_or_history_prevents_undefine(stopped,fault):
+@pytest.mark.parametrize('fault',['shutdown','boot'])
+def test_changed_original_history_prevents_undefine(stopped,fault):
     e = stopped;definitions = e.driver.definitions
     e.retire.prepare('retire-stopped',e.p.events.operation)
-    if fault == 'writer':e.control['extra'] = [dict(pid=60000,uids=[1001]*4,gids=[1001]*4,groups=[])]
-    elif fault == 'overlay':next(iter(e.files['files'].values()))['identity']['inode'] += 1
-    elif fault == 'shutdown':
+    if fault == 'shutdown':
         value = e.driver.read(e.operation);value['error_type'] = 'changed'
         with definitions.journal.transaction():e.driver._write(value)
     else:
@@ -256,6 +240,19 @@ def test_changed_original_resources_or_history_prevents_undefine(stopped,fault):
         with definitions.journal.transaction():definitions._save(e.p.events.operation,value)
     with pytest.raises(RuntimeErrorBase):e.retire.apply('retire-stopped')
     assert e.control['undefines'] == 0
+
+
+@pytest.mark.parametrize('fault',['writer','overlay'])
+def test_external_resource_change_does_not_block_metadata_or_authorize_disk_cleanup(stopped,fault):
+    e=stopped
+    e.retire.prepare('retire-stopped',e.p.events.operation)
+    if fault=='writer':e.control['extra']=[dict(pid=60000,uids=[1001]*4,gids=[1001]*4,groups=[])]
+    else:next(iter(e.files['files'].values()))['identity']['inode']+=1
+    files=deepcopy(e.files['files'])
+    result=e.retire.apply('retire-stopped')
+    assert result['phase']=='retired' and result['proof']['domain_absent_verified']
+    assert e.files['files']==files and e.control['undefines']==1
+    with pytest.raises(RuntimeErrorBase):e.storage.observe(e.p.events.operation)
 
 
 def test_resource_change_after_undefine_does_not_authorize_storage_cleanup(stopped,monkeypatch):

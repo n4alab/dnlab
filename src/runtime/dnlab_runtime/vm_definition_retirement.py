@@ -5,7 +5,6 @@ resources and journal history stay held for their separately qualified cleanup.
 Undefine is sent at most once; uncertain presence stays pending without resend.
 """
 from copy import deepcopy
-from contextlib import nullcontext
 import json
 from xml.etree import ElementTree as ET
 
@@ -16,14 +15,8 @@ from .vm_template import require
 
 
 class UnstartedDefinitionRetirement:
-    def __init__(self, definitions, *, preflight, writers=None):
-        from .vm_writer_census import SessionWriterCensus
-        require(callable(preflight), 'complete original definition retirement preflight required')
-        require(writers is None or (isinstance(writers,SessionWriterCensus)
-                and writers.definitions is definitions and writers.journal is definitions.journal),
-                'original definition retirement writer census required')
-        self.definitions, self.journal, self.preflight = definitions, definitions.journal, preflight
-        self.writers = writers
+    def __init__(self, definitions):
+        self.definitions, self.journal = definitions, definitions.journal
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_definition_retirements '
                 '(id TEXT PRIMARY KEY,definition_id TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
@@ -67,17 +60,14 @@ class UnstartedDefinitionRetirement:
         self.journal.db.execute('UPDATE vm_definition_retirements SET payload=?,fingerprint=? WHERE id=?',
             (canonical(value), fingerprint(value), value['id']))
 
-    def _source(self, value, *, held=True, resources=True):
-        from .vm_managed_save import host_restore_binding
-        current=self.definitions.read(value['birth']['creator_operation_id'])
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(current)):
-            scope=self.writers.observe_layout(current) if self.writers is not None else nullcontext()
-            with scope:return self._observed_source(value,held=held,resources=resources)
+    def _source(self, value, *, held=True):
+        """Authenticate this operation's journal lineage, without resource admission.
 
-    def _observed_source(self, value, *, held=True, resources=True):
-        require(type(resources) is bool and (resources or held
-                and value['phase'] in ('undefine_requested','retired')),
-                'post-undefine observation requires original held retirement intent')
+        Undefine with flags zero cannot remove disks, TAPs or retained state.
+        Their reservations and birth records remain held. Global writer and
+        resource admission belongs to the operation that uses/removes them,
+        not to this domain-metadata operation.
+        """
         original = value['definition']
         current = self.definitions.read(original['birth']['creator_operation_id'])
         expected = deepcopy(original)
@@ -86,19 +76,10 @@ class UnstartedDefinitionRetirement:
             expected['retirement'] = dict(id=value['id'],definition_sha256=value['definition_sha256'])
         if current != expected:raise Conflict('original never-started definition changed')
         self._validate_history(value)
-        from .backend_reservations import available
-        available(self.journal,current['birth']['lab_id'],current['birth']['node_id'],'libvirt',vm_birth=current['birth'])
-        self.definitions._session(current)
         self.definitions._fence(current)
         # This initial path deliberately retains the original open lab epoch.
         # Closing-lab teardown needs its own qualified operation; this path
         # never bypasses the lab fence, even with a completed shutdown.
-        if resources:
-            self.definitions._resources(current)
-            observed = self.preflight(deepcopy(current))
-            require(observed == dict(definition_sha256=value['definition_sha256'],
-                session_sha256=original['session_sha256'], **self._proof_history(value),
-                writers_absent=True, resources_unchanged=True), 'complete never-started cleanup preflight differs')
         return current
 
     def _missing(self, error):
@@ -112,19 +93,18 @@ class UnstartedDefinitionRetirement:
                 if not self._missing(error):raise Conflict('original definition absence is not qualified') from error
             else:raise Conflict('original definition UUID or name is occupied')
 
-    def _domain(self, value, *, held=True, absence=False, resources=True):
+    def _domain(self, value, *, held=True, absence=False):
         from .vm_managed_save import host_restore_binding
         current=self.definitions.read(value['birth']['creator_operation_id'])
-        # UUID/XML/retained-state checks and both resource callbacks form one
-        # readonly admission. Reuse its writer set rather than rebuilding the
-        # entire census inside each directory/disk/TAP observer. This scope
-        # ends before undefineFlags, including after a rejected final census.
+        # Admission is scoped to the original session and affected domain.
+        # End the readonly scope before the SDK mutation, whose own guard
+        # must independently confirm the session at the actual undefine.
         with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(current)):
-            scope=self.writers.observe_layout(current) if self.writers is not None else nullcontext()
-            with scope:return self._observed_domain(value,held=held,absence=absence,resources=resources)
+            return self._observed_domain(value,held=held,absence=absence)
 
-    def _observed_domain(self, value, *, held=True, absence=False, resources=True):
-        self._source(value, held=held, resources=resources)
+    def _observed_domain(self, value, *, held=True, absence=False):
+        current = self._source(value, held=held)
+        self.definitions._session(current)
         original = value['definition']; ack = creation_acknowledgement(original)
         connection = self.definitions.connection
         try:domain = connection.lookupByUUIDString(ack['uuid'])
@@ -134,7 +114,7 @@ class UnstartedDefinitionRetirement:
             except Exception as name_error:
                 if not self._missing(name_error):raise Conflict('original definition name absence is not qualified') from name_error
             else:raise Conflict('original definition name now belongs to another domain')
-            self._source(value, held=held, resources=resources)
+            self._source(value, held=held)
             self._absent(connection, ack)
             return None
         if (domain.UUIDString() != ack['uuid'] or domain.name() != ack['name']
@@ -145,16 +125,13 @@ class UnstartedDefinitionRetirement:
                 or domain.snapshotNum(0) != 0 or domain.checkpointCount() != 0
                 or ET.fromstring(ack['xml']).find('os/nvram') is not None):
             raise Conflict('unstarted definition has autostart or retained VM state')
-        if (domain.UUIDString() != ack['uuid'] or domain.isActive() != 0
-                or xml_fingerprint(domain.XMLDesc(2), original['birth']) != ack['persistent_sha256']):
-            raise Conflict('definition changed during never-started observation')
-        self._source(value, held=held, resources=resources)
+        self._source(value, held=held)
         if (domain.UUIDString() != ack['uuid'] or domain.name() != ack['name']
                 or domain.isActive() != 0 or domain.isPersistent() != 1
                 or xml_fingerprint(domain.XMLDesc(2), original['birth']) != ack['persistent_sha256']
                 or domain.autostart() != 0 or domain.hasManagedSaveImage(0) != 0
                 or domain.snapshotNum(0) != 0 or domain.checkpointCount() != 0):
-            raise Conflict('definition changed after cleanup resource preflight')
+            raise Conflict('definition changed during retirement observation')
         return domain
 
     def prepare(self, operation, definition_id):
@@ -187,29 +164,29 @@ class UnstartedDefinitionRetirement:
 
     def _finish(self, value):
         # Undefine was already requested. Authenticate lineage, fence/session,
-        # writer continuity and actual UUID/name absence; rebuilding the disk
+        # actual UUID/name absence; rebuilding the disk
         # and TAP running-state preflight cannot establish this postcondition.
         # Their own retirement operations retain fresh resource checks.
-        if self._domain(value, absence=True, resources=False) is not None:
+        if self._domain(value, absence=True) is not None:
             raise Conflict('uncertain undefine left original domain present; no resend')
         proof = dict(definition_sha256=value['definition_sha256'],
             creation_sha256=fingerprint(value['definition']['creation_ack']), domain_absent_verified=True,
             **self._proof_history(value), undefine_response=value['call_ack'])
         with self.journal.transaction():
-            current = self._source(value,resources=False)
-            if self._domain(value, absence=True, resources=False) is not None:raise Conflict('original definition reappeared before retirement commit')
+            current = self._source(value)
+            if self._domain(value, absence=True) is not None:raise Conflict('original definition reappeared before retirement commit')
             current['phase'] = 'retired'
             self.definitions._save(current['birth']['creator_operation_id'], current)
             value.update(phase='retired',proof=proof)
             self._save(value)
-            if self._domain(value, absence=True, resources=False) is not None:raise Conflict('original definition reappeared during retirement commit')
+            if self._domain(value, absence=True) is not None:raise Conflict('original definition reappeared during retirement commit')
         return self.read(value['id'])
 
     def apply(self, operation):
         with self.journal.execution_lock:
             value = self.read(operation)
             if value['phase'] == 'retired':
-                if self._domain(value, absence=True, resources=False) is not None:raise Conflict('retired definition reappeared')
+                if self._domain(value, absence=True) is not None:raise Conflict('retired definition reappeared')
                 return value
             if value['phase'] == 'undefine_requested':return self._finish(value)
             self._domain(value)

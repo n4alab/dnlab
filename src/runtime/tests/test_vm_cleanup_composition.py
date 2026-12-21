@@ -95,17 +95,11 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         domain.autostart=lambda:0;domain.hasManagedSaveImage=lambda flags:0;domain.snapshotNum=lambda flags:0;domain.checkpointCount=lambda:0
         def undefine(flags):definition[3]['domains'].pop(birth['uuid']);return 0
         domain.undefineFlags=undefine
-        def retirement_preflight(value):
-            return dict(definition_sha256=value.get('retirement',{}).get('definition_sha256',fingerprint(value)),
-                session_sha256=value['session_sha256'],never_started=True,writers_absent=True,resources_unchanged=True)
-        retirement = UnstartedDefinitionRetirement(definitions,preflight=retirement_preflight)
+        retirement = UnstartedDefinitionRetirement(definitions)
         retirement.prepare('remove-domain',operation);retired = retirement.apply('remove-domain')
         disk_agreement = dict(operation_id=operation,context=context,targets=['file:'+str(path/'boot.qcow2')],nonce='f'*32)
         disk_window = ProvisioningWindow(disk_agreement,lambda:deepcopy(disk_agreement))
-        def disk_preflight(value):
-            directories.observe(operation);taps.observe(operation)
-            return dict(definition_sha256=directory['definition_sha256'],retirement_sha256=fingerprint(retired),endpoints_verified=True,directory_verified=True)
-        disks = VMStorageRetirement(storage,retirement,window=disk_window,preflight=disk_preflight)
+        disks = VMStorageRetirement(storage,retirement,window=disk_window)
         disks.prepare('remove-disks',operation,'remove-domain');disks.apply('remove-disks')
         def tap_cleanup_preflight(value):
             assert disks.read('remove-disks')['phase'] == 'removed'

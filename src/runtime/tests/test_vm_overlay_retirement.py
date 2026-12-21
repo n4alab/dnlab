@@ -1,6 +1,9 @@
 """Real temporary overlay files, synthetic formatter/domain authorization."""
 from copy import deepcopy
 import os
+import errno
+import fcntl
+import struct
 
 import pytest
 
@@ -16,12 +19,11 @@ def retirement(files):
     item = deepcopy(item);item['proof'] = driver.create(item,operation);item['phase'] = 'ready'
     receipt = dict(operation_id=operation,context={'host_id':'synthetic'},
         targets=['file:'+item['spec']['path']],nonce='c'*32)
-    state['window'] = deepcopy(receipt);state['writers_absent'] = True
+    state['window'] = deepcopy(receipt);state['definition_retired'] = True
     window = ProvisioningWindow(receipt,lambda:deepcopy(state['window']))
     def preflight(value):
         return dict(operation_id=operation,spec_sha256=fingerprint(item['spec']),
-            definition_retirement_sha256='d'*64,domain_absent_verified=True,
-            writers_absent=state['writers_absent'],resources_verified=True)
+            definition_retirement_sha256='d'*64,definition_retired_verified=state['definition_retired'])
     def make():return OverlayRetirement(driver,window=window,preflight=preflight)
     yield make(),item,operation,state,make,root,base
 
@@ -45,12 +47,17 @@ def test_conflicts_preserve_files_and_prevent_removal(retirement,fault):
     prepared = driver.prepare(item,operation,definition_retirement_sha256='d'*64)
     if fault == 'missing':path.rename(root/'retained-original')
     elif fault == 'replaced':path.rename(root/'retained-original');path.write_bytes(b'foreign')
-    elif fault == 'writer':state['writers_absent'] = False
+    elif fault == 'writer':
+        held=os.open(path,os.O_RDONLY|os.O_CLOEXEC)
+        fcntl.fcntl(held,fcntl.F_OFD_SETLK,struct.pack('hhqqi',fcntl.F_RDLCK,os.SEEK_SET,0,0,0))
     elif fault == 'window':state['window']['nonce'] = 'e'*32
     else:(root/prepared['quarantine']).write_bytes(b'foreign')
     before = {p.name:p.read_bytes() for p in root.iterdir()}
-    with pytest.raises(RuntimeErrorBase):driver.apply(item,operation)
-    assert {p.name:p.read_bytes() for p in root.iterdir()} == before
+    try:
+        with pytest.raises(RuntimeErrorBase):driver.apply(item,operation)
+        assert {p.name:p.read_bytes() for p in root.iterdir()} == before
+    finally:
+        if fault=='writer':os.close(held)
 
 
 @pytest.mark.parametrize('boundary',['rename','unlink','fsync'])
@@ -93,12 +100,39 @@ def test_uncertain_rename_before_effect_is_not_repeated(retirement,monkeypatch):
     assert (root/'overlay.qcow2').exists()
 
 
-def test_preflight_is_rechecked_after_requested_checkpoint(retirement,monkeypatch):
+def test_native_lock_stays_held_across_quarantine_and_is_released_after_cleanup(retirement,monkeypatch):
+    driver,item,operation,_,_,root,_=retirement
+    prepared=driver.prepare(item,operation,definition_retirement_sha256='d'*64)
+    rename=__import__('dnlab_runtime.vm_overlay_retirement',fromlist=['rename_siblings']).rename_siblings
+    observed=[]
+    def renamed(*args):
+        result=rename(*args)
+        fd=os.open(root/prepared['quarantine'],os.O_RDWR|os.O_CLOEXEC)
+        try:
+            with pytest.raises(OSError) as error:
+                fcntl.fcntl(fd,fcntl.F_OFD_SETLK,struct.pack('hhqqi',fcntl.F_WRLCK,os.SEEK_SET,0,0,0))
+            assert error.value.errno in (errno.EAGAIN,errno.EACCES);observed.append(True)
+        finally:os.close(fd)
+        return result
+    monkeypatch.setattr('dnlab_runtime.vm_overlay_retirement.rename_siblings',renamed)
+    assert driver.apply(item,operation)['phase']=='removed' and observed==[True]
+
+
+def test_deleting_original_overlay_does_not_require_its_base_or_qcow_header(retirement,monkeypatch):
+    driver,item,operation,_,_,root,base=retirement
+    driver.prepare(item,operation,definition_retirement_sha256='d'*64)
+    def forbidden(*args,**kwargs):pytest.fail('retirement readmitted boot-time disk format/base assets')
+    monkeypatch.setattr(driver.files,'_chain',forbidden)
+    base.rename(base.with_suffix('.retained'))
+    assert driver.apply(item,operation)['phase']=='removed' and list(root.iterdir())==[]
+
+
+def test_retirement_lineage_is_rechecked_after_requested_checkpoint(retirement,monkeypatch):
     driver,item,operation,state,_,root,_ = retirement
     driver.prepare(item,operation,definition_retirement_sha256='d'*64);save = driver._save
     def change(value):
         save(value)
-        if value['phase'] == 'rename_requested':state['writers_absent'] = False
+        if value['phase'] == 'rename_requested':state['definition_retired'] = False
     monkeypatch.setattr(driver,'_save',change)
     with pytest.raises(RuntimeErrorBase):driver.apply(item,operation)
     assert [p.name for p in root.iterdir()] == ['overlay.qcow2']

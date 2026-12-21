@@ -59,18 +59,13 @@ def cleanup(files,definition,template,instance):
     def undefine(flags):
         assert flags == 0;definition[3]['domains'].pop(birth['uuid']);return 0
     domain.undefineFlags = undefine
-    def retire_preflight(value):
-        return dict(definition_sha256=value.get('retirement',{}).get('definition_sha256',fingerprint(value)),
-            session_sha256=value['session_sha256'],never_started=True,writers_absent=True,resources_unchanged=True)
-    retirement = UnstartedDefinitionRetirement(definitions,preflight=retire_preflight)
+    retirement = UnstartedDefinitionRetirement(definitions)
     retirement.prepare('retire-definition',operation);receipt = retirement.apply('retire-definition')
     agreement = dict(operation_id=operation,context={'host_id':'synthetic'},
         targets=['file:'+item['spec']['path'] for item in ready['items']],nonce='e'*32)
-    window = ProvisioningWindow(agreement,lambda:deepcopy(agreement))
-    def remaining(value):
-        return dict(definition_sha256=definitions.read(operation)['request_fingerprint'],
-            retirement_sha256=fingerprint(receipt),endpoints_verified=state['endpoints'],directory_verified=state['directory'])
-    def make():return VMStorageRetirement(storage,retirement,window=window,preflight=remaining)
+    state['window']=deepcopy(agreement)
+    window = ProvisioningWindow(agreement,lambda:deepcopy(state['window']))
+    def make():return VMStorageRetirement(storage,retirement,window=window)
     yield make(),operation,storage,retirement,state,make,root,ready
 
 
@@ -87,29 +82,21 @@ def test_retire_complete_original_disk_set_without_rewriting_storage_history(cle
     assert 'vm_storage_retirements' in cleanup_inventory(driver.journal,original['birth']['lab_id'])['blocked']
 
 
-def test_disk_cleanup_brackets_sdk_reads_and_rejects_changed_session(cleanup,monkeypatch):
-    driver,operation,storage,_,_,_,root,_=cleanup
+def test_disk_cleanup_uses_local_births_without_daemon_assets_or_global_writer_admission(cleanup,monkeypatch):
+    driver,operation,storage,_,state,_,root,_=cleanup
     prepared=driver.prepare('remove-disks',operation,'retire-definition')
-    session=driver.definitions.session;observe=session.observe;calls=[]
-    def counted():calls.append(True);return observe()
-    monkeypatch.setattr(session,'observe',counted)
-    for name in ('lookupByUUIDString','lookupByName'):
-        original=getattr(driver.definitions.connection,name)
-        def guarded(*args,original=original):
-            session.verify(prepared['definition']['session_sha256'])
-            try:return original(*args)
-            finally:session.verify(prepared['definition']['session_sha256'])
-        monkeypatch.setattr(driver.definitions.connection,name,guarded)
-    driver._observed_source(prepared);baseline=len(calls);calls.clear()
-    driver._source(prepared);assert len(calls)<baseline
-    def changed():
-        value=deepcopy(observe());calls.append(True)
-        if len(calls)>1:value['daemon']['start_ticks']+=1
-        return value
-    calls.clear();monkeypatch.setattr(session,'observe',changed)
-    before=driver.journal.db.total_changes;paths=sorted(root.iterdir())
-    with pytest.raises(RuntimeErrorBase):driver._source(prepared)
-    assert driver.journal.db.total_changes==before and sorted(root.iterdir())==paths
+    def forbidden(*args,**kwargs):pytest.fail('local disk removal rebuilt unrelated admission')
+    monkeypatch.setattr(driver.definitions.session,'observe',forbidden)
+    monkeypatch.setattr(storage,'assets',forbidden)
+    monkeypatch.setattr(storage,'_writer_state',forbidden)
+    monkeypatch.setattr(storage.files,'observe',forbidden)
+    monkeypatch.setattr(storage.files,'_chain',forbidden)
+    monkeypatch.setattr(driver.definitions.connection,'lookupByUUIDString',forbidden)
+    monkeypatch.setattr(driver.definitions.connection,'lookupByName',forbidden)
+    state['endpoints']=state['directory']=False
+    state['writers']=[{'unrelated':True}]
+    driver._check(prepared)
+    assert driver.apply('remove-disks')['phase']=='removed' and list(root.iterdir())==[]
 
 
 def test_last_disk_conflict_prevents_first_disk_removal(cleanup):
@@ -126,23 +113,26 @@ def test_partial_set_recovers_without_recreating_or_redeleting_first_disk(cleanu
     driver.prepare('remove-disks',operation,'retire-definition');apply = driver.files.apply
     def stop(item, owner):
         result = apply(item,owner)
-        if item == ready['items'][0]:state['endpoints'] = False
+        if item == ready['items'][0]:state['window']['nonce']='f'*32
         return result
     monkeypatch.setattr(driver.files,'apply',stop)
     with pytest.raises(RuntimeErrorBase):driver.apply('remove-disks')
     assert not Path(ready['items'][0]['spec']['path']).exists()
     assert Path(ready['items'][1]['spec']['path']).exists()
     assert driver.read('remove-disks')['phase'] == 'removing'
-    state['endpoints'] = True
+    state['window']['nonce']='e'*32
     assert make().apply('remove-disks')['phase'] == 'removed' and list(root.iterdir()) == []
 
 
-@pytest.mark.parametrize('fault',['writer','directory','definition'])
+@pytest.mark.parametrize('fault',['window','definition','claim'])
 def test_changed_qualified_dependencies_prevent_any_removal(cleanup,fault):
     driver,operation,storage,_,state,_,root,_ = cleanup
     driver.prepare('remove-disks',operation,'retire-definition')
-    if fault == 'writer':state['writers'] = [{}]
-    elif fault == 'directory':state['directory'] = False
+    if fault == 'window':state['window']['nonce']='f'*32
+    elif fault=='claim':
+        path=storage.read(operation)['items'][0]['spec']['path']
+        with driver.journal.transaction():
+            driver.journal.db.execute('UPDATE resources SET operation_id=? WHERE key=?',('foreign','storage:'+path))
     else:
         current = storage.definitions.read(operation);current['retirement']['id'] = 'foreign'
         with driver.journal.transaction():storage.definitions._save(operation,current)

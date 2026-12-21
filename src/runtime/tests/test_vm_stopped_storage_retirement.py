@@ -8,8 +8,8 @@ from dnlab_runtime.vm_storage_retirement import VMStorageRetirement
 from test_vm_stopped_retirement import stopped, shutdown, boot, pipeline, event_boot, creation, process, observer, definition, template, instance
 
 
-@pytest.mark.parametrize('fault',[None,'foreign-process','session'])
-def test_stopped_boot_history_survives_storage_cleanup_with_real_writer_census(stopped,monkeypatch,fault):
+@pytest.mark.parametrize('fault',[None,'window','lineage'])
+def test_stopped_boot_history_survives_local_storage_cleanup_without_repeated_census(stopped,monkeypatch,fault):
     e = stopped;storage = e.storage;operation = e.p.events.operation;journal = storage.journal
     e.retire.prepare('retire-stopped',operation);receipt = e.retire.apply('retire-stopped')
     ready = storage.read(operation)
@@ -45,38 +45,30 @@ def test_stopped_boot_history_survives_storage_cleanup_with_real_writer_census(s
             return deepcopy(value)
 
     monkeypatch.setattr('dnlab_runtime.vm_storage_retirement.OverlayRetirement',Lower)
-    inject=[]
-    session=storage.definitions.session;observe=session.observe
-    def current():
-        result=deepcopy(observe())
-        if inject and fault=='session':result['daemon']['start_ticks']+=1
-        return result
-    monkeypatch.setattr(session,'observe',current)
-    def remaining(value):
-        assert e.taps.observe(operation)['phase'] == 'retained'
-        if inject and fault=='foreign-process' and not e.control['extra']:
-            e.control['extra'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
-        return dict(definition_sha256=e.running['request_fingerprint'],retirement_sha256=fingerprint(receipt),
-                    endpoints_verified=True,directory_verified=True)
-    driver = VMStorageRetirement(storage,e.retire,window=window,preflight=remaining)
+    driver = VMStorageRetirement(storage,e.retire,window=window)
+    # The lower file adapter is synthetic here; actual inode/locking behavior
+    # is covered by the real-file overlay and storage retirement suites.
+    def layout(value):
+        for item in value['storage']['items']:
+            if item['nonce'] in driver.files.values:driver.files._layout(driver.files.values[item['nonce']])
+            else:assert driver.files.files.observe(item,operation)==item['proof']
+    monkeypatch.setattr(driver,'_set',layout)
     driver.prepare('retire-storage',operation,'retire-stopped')
-    inventory=storage.writers.inventory;calls=[]
-    def counted():calls.append(True);return inventory()
-    monkeypatch.setattr(storage.writers,'inventory',counted)
+    def forbidden(*args,**kwargs):pytest.fail('local retirement rebuilt global admission')
+    monkeypatch.setattr(storage.writers,'inventory',forbidden)
+    monkeypatch.setattr(storage.definitions.session,'observe',forbidden)
     prepared=driver.read('retire-storage');original_files=deepcopy(e.files['files'])
     if fault:
-        inject.append(True)
+        if fault=='window':agreement['nonce']='f'*32
+        else:
+            value=storage.definitions.read(operation);value['other']=True
+            with journal.transaction():storage.definitions._save(operation,value)
         with pytest.raises(RuntimeErrorBase):driver._check(prepared)
         assert driver.read('retire-storage')==prepared and e.files['files']==original_files
         assert driver.files.values=={}
-        session.require_mutation()
         return
     driver._check(prepared)
-    assert len(calls)==4 and e.files['files']==original_files  # Two inventories per complete boundary census.
-    driver._check(prepared)
-    assert len(calls)==8
-    session.require_mutation()
-    assert driver.apply('retire-storage')['phase'] == 'removed'
-    assert storage.definitions.read(operation)['boot'] == e.running['boot']
-    assert storage.writers(ready) == [] and storage.read(operation) == ready
-    assert e.files['files'] == {} and e.control['calls'] == e.control['undefines'] == 1
+    assert driver.apply('retire-storage')['phase']=='removed'
+    assert storage.definitions.read(operation)['boot']==e.running['boot']
+    assert storage.read(operation)==ready
+    assert e.files['files']=={} and e.control['calls']==e.control['undefines']==1

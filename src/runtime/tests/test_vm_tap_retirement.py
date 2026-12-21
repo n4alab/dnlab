@@ -39,11 +39,7 @@ def cleanup(local):
         if state.get('domain_absent') and name == domain.name():raise Missing()
         return name_lookup(name)
     connection.lookupByUUIDString = lookup_uuid;connection.lookupByName = lookup_name
-    def retired_preflight(current):
-        assert taps.observe(operation) == ready
-        return dict(definition_sha256=current.get('retirement',{}).get('definition_sha256',fingerprint(current)),
-            session_sha256=current['session_sha256'],never_started=True,writers_absent=True,resources_unchanged=True)
-    retire = UnstartedDefinitionRetirement(definitions,preflight=retired_preflight)
+    retire = UnstartedDefinitionRetirement(definitions)
     retire.prepare('retire-domain',operation);receipt = retire.apply('retire-domain')
     state.update(storage=True,directory=True)
     def remaining(current):

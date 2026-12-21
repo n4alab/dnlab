@@ -1,14 +1,17 @@
 """Local overlay removal under an explicit exclusive administrative window.
 
-The trusted preflight must prove completed definition retirement, absence of all
-writers and the complete remaining resource set. This lower adapter never
-infers domain absence or authorizes itself from an absent filename. Original
-births remain unchanged; uncertain rename/unlink are never repeated.
+The trusted callback authenticates completed definition retirement. Ownership
+comes from the original inode/marker/parent and exclusive administrative window;
+native OFD image locking excludes cooperative QEMU/lockd writers during removal.
+Original births remain unchanged; uncertain rename/unlink are never repeated.
 """
 from copy import deepcopy
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import PurePosixPath
+import struct
 
 from .libvirt_configuration_swap import NOREPLACE, rename_siblings
 from .libvirt_provisioning import ProvisioningWindow
@@ -36,7 +39,7 @@ class OverlayRetirement:
         self.window.verify(self._key(value['item']),value['operation_id'],value['window_sha256'])
         expected = dict(operation_id=value['operation_id'],spec_sha256=fingerprint(value['item']['spec']),
             definition_retirement_sha256=value['definition_retirement_sha256'],
-            domain_absent_verified=True,writers_absent=True,resources_verified=True)
+            definition_retired_verified=True)
         require(fingerprint(self.preflight(deepcopy(value))) == fingerprint(expected),
                 'complete original overlay retirement preflight differs')
         self.window.verify(self._key(value['item']),value['operation_id'],value['window_sha256'])
@@ -87,8 +90,34 @@ class OverlayRetirement:
         item = deepcopy(value['item'])
         item['spec']['path'] = str(PurePosixPath(self.files.root)/name)
         with self.files._file(parent,item,value['original']) as fd:
-            self.files._chain(fd,value['item']['spec'],allow_dirty=False)
             if preflight:self._check(value)
+
+    @contextmanager
+    def _locked(self, parent, value):
+        """Keep the original inode's native writer exclusion across rename/unlink.
+
+        QEMU/lockd hold byte-range locks; a whole-file OFD write lock conflicts
+        with those locks. Dup retains this open-file description after the
+        original pathname guard closes, without relaxing that guard for any
+        other overlay operation. This is local exclusion, not CephFS fencing
+        or permission to delete an arbitrary locked file.
+        """
+        leaf=self.files._leaf(value['item']);quarantine=value['quarantine']
+        source=self._exists(parent,leaf);target=self._exists(parent,quarantine)
+        if not source and not target and value['phase'] in ('unlink_requested','removed'):
+            yield
+            return
+        name=quarantine if target else leaf
+        item=deepcopy(value['item']);item['spec']['path']=str(PurePosixPath(self.files.root)/name)
+        held=None
+        try:
+            with self.files._file(parent,item,value['original'],writable=True) as fd:
+                try:fcntl.fcntl(fd,fcntl.F_OFD_SETLK,struct.pack('hhqqi',fcntl.F_WRLCK,os.SEEK_SET,0,0,0))
+                except OSError as error:raise Conflict('original overlay native writer lock unavailable') from error
+                held=os.dup(fd)
+            yield
+        finally:
+            if held is not None:os.close(held)
 
     def _layout(self, value):
         """Readonly set verification for the parent coordinator; no callbacks."""
@@ -141,36 +170,39 @@ class OverlayRetirement:
     def apply(self, item, operation):
         with self.journal.execution_lock,self.files._root() as parent:
             value = self.read(item,operation);self._check(value)
-            leaf = self.files._leaf(item);quarantine = value['quarantine']
-            if value['phase'] == 'prepared':
-                self._verify(parent,value,leaf)
-                require(not self._exists(parent,quarantine), 'overlay retirement quarantine occupied')
-                value['phase'] = 'rename_requested';self._save(value)
-                self._verify(parent,value,leaf)
-                rename_siblings(parent,leaf,quarantine,NOREPLACE)
-            if value['phase'] == 'rename_requested':
-                require(not self._exists(parent,leaf), 'overlay rename uncertain; no resend')
-                self._verify(parent,value,quarantine)
-                os.fsync(parent)
-                value['phase'] = 'quarantined';self._save(value)
-            if value['phase'] == 'quarantined':
-                require(not self._exists(parent,leaf), 'original overlay path reoccupied')
-                self._verify(parent,value,quarantine)
-                value['phase'] = 'unlink_requested';self._save(value)
-                self._verify(parent,value,quarantine)
-                require(not self._exists(parent,leaf), 'original overlay path reoccupied before unlink')
-                os.unlink(quarantine,dir_fd=parent)
-            # An uncertain unlink is observed, never repeated. Directory fsync
-            # is safely repeatable, and is required before completion publication.
-            require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
-                    'overlay removal uncertain or path reoccupied; no resend')
-            self._check(value);os.fsync(parent);self._check(value)
-            if value['phase'] != 'removed':
-                with self.journal.transaction():
-                    value.update(phase='removed',proof=self._proof(value));self._write(value)
-                    self._check(value)
-                    require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
-                            'overlay path reappeared during removal commit')
-            require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
-                    'overlay path reappeared during removal commit')
-            return self.read(item,operation)
+            with self._locked(parent,value):return self._remove(parent,item,operation,value)
+
+    def _remove(self, parent, item, operation, value):
+        leaf = self.files._leaf(item);quarantine = value['quarantine']
+        if value['phase'] == 'prepared':
+            self._verify(parent,value,leaf)
+            require(not self._exists(parent,quarantine), 'overlay retirement quarantine occupied')
+            value['phase'] = 'rename_requested';self._save(value)
+            self._verify(parent,value,leaf)
+            rename_siblings(parent,leaf,quarantine,NOREPLACE)
+        if value['phase'] == 'rename_requested':
+            require(not self._exists(parent,leaf), 'overlay rename uncertain; no resend')
+            self._verify(parent,value,quarantine)
+            os.fsync(parent)
+            value['phase'] = 'quarantined';self._save(value)
+        if value['phase'] == 'quarantined':
+            require(not self._exists(parent,leaf), 'original overlay path reoccupied')
+            self._verify(parent,value,quarantine)
+            value['phase'] = 'unlink_requested';self._save(value)
+            self._verify(parent,value,quarantine)
+            require(not self._exists(parent,leaf), 'original overlay path reoccupied before unlink')
+            os.unlink(quarantine,dir_fd=parent)
+        # An uncertain unlink is observed, never repeated. Directory fsync
+        # is safely repeatable, and is required before completion publication.
+        require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
+                'overlay removal uncertain or path reoccupied; no resend')
+        self._check(value);os.fsync(parent);self._check(value)
+        if value['phase'] != 'removed':
+            with self.journal.transaction():
+                value.update(phase='removed',proof=self._proof(value));self._write(value)
+                self._check(value)
+                require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
+                        'overlay path reappeared during removal commit')
+        require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
+                'overlay path reappeared during removal commit')
+        return self.read(item,operation)

@@ -1,27 +1,26 @@
 """Coordinate original overlays after acknowledged definition retirement.
 
-Historical storage/definition receipts remain held. TAP/directory observation is
-an explicit provider, independent of the retired storage set. No restart, wipe,
-domain mutation or reservation release is performed here.
+Historical storage/definition receipts remain held. Native image locking and
+original file births govern removal; unrelated TAPs, base assets and daemon
+installation are not readmitted. No restart, wipe, domain mutation or
+reservation release is performed here.
 """
 from copy import deepcopy
-from contextlib import nullcontext
 import json
 
-from .backend_reservations import available, verify_tap_reservations
 from .manifest import Conflict, canonical, fingerprint, identifier
 from .vm_definition_retirement import UnstartedDefinitionRetirement
 from .vm_overlay_retirement import OverlayRetirement
 from .vm_storage import VMStorage
-from .vm_template import fields, require, template_digest
+from .vm_template import fields, require
 
 
 class VMStorageRetirement:
-    def __init__(self, storage, retirement, *, window, preflight):
+    def __init__(self, storage, retirement, *, window):
         require(isinstance(storage,VMStorage) and isinstance(retirement,UnstartedDefinitionRetirement)
-                and retirement.definitions is storage.definitions and callable(preflight),
-                'original storage, definition retirement and remaining-resource observer required')
-        self.storage,self.retirement,self.preflight = storage,retirement,preflight
+                and retirement.definitions is storage.definitions,
+                'original storage and definition retirement required')
+        self.storage,self.retirement = storage,retirement
         self.definitions,self.journal = storage.definitions,storage.journal
         self.files = OverlayRetirement(storage.files,window=window,preflight=self._overlay_preflight)
         with self.journal.transaction():
@@ -54,11 +53,6 @@ class VMStorageRetirement:
                                 (canonical(value),fingerprint(value),value['id']))
 
     def _source(self, value):
-        from .vm_managed_save import host_restore_binding
-        with self.definitions.session.readonly_observation(host_restore_binding(value['definition'])):
-            return self._observed_source(value)
-
-    def _observed_source(self, value):
         require(self.files.files is self.storage.files and self.storage.definitions is self.definitions
                 and self.retirement.definitions is self.definitions
                 and self.files.journal is self.storage.journal is self.journal,
@@ -70,21 +64,13 @@ class VMStorageRetirement:
         expected.update(phase='retired',retirement=dict(id=original['id'],definition_sha256=original['definition_sha256']))
         require(current == value['definition'] == expected and self.storage.read(value['storage']['id']) == value['storage']
                 and value['storage']['phase'] == 'ready', 'original retired VM storage changed')
-        self.definitions._session(current);self.definitions._fence(current)
-        available(self.journal,current['birth']['lab_id'],current['birth']['node_id'],'libvirt',vm_birth=current['birth'])
-        verify_tap_reservations(self.journal,current['birth'],current['xml'])
-        ack = original['definition']['creation_ack']
-        self.definitions._absent(self.definitions.connection.lookupByUUIDString,ack['uuid'])
-        self.definitions._absent(self.definitions.connection.lookupByName,ack['name'])
-        require(self.storage._writer_state(value['storage']) == [], 'VM storage retirement requires no writers')
-        require(self.storage.assets(deepcopy(value['storage'])) == dict(
-            template_sha256=template_digest(value['storage']['template']),assets_verified=True),
-            'original immutable VM assets changed during retirement')
-        expected_resources = dict(definition_sha256=current['request_fingerprint'],
-            retirement_sha256=fingerprint(original),endpoints_verified=True,directory_verified=True)
-        require(fingerprint(self.preflight(deepcopy(value))) == fingerprint(expected_resources),
-                'complete remaining VM endpoint/directory preflight required')
+        self.definitions._fence(current)
         for item in value['storage']['items']:
+            claim=self.journal.db.execute('SELECT lab,node,operation_id FROM resources WHERE key=?',
+                ('storage:'+item['spec']['path'],)).fetchone()
+            require(claim is not None and tuple(claim)==(current['birth']['lab_id'],
+                    current['birth']['node_id'],current['birth']['creator_operation_id']),
+                    'original overlay path reservation changed')
             self.files.window.verify(self.files._key(item),value['storage']['id'],value['window_sha256'])
         require(self.definitions.read(value['storage']['id']) == current, 'VM owner changed during retirement preflight')
         self.definitions._fence(current)
@@ -102,19 +88,16 @@ class VMStorageRetirement:
                 self.files._layout(child)
                 if value['phase'] == 'removed':require(child['phase'] == 'removed', 'incomplete original storage removal')
             else:
-                require(value['phase'] != 'removed' and self.storage.files.observe(item,operation) == item['proof'],
-                        'original overlay missing before retirement intent')
+                original=self.storage.files._load(item,operation)
+                require(value['phase'] != 'removed' and original is not None
+                        and original['phase']=='ready' and original['proof']==item['proof'],
+                        'original overlay birth missing before retirement intent')
+                with self.storage.files._root() as parent:
+                    with self.storage.files._file(parent,item,original):pass
 
     def _check(self, value):
-        from .vm_managed_save import host_restore_binding
-        # This admission only reads lineage, files and writer absence. Share
-        # the existing bounded census across its nested observers; do not
-        # retain it into a later overlay rename, unlink or checkpoint.
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(
-                host_restore_binding(value['definition'])):
-            observation=getattr(self.storage.writers,'observe_layout',None)
-            with observation(value['definition']) if callable(observation) else nullcontext():
-                self._source(value);self._set(value);self._source(value)
+        with self.journal.execution_lock:
+            self._source(value);self._set(value);self._source(value)
 
     def _overlay_preflight(self, child):
         row = self.journal.db.execute('SELECT id FROM vm_storage_retirements WHERE definition_id=?',
@@ -123,10 +106,12 @@ class VMStorageRetirement:
         value = self.read(row['id'])
         require(child['item'] in value['storage']['items'] and child['definition_retirement_sha256'] == fingerprint(value['retirement']),
                 'original storage retirement child differs')
-        self._check(value)
+        # Authenticate only the parent's lineage. Recursing into _check here
+        # reopens every disk and used to readmit all other VM resources for
+        # each child checkpoint. The child owns its inode and native lock.
+        self._source(value)
         return dict(operation_id=child['operation_id'],spec_sha256=fingerprint(child['item']['spec']),
-            definition_retirement_sha256=fingerprint(value['retirement']),domain_absent_verified=True,
-            writers_absent=True,resources_verified=True)
+            definition_retirement_sha256=fingerprint(value['retirement']),definition_retired_verified=True)
 
     def prepare(self, operation, definition_id, retirement_id):
         identifier(operation,'storage retirement operation_id')

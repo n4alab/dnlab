@@ -642,16 +642,29 @@ class PersistentVMTaps(VMTaps):
             definition.update(phase='retired',retirement=dict(id=receipt['id'],
                 definition_sha256=receipt['definition_sha256']))
             def source():
-                from .vm_managed_save import host_restore_binding
-                # Both SDK lookups only read absence. Share the existing
-                # bounded session proof across this pair, never across a
-                # checkpoint or kernel deletion. Fresh proofs bracket it.
-                with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                    require(self._local(value)==definition and retirement.read(retirement_id)==receipt,
-                            'original TAP retirement lineage changed')
-                    self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
-                    self.definitions._absent(self.definitions.connection.lookupByName,receipt['definition']['ack']['name'])
-            source();self._host(value,mutating=True)
+                # The completed undefine receipt owns the metadata boundary.
+                # TAP removal owns only this original namespace/link/claim.
+                # Kernel.delete acquires the single queue, refusing a live
+                # QEMU attachment atomically; a global writer inventory or a
+                # repeated daemon/domain admission adds no exclusion here.
+                require(self.kernel is self._kernel and self.endpoints is self.kernel
+                        and self.read(operation)==value
+                        and self.definitions.read(operation)==definition
+                        and retirement.read(retirement_id)==receipt,
+                        'original TAP retirement lineage changed')
+                self.definitions._fence(definition)
+                require(self.read_context()==value['context'], 'original persistent TAP namespace changed')
+                claims={tuple(row) for row in self.journal.db.execute(
+                    'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(operation,))}
+                expected=set() if value['phase']=='removed' else {
+                    (item['proof']['link']['ifindex'],item['spec']['tap']['name']) for item in value['items']}
+                require(claims==expected, 'original persistent TAP claims changed')
+                for item in value['items']:
+                    claim=self.journal.db.execute('SELECT lab,node,operation_id FROM resources WHERE key=?',
+                        ('interface:'+item['spec']['tap']['name'],)).fetchone()
+                    require(claim is not None and tuple(claim)==(value['birth']['lab_id'],
+                            value['birth']['node_id'],operation), 'original persistent TAP name reservation changed')
+            source()
             require(all(self._bridge_masters(value,item) is None for item in value['items']),
                     'remove original VM links before retiring their TAPs')
             if value['phase']=='removed':
