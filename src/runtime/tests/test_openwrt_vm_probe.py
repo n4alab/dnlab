@@ -12,6 +12,43 @@ NONCE = 'a' * 32
 BOOT = '12345678-1234-4234-8234-123456789abc'
 
 
+@pytest.mark.parametrize('mode',['management-configure','management-read',
+                                 'management-ping','management-ping-blocked'])
+def test_management_probe_uses_original_oob_lan_and_bounded_shell(mode):
+    import subprocess
+    link=dict(mode=mode,mac='02:00:00:00:00:01',address='198.18.170.1/30',peer='198.18.170.2')
+    serial=Serial([b'root@OpenWrt:/# ',
+        ('__DNLAB_VM_'+NONCE+'__\n6.12.74\n'+BOOT+
+         '\neth0\n__DNLAB_LINK_OK__\nroot@OpenWrt:/# ').encode()])
+    result=observe_shell(serial,NONCE,record=lambda value:None,native_link=link)
+    assert result['native_link']==dict(link,device='eth0',verified=True)
+    command=serial.sent[-1]
+    assert b'/sys/class/net/br-lan/brif/$d' in command and b'"$d" = eth0' in command
+    assert b'network.dnlabp1' not in command and b'firewall.@zone[0].input' in command
+    assert all(len(line)<=240 for line in command.splitlines()) and len(command)<=1600
+    if mode=='management-configure':
+        assert b'uci set network.lan.ipaddr=' in command and b'/etc/init.d/network reload' in command
+    else:
+        assert b'uci set ' not in command and b'network.lan.netmask' in command
+    if mode.endswith('blocked'):assert b'[ "$r" = 1 ]' in command
+    if 'ping' in mode:assert b'ping -I br-lan -c 3 -W 2' in command
+    parsed=subprocess.run(['/bin/sh','-n'],input=command,capture_output=True,timeout=2)
+    assert parsed.returncode==0,parsed.stderr.decode()
+
+
+@pytest.mark.parametrize('mode',['management-configure','management-read',
+                                 'management-ping','management-ping-blocked'])
+@pytest.mark.parametrize('extra',[{'section':'dnlabp1'},{'gateway':'198.18.170.2'}])
+def test_management_probe_refuses_overridden_layout_before_console_input(mode,extra):
+    serial=Serial([])
+    link=dict(mode=mode,mac='02:00:00:00:00:01',address='198.18.170.1/30',peer='198.18.170.2',**extra)
+    message=('fixed original OpenWrt LAN management profile' if 'section' in extra
+             else 'explicit OpenWrt native link fields required')
+    with pytest.raises(TemplateError,match=message):
+        observe_shell(serial,NONCE,record=lambda value:None,native_link=link)
+    assert serial.sent==[]
+
+
 class Serial:
     def __init__(self, blocks, *, short=False):
         self.blocks, self.sent, self.short = list(blocks), [], short

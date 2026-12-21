@@ -1,0 +1,14 @@
+id: 20261221-000858-prepare-explicit-openwrt-oob-management
+type: internal
+title: Prepare explicit OpenWrt OOB management qualification probes
+description: Add bounded functional LAN management configuration and connectivity
+  commands with physical NIC and bridge membership checks; ordinary VM startup remains
+  independent of NOS readiness.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

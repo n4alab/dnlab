@@ -92,7 +92,9 @@ def _link_command(link):
     section = link.get('section', 'dnlabp1')
     require(isinstance(section,str) and re.fullmatch(r'dnlabp[12][ab]?',section),
             'dedicated reference-lab network section required')
-    require(link['mode'] in ('configure', 'read', 'ping', 'ping-blocked', 'forwarding')
+    require(link['mode'] in ('configure', 'read', 'ping', 'ping-blocked', 'forwarding',
+                            'management-configure', 'management-read',
+                            'management-ping', 'management-ping-blocked')
             and isinstance(link['mac'], str) and re.fullmatch(r'02(:[0-9a-f]{2}){5}', link['mac']),
             'explicit native link mode and unicast guest MAC required')
     network = ipaddress.IPv4Interface(link['address'])
@@ -109,7 +111,33 @@ def _link_command(link):
     select = ("d=; n=0; for p in /sys/class/net/*; do if [ -e \"$p/device\" ] && "
               "[ \"$(cat \"$p/address\")\" = '" + link['mac'] + "' ]; then "
               "d=${p##*/}; n=$((n+1)); fi; done; [ \"$n\" = 1 ]")
-    if link['mode'] == 'configure':
+    if link['mode'].startswith('management-'):
+        require('section' not in link and 'gateway' not in link,
+                'fixed original OpenWrt LAN management profile required')
+        # Explicit functional qualification of the reference image's OOB
+        # eth0/LAN bridge. This is never ordinary infrastructure readiness.
+        # Refuse a different guest layout before changing its configuration.
+        binding = ("[ \"$d\" = eth0 ] && "
+            "[ \"$(uci get network.lan.device)\" = br-lan ] && "
+            "[ \"$(uci get network.lan.proto)\" = static ] && "
+            "[ -d \"/sys/class/net/br-lan/brif/$d\" ] && "
+            "[ \"$(ls -1 /sys/class/net/br-lan/brif | wc -l)\" -eq 1 ] && "
+            "[ \"$(uci get firewall.@zone[0].name)\" = lan ] && "
+            "[ \"$(uci get firewall.@zone[0].input)\" = ACCEPT ]")
+        configured = ("[ \"$(uci get network.lan.ipaddr)\" = '" + str(network.ip)
+            + "' ] && [ \"$(uci get network.lan.netmask)\" = 255.255.255.252 ]")
+        if link['mode'] == 'management-configure':
+            action = (binding + " && uci set network.lan.ipaddr='" + str(network.ip)
+                + "' && uci set network.lan.netmask='255.255.255.252' && "
+                  "uci commit network && sync && /etc/init.d/network reload")
+        elif link['mode'] == 'management-read':
+            action = binding + ' && ' + configured
+        else:
+            ping = "ping -I br-lan -c 3 -W 2 '" + str(peer) + "'"
+            if link['mode'] == 'management-ping-blocked':
+                ping = '{ ' + ping + '; r=$?; [ "$r" = 1 ]; }'
+            action = binding + ' && ' + configured + ' && ' + ping
+    elif link['mode'] == 'configure':
         action = ("! uci -q get network.dnlabp1 >/dev/null && "
             "[ \"$(uci get firewall.@zone[0].name)\" = lan ] && "
             "[ \"$(uci get firewall.@zone[0].input)\" = ACCEPT ] && "
