@@ -123,10 +123,10 @@ def test_readonly_session_reuses_its_already_verified_three_service_generations(
         for _ in range(9):
             value=session.services();assert len(value)==3
             value['dnlab-libvirtd.service']['pid']=1
-        assert len(calls)==1
+        assert calls==[]
         with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):session.session.require_mutation()
-    assert len(calls)==2
-    session.services();assert len(calls)==3  # No observation survives the pass.
+    assert calls==[]
+    session.services();assert calls==[]  # Fresh pins/socket proof, no unit re-admission.
 
 
 def test_service_change_invalidates_the_borrowed_pass_before_admission(vm_session):
@@ -213,7 +213,7 @@ def test_proof_brackets_its_reads_with_two_source_checks(vm_session,monkeypatch)
     assert len(calls)==4
 
 
-def test_proof_reads_one_complete_service_batch_and_refreshes_next_call(vm_session, monkeypatch):
+def test_current_proof_checks_original_processes_without_repeating_unit_admission(vm_session, monkeypatch):
     session = vm_session.construct()
     original, calls = session.observer.unit_reader, []
     def units():
@@ -221,9 +221,21 @@ def test_proof_reads_one_complete_service_batch_and_refreshes_next_call(vm_sessi
         return original()
     monkeypatch.setattr(session.observer, 'unit_reader', units)
     first = session.proof()
-    assert len(calls) == 2
+    assert calls == []
     assert session.proof() == first
-    assert len(calls) == 4
+    assert calls == []
+    session.check()
+    assert len(calls)==2
+
+
+def test_unit_job_metadata_is_admitted_at_connection_boundary_not_each_process_read(vm_session,monkeypatch):
+    e=vm_session;session=e.construct();original=session.proof()
+    e.state['services']['dnlab-virtlockd.service']['unit']['job']=17
+    assert session.proof()==original and len(session.services())==3
+    monkeypatch.setattr('dnlab_runtime.libvirt_sdk.open_connection',
+                        lambda *args,**kwargs:pytest.fail('SDK reached before full unit admission'))
+    with pytest.raises(RuntimeErrorBase):
+        with session.connect(sdk=object(),readonly=False):pytest.fail('pending unit job admitted')
 
 
 @pytest.mark.parametrize('fault', ['invocation', 'socket', 'context'])
@@ -240,7 +252,7 @@ def test_proof_rechecks_services_and_source_after_reading_directories(vm_session
         count += 1
         if count == 2:
             if fault == 'invocation':
-                e.state['services']['dnlab-virtlockd.service']['unit']['invocation_id'] = 'f'*32
+                e.state['services']['dnlab-virtlockd.service']['process']['environment']['INVOCATION_ID'] = 'f'*32
             elif fault == 'socket':
                 e.state['services']['dnlab-libvirtd.service']['socket']['inode'] += 1
             else:

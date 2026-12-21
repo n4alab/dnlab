@@ -123,9 +123,37 @@ def test_process_observation_reads_original_executable_credentials_and_arguments
             assert result['argv'] == ['/usr/sbin/virtlogd', '--config', '/etc/dnlab/libvirt/virtlogd.conf']
             assert result['environment'] == {'INVOCATION_ID': INVOCATION}
         binary.write_bytes(b'replaced service binary')
-        with pytest.raises(Conflict, match='executable digest differs'):
+        with pytest.raises(Conflict, match='executable identity or metadata differs'):
             with pins.observe(reference, request):
                 pytest.fail('replacement binary observed as original')
+
+
+@pytest.mark.parametrize('change',['content','path','mode'])
+def test_original_executable_fd_is_hashed_once_and_invalidated_by_changes(process,monkeypatch,change):
+    import tools.libvirt_service_process as module
+    keeper,request,_,pid,target,_=process
+    binary=target/'daemon';binary.write_bytes(b'original binary');(target/'exe').symlink_to('daemon')
+    request['spec']['binary']=dict(sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    subscription=dict(request_sha256=fingerprint(request),context_sha256=fingerprint(request['context']))
+    with (target/'status').open('a') as f:f.write('Groups:\t1002 108\n')
+    (target/'cmdline').write_bytes(b'/usr/sbin/virtlogd\0')
+    digest=module._hash_executable;calls=[]
+    def hashed(root,fd):calls.append(True);return digest(root,fd)
+    monkeypatch.setattr(module,'_hash_executable',hashed)
+    with keeper() as pins:
+        reference=pins.pin(request,subscription,pid,INVOCATION)
+        for _ in range(3):
+            with pins.observe(reference,request) as result:assert result['executable_sha256']==request['spec']['binary']['sha256']
+        assert calls==[True]
+        fd=pins.live[reference['token']][3][0];os.fstat(fd)
+        if change=='content':binary.write_bytes(b'modified binary')
+        elif change=='path':
+            replacement=target/'other';replacement.write_bytes(binary.read_bytes());(target/'exe').unlink();(target/'exe').symlink_to('other')
+        else:binary.chmod(0o600)
+        with pytest.raises(Conflict,match='executable identity or metadata differs'):
+            with pins.observe(reference,request):pytest.fail('changed executable accepted')
+        assert calls==[True] and not pins.verify(reference,request,subscription)
+    with pytest.raises(OSError):os.fstat(fd)
 
 
 @pytest.mark.parametrize('change',[None,'starttime','invocation','process-details'])

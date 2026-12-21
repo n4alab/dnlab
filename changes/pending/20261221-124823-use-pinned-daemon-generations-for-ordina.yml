@@ -1,0 +1,15 @@
+id: 20261221-124823-use-pinned-daemon-generations-for-ordina
+type: change
+title: Use pinned daemon generations for ordinary VM session observations
+description: Keep complete unit admission at connection and recovery boundaries. Ordinary
+  proofs retain original pidfd, process, executable FD metadata and socket identity
+  checks, authenticating each root-controlled daemon executable once per live pin
+  rather than rehashing it on every observation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

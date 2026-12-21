@@ -117,6 +117,29 @@ class NativeVMSession:
                 'distinct original dedicated daemon processes required')
         return processes
 
+    def _live_processes(self):
+        """Current original processes/socket peers; systemd admission is in check.
+
+        PIDfds, starttime, credentials, invocation environment, namespaces and
+        executable identity remain fresh. No state/configuration of unrelated
+        units is needed to read the original connected backend's generation.
+        """
+        require(fingerprint(self.witnesses)==self.witnesses_sha256
+                and set(self.witnesses)=={'virtlogd','virtlockd','libvirtd'}
+                and self.observer.processes is self.pins
+                and self.observer.socket_reader is self.sockets,
+                'original dedicated daemon witnesses changed')
+        processes={}
+        for request,invocation,original in self.witnesses.values():
+            with self.pins.observe(invocation['process_reference'],request) as process:
+                require(process==original['process']
+                        and self.sockets(request['spec'],process['pid'])==original['socket'],
+                        'original dedicated daemon generation changed (process or socket)')
+                processes[request['spec']['unit']]=deepcopy(process)
+        require(len(processes)==len({p['pid'] for p in processes.values()})==3,
+                'distinct original dedicated daemon processes required')
+        return processes
+
     def services(self):
         """Use the existing session pass's three qualified generations.
 
@@ -135,7 +158,9 @@ class NativeVMSession:
                     'original readonly native service witnesses changed')
             return {request['spec']['unit']:deepcopy(original['process'])
                     for request,_,original in self.witnesses.values()}
-        return self.check()
+        self.proof()
+        return {request['spec']['unit']:deepcopy(original['process'])
+                for request,_,original in self.witnesses.values()}
 
     def proof(self):
         # This pass only reads the original directory identities. Keep the
@@ -167,7 +192,7 @@ class NativeVMSession:
         # The source check at entry already covers these readonly directory
         # and daemon reads. Bracket the whole proof, rather than inserting a
         # second complete source check solely on entering check().
-        self._processes()
+        self._live_processes()
         self._source()
         return value
 

@@ -25,29 +25,40 @@ def identity(info):
     return info.st_dev, info.st_ino
 
 
-def executable_digest(root):
+def _hash_executable(root, fd):
+    before = os.fstat(fd)
+    require(stat.S_ISREG(before.st_mode) and before.st_uid == 0 and not before.st_mode & 0o022
+            and 0 < before.st_size <= EXECUTABLE_LIMIT, 'bounded root-controlled service executable required')
+    remaining = before.st_size
+    hashed = hashlib.sha256()
+    while remaining:
+        data = os.read(fd, min(remaining, 65536))
+        require(data, 'service executable truncated during observation')
+        hashed.update(data)
+        remaining -= len(data)
+    require(not os.read(fd, 1) and metadata(before) == metadata(os.fstat(fd))
+            and metadata(before) == metadata(os.stat('exe', dir_fd=root)),
+            'original service executable changed during observation')
+    return hashed.hexdigest()
+
+
+def executable_digest(root, original=None):
     # The proc directory and pidfd pin the original process that owns this link.
+    # An admitted, root-controlled executable stays pinned by its original FD.
+    # Metadata/path changes invalidate it; reconnection/repin rehashes afresh.
+    if original is not None:
+        fd,expected,digest=original
+        require(metadata(os.fstat(fd))==expected==metadata(os.stat('exe',dir_fd=root)),
+                'original service executable identity or metadata differs')
+        return digest
     fd = os.open('exe', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=root)
     try:
-        before = os.fstat(fd)
-        require(stat.S_ISREG(before.st_mode) and before.st_uid == 0 and not before.st_mode & 0o022
-                and 0 < before.st_size <= EXECUTABLE_LIMIT, 'bounded root-controlled service executable required')
-        remaining = before.st_size
-        hashed = hashlib.sha256()
-        while remaining:
-            data = os.read(fd, min(remaining, 65536))
-            require(data, 'service executable truncated during observation')
-            hashed.update(data)
-            remaining -= len(data)
-        require(not os.read(fd, 1) and metadata(before) == metadata(os.fstat(fd))
-                and metadata(before) == metadata(os.stat('exe', dir_fd=root)),
-                'original service executable changed during observation')
-        return hashed.hexdigest()
+        return _hash_executable(root,fd)
     finally:
         os.close(fd)
 
 
-def process_details(root, status, environment, spec):
+def process_details(root, status, environment, spec, original_executable=None):
     groups = [line[7:].split() for line in status.splitlines() if line.startswith(b'Groups:')]
     require(len(groups) == 1 and all(group.isdigit() for group in groups[0]),
             'original service supplementary groups malformed')
@@ -59,7 +70,7 @@ def process_details(root, status, environment, spec):
         name = os.fsdecode(key)
         require(separator and name and name not in variables, 'original service environment malformed')
         variables[name] = os.fsdecode(value)
-    digest = executable_digest(root)
+    digest = executable_digest(root,original_executable)
     require(digest == spec['binary']['sha256'], 'original service executable digest differs')
     return dict(uids=[spec['uid']] * 4, gids=[spec['gid']] * 4, groups=[int(group) for group in groups[0]],
                 executable_sha256=digest, argv=[os.fsdecode(arg) for arg in raw_command[:-1].split(b'\0')],
@@ -86,7 +97,7 @@ class ServiceProcessPins:
         boot = regular(self.proc, 'sys/kernel/random/boot_id', 128).decode('ascii').strip()
         require(boot == self.context['boot_id'], 'original service boot identity differs')
 
-    def _snapshot(self, root, pid, invocation, spec, poll, *, details=False):
+    def _snapshot(self, root, pid, invocation, spec, poll, *, details=False, original_executable=None):
         self._check_context()
         require(not poll.poll(0), 'original service process exited or pidfd status differs')
         original = identity(os.fstat(root))
@@ -108,11 +119,12 @@ class ServiceProcessPins:
         result = dict(pid=pid, start_ticks=ticks, boot_id=self.context['boot_id'],
                       namespaces=deepcopy(self.context['namespaces']), pidfd_alive=True)
         if details:
-            result.update(process_details(root, status, environment, spec))
+            result.update(process_details(root, status, environment, spec,original_executable))
         current = os.stat(str(pid), dir_fd=self.proc, follow_symlinks=False)
         require(identity(current) == original and stat_start(regular(root, 'stat', 16384), pid) == ticks
                 and not poll.poll(0), 'original service process changed during observation')
         self._check_context()
+        if original_executable is not None:executable_digest(root,original_executable)
         return result
 
     def pin(self, request, subscription, pid, invocation):
@@ -160,7 +172,7 @@ class ServiceProcessPins:
             require(observed==expected_process,'confirmed original service process changed before repin')
         live=self.live.pop(fresh['token'])
         require(reference['token'] not in self.live,'confirmed service pin already restored')
-        self.live[reference['token']]=(deepcopy(reference),live[1],live[2])
+        self.live[reference['token']]=(deepcopy(reference),*live[1:])
         return deepcopy(reference)
 
     def verify(self, reference, request, subscription):
@@ -176,8 +188,20 @@ class ServiceProcessPins:
         live = self.live.get(reference['token'])
         require(self.active and live is not None and live[0] == reference
                 and reference['request_sha256'] == fingerprint(request), 'original live service pin required')
+        if details and len(live)==3:
+            with ExitStack() as resources:
+                fd=os.open('exe',os.O_RDONLY|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=live[1])
+                resources.callback(os.close,fd)
+                digest=_hash_executable(live[1],fd)
+                require(digest==request['spec']['binary']['sha256'], 'original service executable digest differs')
+                binary=(fd,metadata(os.fstat(fd)),digest)
+                executable_digest(live[1],binary)
+                self.owner.enter_context(resources.pop_all())
+            live=live+(binary,)
+            self.live[reference['token']]=live
         result = self._snapshot(live[1], reference['pid'], reference['invocation_id'],
-                                request['spec'], live[2], details=details)
+                                request['spec'], live[2], details=details,
+                                original_executable=live[3] if len(live)==4 else None)
         require(result['start_ticks'] == reference['start_ticks'], 'original service start time differs')
         return result
 
