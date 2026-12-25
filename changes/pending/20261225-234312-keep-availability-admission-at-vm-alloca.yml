@@ -1,0 +1,16 @@
+id: 20261225-234312-keep-availability-admission-at-vm-alloca
+type: change
+title: Keep availability admission at VM allocation boundaries
+description: After atomic VM reservation, directory, storage, TAP, boot and console
+  checks verify original ownership and relevant claims instead of rescanning backend
+  allocation history. Preserve broader admission before new reservation/domain allocation
+  and during explicit recovery, plus native identity, namespace, lab fences and uncertain-outcome
+  checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

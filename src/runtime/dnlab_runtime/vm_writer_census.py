@@ -250,6 +250,54 @@ class SessionWriterCensus:
             with self.definitions.session.readonly_observation(fingerprint(session_proof)):
                 return self._observe(values,operation,session_proof)
 
+    def owner(self, storage):
+        """Observe this reserved VM, without re-admitting unrelated writers.
+
+        Full inventory remains explicit admission/recovery. Resource allocation
+        uses atomic claims, O_EXCL and native disk/TAP exclusion; a read of an
+        established resource needs its own original process, not all domains.
+        An uncertain start without its original process receipt proves nothing.
+        """
+        from .vm_shutdown import stopped_proof
+        with self.journal.execution_lock:
+            operation=storage['id'];value=self.definitions.read(operation)
+            require(storage['birth']==value['birth']
+                    and storage['definition_sha256']==value['request_fingerprint'],
+                    'original VM owner required for writer observation')
+            self.definitions._fence(value)
+            proof=self.definitions._session(value)
+            with self.definitions.session.readonly_observation(fingerprint(proof)):
+                boot=value.get('boot')
+                if boot is None:result=[]
+                elif boot.get('process_record') is None:
+                    if boot.get('phase')=='start_requested':self._inactive_start(value)
+                    else:require(boot.get('phase') in ('prepared','arming_requested','armed'),
+                                 'uncertain QEMU creation requires original boot recovery')
+                    result=[]
+                else:
+                    record=validate_process_record(boot['process_record']);reference=boot.get('reference')
+                    session=self.definitions.session.profile
+                    require(record['birth']==value['birth'] and record['uid']==session['uid']
+                            and record['gid']==session['gid'] and isinstance(reference,dict)
+                            and reference.get('birth')==record['birth']
+                            and reference.get('uri')==session['uri']
+                            and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
+                            and reference.get('process_sha256')==fingerprint(record['process']),
+                            'original QEMU writer receipt required')
+                    if value['phase']=='retired':self._retired_absence(value);result=[]
+                    elif record['process']['boot_id']!=proof['daemon']['boot_id']:
+                        self._inactive_start(value);result=[]
+                    elif stopped_proof(self.definitions,value,required=False) is not None:result=[]
+                    else:
+                        observed=self.observer(deepcopy(reference),deepcopy(record))(deepcopy(value['birth']))
+                        require(observed['birth']==value['birth'] and observed['process']==record['process'],
+                                'original QEMU writer observation differs')
+                        result=[deepcopy(record)]
+                require(self.definitions.read(operation)==value,
+                        'original VM changed during writer observation')
+                self.definitions._fence(value)
+                return result
+
     def _observe(self, values, operation, session_proof):
         # Reuse only this call's verified boot binding. Both process
         # inventories/services remain fresh, followed by a final session check.

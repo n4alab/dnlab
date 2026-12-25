@@ -12,7 +12,7 @@ import re
 import stat
 from xml.etree import ElementTree as ET
 
-from .backend_reservations import available, verify_tap_reservations, verify_vm_tap_claims
+from .backend_reservations import verify_tap_reservations, verify_vm_tap_claims
 from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
 from .vm_tap_device import context as namespace, request as tap_request, IFF_TAP, IFF_NO_PI, IFF_VNET_HDR
@@ -162,11 +162,13 @@ class VMTaps:
         if self.read(value['id'])!=value:raise Conflict('original VM TAP intent changed')
 
     def _writers(self, value, definition):
+        from .vm_writer_census import SessionWriterCensus
         original = definition.get('boot', {}).get('process_record')
         if self.writers is None:
             require(original is None, 'original running TAP owner requires qualified writer census')
             return []
-        writers = self.writers(deepcopy(value))
+        observe=self.writers.owner if isinstance(self.writers,SessionWriterCensus) else self.writers
+        writers = observe(deepcopy(value))
         require(type(writers) is list and len(writers) <= 1, 'single qualified VM TAP writer required')
         if writers:
             writer = validate_process_record(writers[0])
@@ -184,7 +186,6 @@ class VMTaps:
         definition=self.definitions.read(value['id'])
         require(definition['request_fingerprint']==value['definition_sha256'], 'original VM TAP definition changed')
         self.definitions._fence(definition)
-        available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         if not admission and self.local_preflight is not None:
             # Nested TUN steps run under the allocation's execution lock. The
             # endpoint provider separately checks its original worker, FD and
@@ -500,8 +501,13 @@ class PersistentVMTaps(VMTaps):
         require(definition['birth']==value['birth']
                 and definition['request_fingerprint']==value['definition_sha256'], 'original TAP definition changed')
         self.definitions._fence(definition)
-        available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
+        expected=set() if value['phase']=='removed' else {
+            (item['birth']['kernel']['link']['ifindex'],item['spec']['tap']['name'])
+            for item in value['items'] if item['birth'] is not None}
+        actual={tuple(row) for row in self.journal.db.execute(
+            'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(value['id'],))}
+        require(actual==expected, 'original persistent TAP index claims changed')
         require(self.read_context()==value['context'], 'original persistent TAP namespace changed')
         return definition
 

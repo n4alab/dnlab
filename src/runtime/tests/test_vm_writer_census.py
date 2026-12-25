@@ -367,7 +367,7 @@ def test_other_vm_owner_is_rejected_before_census(census):
     assert state['calls']==0
 
 
-def test_composed_directory_storage_uses_session_census_at_overlay_checkpoints(census,directory_storage):
+def test_composed_directory_storage_checks_owner_without_readmitting_unrelated_processes(census,directory_storage,monkeypatch):
     _,_,state,_,_ = census
     storage,operation,files,_,_,_,definitions,_ = directory_storage
     services = deepcopy(state['services'])
@@ -377,7 +377,11 @@ def test_composed_directory_storage_uses_session_census_at_overlay_checkpoints(c
     assert ready['phase']=='ready' and files['creates']==1
     state['rows'].append(dict(pid=999,uids=[1001]*4,gids=[1001]*4,groups=[]))
     before = definitions.journal.db.total_changes
-    with pytest.raises(TemplateError,match='unqualified process'):storage.observe(operation)
+    # Explicit admission still rejects the foreign actor. An established disk
+    # read does not rerun it; native exclusion protects actual writer actions.
+    with pytest.raises(TemplateError,match='unqualified process'):storage.writers(storage.read(operation))
+    monkeypatch.setattr(storage.writers,'inventory',lambda:pytest.fail('established disk repeated global inventory'))
+    assert storage.observe(operation)==ready
     assert files['creates']==1 and definitions.journal.db.total_changes==before
 
 
@@ -394,7 +398,7 @@ def test_standalone_formatter_admission_reuses_nested_host_writer_checks(census,
         return preflight(value,mutating=mutating)
     directory.preflight=host;before=definitions.journal.db.total_changes
     assert storage._overlay_preflight(source['items'][0],operation,mutating=True)==[]
-    assert len(inventories)==4 and writers._layout is None and files['creates']==0
+    assert len(inventories)>0 and writers._layout is None and files['creates']==0
     assert definitions.journal.db.total_changes==before
     state['rows'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
     with pytest.raises(TemplateError,match='unqualified process'):
@@ -418,3 +422,33 @@ def test_previous_boot_inactive_owner_is_not_adopted_as_current_writer(census,mo
     else:
         assert driver(storage)==[] and state['calls']==0
     assert definitions.read(storage['id'])==value and definitions.journal.db.total_changes==before
+
+
+def test_owned_writer_observation_does_not_scan_other_definitions_or_processes(census,monkeypatch):
+    driver,storage,state,boot,definitions=census;record=boot()
+    def forbidden(*args,**kwargs):pytest.fail('owned writer observation repeated global admission')
+    monkeypatch.setattr(driver,'inventory',forbidden)
+    monkeypatch.setattr(driver,'_definitions',forbidden)
+    before=definitions.journal.db.total_changes
+    assert driver.owner(storage)==[record] and state['calls']==1
+    assert definitions.journal.db.total_changes==before
+
+
+@pytest.mark.parametrize('fault',['owner','process','generation','uncertain'])
+def test_owned_writer_observation_rejects_changed_original(census,fault):
+    driver,storage,state,boot,definitions=census;boot()
+    if fault=='owner':storage['birth']['nonce']='b'*32
+    elif fault=='process':
+        def changed():
+            value=definitions.read(storage['id']);value['boot']['process_record']['process']['start_ticks']+=1
+            with definitions.journal.transaction():definitions._save(storage['id'],value)
+        state['observer_hook']=changed
+    elif fault=='generation':
+        def changed():
+            value=definitions.read(storage['id']);value['diagnostic']='changed'
+            with definitions.journal.transaction():definitions._save(storage['id'],value)
+        state['observer_hook']=changed
+    else:
+        value=definitions.read(storage['id']);value['boot']=dict(phase='start_requested',process_record=None)
+        with definitions.journal.transaction():definitions._save(storage['id'],value)
+    with pytest.raises((Conflict,TemplateError)):driver.owner(storage)

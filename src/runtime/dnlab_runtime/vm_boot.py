@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 import uuid
 
-from .backend_reservations import available
+from .backend_reservations import verify_tap_reservations
 from .manifest import Conflict, fingerprint
 from .qemu_process import validate_process_record
 from .vm_template import fields, require
@@ -87,7 +87,7 @@ class VMBootDriver:
         """Fresh lineage/events for the serial peer already pinned by VMConsole."""
         self.definitions._fence(value)
         boot = self._boot(value)
-        available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
+        verify_tap_reservations(self.journal,value['birth'],value['xml'])
         verify = getattr(self.source, 'verify_console', self.source.verify)
         expected = dict(source_id=boot['source_id'], collector_id=boot['source_ack']['collector_id'],
                         reference_sha256=fingerprint(boot['reference']),
@@ -98,7 +98,7 @@ class VMBootDriver:
 
     def _check(self, value, *, resources=True):
         self.definitions._fence(value)
-        available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
+        verify_tap_reservations(self.journal,value['birth'],value['xml'])
         self.definitions._session(value)
         if resources:self.definitions._resources(value)
 

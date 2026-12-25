@@ -210,14 +210,14 @@ def test_retirement_uses_existing_domain_receipt_and_never_resends_delete(persis
 
 def test_retirement_uses_original_claims_and_kernel_without_global_admission(persistent,monkeypatch):
     from test_vm_definition_retirement import retirement as definition_retirement
-    from dnlab_runtime import vm_taps
+    from dnlab_runtime import backend_reservations
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.taps.apply(e.operation)
     retire,*_=definition_retirement.__wrapped__(e.original_definition)
     retire.prepare('retire',e.operation);retire.apply('retire')
     def forbidden(*args,**kwargs):pytest.fail('kernel deletion rebuilt unrelated admission')
     monkeypatch.setattr(e.definitions.session,'observe',forbidden)
     monkeypatch.setattr(e.taps,'preflight',forbidden)
-    monkeypatch.setattr(vm_taps,'available',forbidden)
+    monkeypatch.setattr(backend_reservations,'available',forbidden)
     monkeypatch.setattr(e.definitions.connection,'lookupByUUIDString',forbidden)
     monkeypatch.setattr(e.definitions.connection,'lookupByName',forbidden)
     assert e.taps.retire(e.operation,retire,'retire')['phase']=='removed'

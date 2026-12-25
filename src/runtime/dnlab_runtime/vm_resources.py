@@ -3,7 +3,6 @@
 Only already-persisted resources are observed. This capability allocates no
 resources and cannot replace a missing directory, overlay, endpoint or writer.
 """
-from contextlib import nullcontext
 from .vm_directory_storage import DirectoryVMStorage
 from .vm_taps import VMTaps
 from .vm_template import require, template_digest
@@ -26,23 +25,16 @@ class VMResourcePreflight:
                     'original persisted VM resource owner required')
             self.definitions._fence(value)
             self.definitions._session(value)
-            writers=self.storage.writers
-            observation=getattr(writers,'observe_layout',None)
-            scope=(observation(value) if writers is self.taps.writers and callable(observation)
-                   else nullcontext())
-            with scope:
-                directory = self.storage.directories.observe(self.operation)
-                storage = self.storage.observe(self.operation)
-                taps = self.taps.observe(self.operation)
-                require(directory['phase'] == storage['phase'] == 'ready' and taps['phase'] == 'retained'
-                        and all(proof['birth'] == value['birth']
-                                and proof['definition_sha256'] == value['request_fingerprint']
-                                for proof in (directory,storage,taps))
-                        and template_digest(storage['template']) == value['birth']['template_sha256'],
-                        'complete original VM resources must be ready')
-                require(self.storage.assets(storage) == dict(template_sha256=value['birth']['template_sha256'],
-                                                            assets_verified=True),
-                        'original published template verification required')
+            storage = self.storage.observe(self.operation)
+            # DirectoryVMStorage already authenticates its original directory
+            # and immutable bundle. The aggregate only adds the TAP endpoints.
+            taps = self.taps.observe(self.operation)
+            require(storage['phase'] == 'ready' and taps['phase'] == 'retained'
+                    and all(proof['birth'] == value['birth']
+                            and proof['definition_sha256'] == value['request_fingerprint']
+                            for proof in (storage,taps))
+                    and template_digest(storage['template']) == value['birth']['template_sha256'],
+                    'complete original VM resources must be ready')
             require(self.definitions.read(self.operation) == value,
                     'VM definition changed during complete resource preflight')
             self.definitions._fence(value)

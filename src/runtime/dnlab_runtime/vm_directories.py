@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 import uuid
 from xml.etree import ElementTree as ET
 
-from .backend_reservations import available, verify_tap_reservations
+from .backend_reservations import verify_tap_reservations
 from .libvirt_provisioning import ProvisioningWindow
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint
@@ -115,7 +115,6 @@ class VMDirectories:
         require(definition['birth']==value['birth'] and definition['request_fingerprint']==value['definition_sha256'],
                 'original VM directory definition changed')
         session_proof = self.definitions._session(definition) if mutate else None
-        available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         context = self.window.receipt['context'] if mutate else self.observation_context(value,definition)
         require(context.get('host_id')==value['birth']['host_id']
@@ -143,7 +142,6 @@ class VMDirectories:
         require(self.definitions.read(value['id'])==definition,'VM definition changed during directory preflight')
         if mutate:
             self.definitions._fence(definition)
-            available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
             verify_tap_reservations(self.journal,value['birth'],definition['xml'])
             self.definitions._absent(self.definitions.connection.lookupByUUIDString,value['birth']['uuid'])
             self.definitions._absent(self.definitions.connection.lookupByName,ET.fromstring(definition['xml']).findtext('name'))

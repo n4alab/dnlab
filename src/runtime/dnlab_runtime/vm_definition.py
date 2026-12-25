@@ -84,8 +84,8 @@ class VMDefinitionDriver:
             if prior:
                 saved = self.read(prior['id'])
                 if saved['request_fingerprint'] != value['request_fingerprint']:raise Conflict('VM request_id content differs')
-                from .backend_reservations import available
-                available(self.journal,birth['lab_id'],birth['node_id'],'libvirt',vm_birth=birth)
+                from .backend_reservations import verify_tap_reservations
+                verify_tap_reservations(self.journal,birth,saved['xml'])
                 return saved
             from .backend_reservations import available
             available(self.journal,birth['lab_id'],birth['node_id'],'libvirt',vm_birth=birth)
@@ -185,8 +185,8 @@ class VMDefinitionDriver:
         with self.journal.execution_lock:
             value = self.read(operation_id)
             self._fence(value)
-            from .backend_reservations import available
-            available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
+            from .backend_reservations import available,verify_tap_reservations
+            verify_tap_reservations(self.journal,value['birth'],value['xml'])
             self._session(value)
             if value['phase'] == 'defined':
                 actual = self._ack(value, self.connection.lookupByUUIDString(value['birth']['uuid']))
@@ -194,6 +194,9 @@ class VMDefinitionDriver:
                 self._fence(value)
                 return value
             if value['phase'] != 'prepared':raise Conflict('uncertain VM definition requires recovery; define is not repeated')
+            # Availability is admitted at reservation and actual allocation,
+            # not every observation of the original established generation.
+            available(self.journal,value['birth']['lab_id'],value['birth']['node_id'],'libvirt',vm_birth=value['birth'])
             self._preflight(value)
             value['phase'] = 'define_requested'
             with self.journal.transaction():

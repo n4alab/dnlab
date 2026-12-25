@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 import uuid
 from xml.etree import ElementTree as ET
 
-from .backend_reservations import available, verify_tap_reservations
+from .backend_reservations import verify_tap_reservations
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
@@ -112,8 +112,10 @@ class VMStorage:
         return deepcopy(proof)
 
     def _writer_state(self, value):
+        from .vm_writer_census import SessionWriterCensus
         definition = self.definitions.read(value['id'])
-        writers = self.writers(deepcopy(value))
+        observe=self.writers.owner if isinstance(self.writers,SessionWriterCensus) else self.writers
+        writers = observe(deepcopy(value))
         require(type(writers) is list and len(writers) <= 1, 'single qualified VM disk writer required')
         original = definition.get('boot', {}).get('process_record')
         if writers:
@@ -130,7 +132,6 @@ class VMStorage:
         definition = self.definitions.read(value['id'])
         require(definition['request_fingerprint'] == value['definition_sha256'], 'VM storage definition changed')
         if mutate:self.definitions._fence(definition)
-        available(self.journal, value['birth']['lab_id'], value['birth']['node_id'], 'libvirt', vm_birth=value['birth'])
         self.definitions._session(definition)
         verify_tap_reservations(self.journal, value['birth'], definition['xml'])
         observed = self.assets(deepcopy(value))

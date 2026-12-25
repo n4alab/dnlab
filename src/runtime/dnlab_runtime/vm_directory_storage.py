@@ -5,7 +5,6 @@ creates no directories and does not define/start a domain. Native callers must
 supply qualified assets, writer census and formatter providers.
 """
 from copy import deepcopy
-from contextlib import nullcontext
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
@@ -30,16 +29,14 @@ class DirectoryVMStorage(VMStorage):
         super().__init__(directories.definitions,assets=assets,files=files,writers=writers)
 
     def observe(self, operation):
-        # Standalone disk reads use the same bounded admission as whole VM
-        # resource reads. Keep every file observation; avoid repeating the
-        # complete daemon/writer census for each nested readonly guard.
+        # Share only this bounded session identity pass. Local storage checks
+        # retain their original file and process observations, not a census of
+        # unrelated domains on both sides of each readonly scope.
         from .vm_managed_save import host_restore_binding
         with self.journal.execution_lock:
             definition=self.definitions.read(operation)
             with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                observation=getattr(self.writers,'observe_layout',None)
-                with observation(definition) if callable(observation) else nullcontext():
-                    return super().observe(operation)
+                return super().observe(operation)
 
     def _directory(self):
         require(self.directories.definitions is self.definitions
@@ -87,11 +84,7 @@ class DirectoryVMStorage(VMStorage):
         with self.journal.execution_lock:
             definition=self.definitions.read(operation)
             with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                observation=getattr(self.writers,'observe_layout',None)
-                with observation(definition) if callable(observation) else nullcontext():
-                    # The callback verifies only. No FD initialization,
-                    # formatter release or journal write is inside this scope.
-                    return self._owner(value,mutating=mutating)
+                return self._owner(value,mutating=mutating)
 
     def _check(self, value, *, mutate):
         # Allocation admission itself is readonly, including when it guards
@@ -101,8 +94,16 @@ class DirectoryVMStorage(VMStorage):
         with self.journal.execution_lock:
             definition=self.definitions.read(value['id'])
             with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                observation=getattr(self.writers,'observe_layout',None)
-                with observation(definition) if callable(observation) else nullcontext():
-                    self._owner(value,mutating=mutate)
-                    super()._check(value,mutate=mutate)
-                    self._owner(value,mutating=mutate)
+                require(value['id']==self.operation and value['birth']==self.directory['birth']
+                        and value['definition_sha256']==self.directory['definition_sha256'],
+                        'original directory/storage VM owner differs')
+                self._directory()
+                require(all(str(PurePosixPath(item['spec']['path']).parent)==self.directory['spec']['path']
+                            for item in value['items']), 'overlay outside original VM resource directory')
+                if mutate:self._before_definition(definition)
+                # The base controller owns bundle, writer and file admission.
+                # Do not recursively run that same admission on both sides.
+                super()._check(value,mutate=mutate)
+                require(self.definitions.read(self.operation)==definition,
+                        'VM definition changed during overlay preflight')
+                if mutate:self._before_definition(definition)

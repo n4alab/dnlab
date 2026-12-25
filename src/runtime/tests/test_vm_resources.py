@@ -26,8 +26,14 @@ def resources(storage, definition, monkeypatch):
 
 
 def test_complete_resource_observers_allow_define_boot_and_replay(resources):
+    from dnlab_runtime import backend_reservations
     capability,storage,taps,state,tstate,local,monkeypatch=resources
     boot,operation,_,_,_=boot_fixture.__wrapped__(local,monkeypatch)
+    def allocation(*args,**kwargs):pytest.fail('established VM repeated allocation availability admission')
+    monkeypatch.setattr(backend_reservations,'available',allocation)
+    defined=boot.definitions.read(operation)
+    assert boot.definitions.apply(operation)==defined
+    assert boot.definitions.prepare(defined['request_id'],defined['birth'],defined['xml'])==defined
     def writers(value):
         record=boot.definitions.read(operation).get('boot',{}).get('process_record')
         return [deepcopy(record)] if record else []
@@ -41,6 +47,7 @@ def test_complete_resource_observers_allow_define_boot_and_replay(resources):
     assert result['boot']['phase']=='running'
     assert capability(result)['overlays_verified'] is True
     assert boot.apply(operation)==result
+    assert boot.definitions.prepare(result['request_id'],result['birth'],result['xml'])==result
     assert state['creates']==1 and len(tstate['creates'])==len(taps.read(operation)['items'])
 
 

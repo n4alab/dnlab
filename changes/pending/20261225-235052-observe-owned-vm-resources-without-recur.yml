@@ -1,0 +1,16 @@
+id: 20261225-235052-observe-owned-vm-resources-without-recur
+type: change
+title: Observe owned VM resources without recursive global admission
+description: Resource preflight reuses directory and immutable bundle checks from
+  its storage controller. Established disk observations qualify the original QEMU
+  directly instead of scanning unrelated domains and processes; explicit complete
+  census admission and recovery remain available. Preserve source, namespace, resource
+  claims, native exclusion and uncertain start checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
