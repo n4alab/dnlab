@@ -1,4 +1,4 @@
-"""Readonly remaining-resource capability for original VM directory removal."""
+"""Authenticate completed child retirements for local VM directory removal."""
 from .manifest import fingerprint
 from .vm_storage_retirement import VMStorageRetirement
 from .vm_tap_retirement import VMTapRetirement
@@ -20,7 +20,10 @@ class VMRetiredResources:
     def __call__(self, value):
         # Completed child receipts retain ownership and native exclusion at
         # their actual mutation. Final rmdir must authenticate those receipts
-        # and local absence, not readmit the daemon or immutable boot assets.
+        # and local directory contents, not readmit the network or boot assets.
+        # The TAP controller owns actual link deletion/absence. Re-enumerating
+        # it at every directory checkpoint adds no exclusion to non-recursive
+        # rmdir and can make a local file operation depend on unrelated links.
         with self.journal.execution_lock:
             storage,taps = self.storage_receipt,self.tap_receipt
             persistent=isinstance(self.taps,PersistentVMTaps)
@@ -51,12 +54,9 @@ class VMRetiredResources:
                         and definition['retirement']['id']==storage['retirement']['id']
                         and self.taps.kernel is self.taps._kernel
                         and self.taps.endpoints is self.taps.kernel
-                        and self.taps.read_context()==taps['context']
                         and self.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices WHERE operation_id=?',
-                            (taps['id'],)).fetchone()[0]==0
-                        and all(self.taps.kernel.absent(item['spec']['tap'],taps['context'],item['proof'])
-                                for item in taps['items']), 'original persistent TAP cleanup lineage changed')
-            else:self.taps._layout(taps)
+                            (taps['id'],)).fetchone()[0]==0,
+                        'original persistent TAP cleanup lineage changed')
             for item in storage['storage']['items']:
                 child = self.storage.files.read(item,storage['storage']['id'])
                 require(child['phase'] == 'removed' and child['definition_retirement_sha256'] == fingerprint(value['retirement'])
@@ -67,4 +67,4 @@ class VMRetiredResources:
             self.definitions._fence(definition)
             return dict(definition_sha256=definition['request_fingerprint'],retirement_sha256=fingerprint(value['retirement']),
                 storage_retirement_sha256=self.storage_sha256,tap_retirement_sha256=self.tap_sha256,
-                storage_removed_verified=True,taps_absent_verified=True)
+                storage_removed_verified=True,tap_retirement_verified=True)

@@ -94,7 +94,7 @@ class VMDirectoryRetirement:
         require(console == value['console'], 'original console cleanup proof changed')
         receipt = dict(definition_sha256=expected['request_fingerprint'],retirement_sha256=fingerprint(original),
             storage_retirement_sha256=value['storage_retirement_sha256'],tap_retirement_sha256=value['tap_retirement_sha256'],
-            storage_removed_verified=True,taps_absent_verified=True)
+            storage_removed_verified=True,tap_retirement_verified=True)
         require(fingerprint(self.preflight(deepcopy(value))) == fingerprint(receipt),
                 'original disk/TAP retirement preflight required')
         self.window.verify(self.directories._item(directory),operation,value['window_sha256'])

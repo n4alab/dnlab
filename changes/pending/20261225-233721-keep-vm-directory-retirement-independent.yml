@@ -1,0 +1,15 @@
+id: 20261225-233721-keep-vm-directory-retirement-independent
+type: change
+title: Keep VM directory retirement independent of retired network observations
+description: Authenticate original completed child retirements without repeating TAP
+  kernel observations at each directory checkpoint. Preserve inode, marker, parent,
+  contents, reservation lineage and uncertain-outcome guards; directory removal remains
+  non-recursive and does not touch foreign links.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

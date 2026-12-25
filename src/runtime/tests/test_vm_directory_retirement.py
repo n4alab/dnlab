@@ -41,7 +41,7 @@ def cleanup(directories,definition):
     def preflight(value):
         return dict(definition_sha256=ready['definition_sha256'],retirement_sha256=fingerprint(receipt),
             storage_retirement_sha256='a'*64,tap_retirement_sha256='b'*64,
-            storage_removed_verified=state['storage'],taps_absent_verified=state['taps'])
+            storage_removed_verified=state['storage'],tap_retirement_verified=state['taps'])
     def make():return VMDirectoryRetirement(directories,retirement,window=window,preflight=preflight)
     driver = make()
     def prepare():return driver.prepare('retire-directory',operation,'retire-domain',

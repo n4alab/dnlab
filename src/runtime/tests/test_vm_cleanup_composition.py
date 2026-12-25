@@ -109,6 +109,10 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
             return dict(definition_sha256=directory['definition_sha256'],retirement_sha256=fingerprint(retired),storage_verified=True,directory_verified=True)
         tap_cleanup = VMTapRetirement(taps,retirement,preflight=tap_cleanup_preflight)
         tap_cleanup.prepare('remove-taps',operation,'remove-domain');tap_cleanup.apply('remove-taps')
+        def network_observation(*args,**kwargs):pytest.fail('directory cleanup reobserved already retired TAPs')
+        monkeypatch.setattr(tap_cleanup,'_layout',network_observation)
+        state['links']['foreign-control']=dict(ifname='foreign-control',ifindex=99999,foreign=True)
+        foreign_links=deepcopy(state['links'])
         remaining = VMRetiredResources(disks,tap_cleanup,storage_operation='remove-disks',tap_operation='remove-taps')
         cleanup = VMDirectoryRetirement(directories,retirement,window=window,preflight=remaining)
         cleanup.prepare('remove-directory',operation,'remove-domain',
@@ -128,7 +132,7 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         result = cleanup.apply('remove-directory')
         session.require_mutation()
         assert result['phase']=='removed' and not path.exists() and root.is_dir()
-        assert state['links']=={} and all(device._fd is None for device in devices)
+        assert state['links']==foreign_links and all(device._fd is None for device in devices)
         assert cleanup.apply('remove-directory')==result
         assert directories.read(operation)==directory and storage.read(operation)['phase']=='ready'
         assert formatter['arms']==formatter['releases']==1
