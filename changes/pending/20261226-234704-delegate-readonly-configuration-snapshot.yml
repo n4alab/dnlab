@@ -1,0 +1,15 @@
+id: 20261226-234704-delegate-readonly-configuration-snapshot
+type: change
+title: Delegate readonly configuration snapshots to the admitted native connection
+description: Remove repeated complete session admission from inactive definition and
+  running configuration snapshots. Retain original live transport, event invalidation,
+  UUID and native state checks, with fresh full admission at mutation boundaries and
+  no cached configuration results.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

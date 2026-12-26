@@ -45,16 +45,16 @@ class Domain:
         of this single observation. No receipt is reused by another call.
         """
         require(self._raw is not None, 'original libvirt domain handle expired')
-        connection=self._connection;connection._check()
+        connection=self._connection;connection._available()
         require(self._raw.UUIDString()==self._uuid,'original libvirt domain UUID differs')
         try:
             value=dict(uuid=self._raw.UUIDString(),name=self._raw.name(),
                        persistent=self._raw.isPersistent(),active=self._raw.isActive(),xml=self._raw.XMLDesc(2))
         except Exception as error:
-            try:connection._check()
+            try:connection._available()
             except Exception:raise Conflict('libvirt session changed during failed snapshot') from error
             raise
-        connection._check()
+        connection._available()
         require(self._raw.UUIDString()==self._uuid,'original libvirt domain UUID changed during snapshot')
         return value
 
@@ -185,13 +185,15 @@ class Connection:
     def getURI(self):return self._available()
 
     def running_configuration(self, uuid):
-        """One readonly UUID/XML observation between fresh session checks.
+        """Read the original running UUID over its admitted live connection.
 
         The process observer still brackets its pidfd capture with two separate
-        calls. No result or session qualification is cached across calls.
+        calls. Transport/event invalidation and UUID/state checks stay fresh;
+        installation admission belongs to connection opening and mutation.
+        No configuration result is cached across calls.
         """
         WorkloadReference('libvirt', 'vm', uuid)
-        uri = self._check()
+        uri = self._available()
         try:
             domain = self._raw.lookupByUUIDString(uuid)
             require(domain.UUIDString() == uuid and domain.isActive() == 1,
@@ -201,10 +203,10 @@ class Connection:
             require(domain.UUIDString() == uuid and domain.isActive() == 1,
                     'original running domain changed during configuration observation')
         except Exception as error:
-            try:self._check()
+            try:self._available()
             except Exception:raise Conflict('session changed during failed running observation') from error
             raise
-        require(self._check() == uri, 'hypervisor changed during configuration observation')
+        require(self._available() == uri, 'hypervisor changed during configuration observation')
         require(domain.UUIDString() == uuid and domain.isActive() == 1,
                 'original running domain changed at configuration completion')
         return value

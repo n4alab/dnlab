@@ -153,24 +153,24 @@ def test_readonly_proof_is_not_borrowed_by_another_thread(case):
             case.proof['config_sha256']='a'*64
 
 
-@pytest.mark.parametrize('fault',[None,'session','uuid'])
+@pytest.mark.parametrize('fault',[None,'transport','uuid'])
 def test_inactive_snapshot_brackets_all_readonly_fields_with_fresh_guards(case,monkeypatch,fault):
     monkeypatch.setattr(case.domain,'isPersistent',lambda:1,raising=False)
     monkeypatch.setattr(case.domain,'isActive',lambda:0,raising=False)
     def xml(flags):
         assert flags==2
-        if fault=='session':case.proof['daemon']['pid']+=1
+        if fault=='transport':monkeypatch.setattr(case.raw,'isAlive',lambda:0)
         if fault=='uuid':case.domain.uuid='00000000-0000-4000-8000-000000000002'
         return XML
     monkeypatch.setattr(case.domain,'XMLDesc',xml,raising=False)
     with case.connect() as connection:
-        domain=connection.lookupByUUIDString(UUID);check=connection._check;calls=[]
+        domain=connection.lookupByUUIDString(UUID);check=connection._available;calls=[]
         def guarded():calls.append(True);return check()
-        monkeypatch.setattr(connection,'_check',guarded)
+        monkeypatch.setattr(connection,'_available',guarded)
         if fault:
             with pytest.raises(RuntimeErrorBase):domain.inactive_definition()
             # Closing the original raw handle remains possible after refusal.
-            if fault=='session':case.proof['daemon']['pid']-=1
+            if fault=='transport':monkeypatch.setattr(case.raw,'isAlive',lambda:1)
         else:
             assert domain.inactive_definition()==dict(uuid=UUID,name='sample',persistent=1,active=0,xml=XML)
             assert len(calls)==2
@@ -178,27 +178,27 @@ def test_inactive_snapshot_brackets_all_readonly_fields_with_fresh_guards(case,m
             assert len(calls)==4
 
 
-@pytest.mark.parametrize('fault', ['', 'session', 'uuid', 'inactive', 'lookup'])
+@pytest.mark.parametrize('fault', ['', 'transport', 'uuid', 'inactive', 'lookup'])
 def test_running_configuration_uses_two_fresh_guards_without_mutation(case, monkeypatch, fault):
     state = dict(active=1)
     monkeypatch.setattr(case.domain, 'isActive', lambda:state['active'], raising=False)
     def xml(flags):
         assert flags in (0, 2)
         if flags == 0:
-            if fault == 'session':case.proof['daemon']['pid'] += 1
+            if fault == 'transport':monkeypatch.setattr(case.raw,'isAlive',lambda:0)
             if fault == 'uuid':case.domain.uuid = '00000000-0000-4000-8000-000000000002'
             if fault == 'inactive':state['active'] = 0
         return XML
     monkeypatch.setattr(case.domain, 'XMLDesc', xml, raising=False)
     with case.connect() as connection:
-        check, calls = connection._check, []
+        check, calls = connection._available, []
         def guarded():calls.append(True);return check()
-        monkeypatch.setattr(connection, '_check', guarded)
+        monkeypatch.setattr(connection, '_available', guarded)
         if fault == 'lookup':case.raw.error = ValueError('synthetic lookup failure')
         if fault:
             with pytest.raises((RuntimeErrorBase, ValueError)):
                 connection.running_configuration(UUID)
-            if fault == 'session':case.proof['daemon']['pid'] -= 1
+            if fault == 'transport':monkeypatch.setattr(case.raw,'isAlive',lambda:1)
         else:
             expected = dict(uri='qemu:///session', uuid=UUID, persistent_xml=XML, live_xml=XML)
             assert connection.running_configuration(UUID) == expected
@@ -206,6 +206,25 @@ def test_running_configuration_uses_two_fresh_guards_without_mutation(case, monk
             assert connection.running_configuration(UUID) == expected
             assert len(calls) == 4
         assert not any(call[0] in ('define', 'start', 'resume', 'stop', 'shutdown') for call in case.calls)
+
+
+@pytest.mark.parametrize('active',[False,True])
+def test_configuration_snapshot_does_not_readmit_session_but_mutation_does(case,monkeypatch,active):
+    monkeypatch.setattr(case.domain,'isPersistent',lambda:1,raising=False)
+    monkeypatch.setattr(case.domain,'isActive',lambda:int(active),raising=False)
+    monkeypatch.setattr(case.domain,'XMLDesc',lambda flags:XML,raising=False)
+    with case.connect(readonly=False) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        case.proof['daemon']['start_ticks']+=1
+        try:
+            with monkeypatch.context() as guard:
+                def forbidden(*args):pytest.fail('readonly snapshot repeated session admission')
+                guard.setattr(connection._session,'verify',forbidden)
+                if active:assert connection.running_configuration(UUID)['uuid']==UUID
+                else:assert domain.inactive_definition()['uuid']==UUID
+            with pytest.raises(RuntimeErrorBase,match='generation changed'):domain.resume()
+            assert not any(row[0]=='resume' for row in case.calls)
+        finally:case.proof['daemon']['start_ticks']-=1
 
 
 @pytest.mark.parametrize('action', ['define', 'start', 'resume', 'undefine', 'shutdown', 'stop'])
