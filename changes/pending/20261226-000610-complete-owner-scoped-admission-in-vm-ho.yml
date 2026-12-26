@@ -1,0 +1,15 @@
+id: 20261226-000610-complete-owner-scoped-admission-in-vm-ho
+type: change
+title: Complete owner-scoped admission in VM host resource providers
+description: Directory and TAP host callbacks use the original reserved VM writer
+  observation rather than full-session inventory. Keep current session, source assets,
+  local context, parent identity and native resource exclusion boundaries. Complete
+  writer inventory remains an explicit admission and recovery responsibility.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

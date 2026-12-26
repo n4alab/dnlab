@@ -123,7 +123,8 @@ class VMHostPreflight:
             birth_sha256=fingerprint(value['birth']), parent_sha256=fingerprint(dict(root=self.root, identity=self.parent)),
             template_sha256=value['birth']['template_sha256'], directory_parent_verified=True)
         if mutating:
-            require(self.writers(deepcopy(value)) == [], 'VM directory allocation has a guest writer')
+            observe=self.writers.owner if isinstance(self.writers,SessionWriterCensus) else self.writers
+            require(observe(deepcopy(value)) == [], 'VM directory allocation has a guest writer')
             result['exclusive_writer'] = True
         (self._scope if mutating else self._local_scope)()
         require(self.definitions.read(value['id']) == definition, 'VM changed before directory admission')
@@ -160,7 +161,8 @@ class VMHostPreflight:
         definition = self._source(value, local=local)
         require(value['context'] == dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net']),
                 'original VM TAP network namespace differs')
-        writers = self.writers(deepcopy(value))
+        observe=self.writers.owner if isinstance(self.writers,SessionWriterCensus) else self.writers
+        writers = observe(deepcopy(value))
         require(type(writers) is list and len(writers) <= 1, 'complete VM guest writer census required')
         if writers:
             require(writers == [definition.get('boot', {}).get('process_record')],

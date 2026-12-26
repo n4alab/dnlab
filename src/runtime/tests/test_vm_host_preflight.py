@@ -184,3 +184,22 @@ def test_local_taps_do_not_repeat_global_capabilities(host, monkeypatch):
     assert proof['prestart_intent_unchanged'] is True
     assert 'guest_writers_absent' not in proof and 'session_namespace_verified' not in proof
     with pytest.raises(AssertionError):e.driver.taps(e.taps)
+
+
+def test_owned_host_resources_do_not_repeat_session_writer_inventory(host,monkeypatch):
+    from dnlab_runtime.vm_writer_census import SessionWriterCensus
+    e=host;prior=e.driver
+    for process in e.state['services'].values():
+        process.update(groups=[],executable_sha256='e'*64,argv=['synthetic-daemon'],environment={})
+    def forbidden(*args,**kwargs):pytest.fail('owned host resource repeated whole-session writer admission')
+    writers=SessionWriterCensus(e.directory.definitions,inventory=forbidden,
+        services=deepcopy(e.state['services']),observe_services=prior.services)
+    monkeypatch.setattr(SessionWriterCensus,'__call__',forbidden)
+    current=VMHostPreflight(prior.definitions,context=prior.context,read_context=prior.read_context,
+        root=prior.root,parent_identity=prior.parent,observe_parent=prior.observe_parent,
+        assets=prior.assets,template=prior.template,bundle_root=prior.bundle_root,
+        services=prior.services,writers=writers,scope_sha256=prior.scope_sha256,verify_scope=prior.verify_scope)
+    e.directory.preflight=current.directory
+    e.directory.prepare(e.operation)
+    assert e.directory.apply(e.operation)['phase']=='ready'
+    assert current.taps(e.taps)['guest_writers_absent'] is True
