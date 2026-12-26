@@ -103,7 +103,8 @@ class DirectoryVMStorage(VMStorage):
                 if mutate:self._before_definition(definition)
                 # The base controller owns bundle, writer and file admission.
                 # Do not recursively run that same admission on both sides.
-                super()._check(value,mutate=mutate)
+                writers = super()._check(value,mutate=mutate)
                 require(self.definitions.read(self.operation)==definition,
                         'VM definition changed during overlay preflight')
                 if mutate:self._before_definition(definition)
+                return writers

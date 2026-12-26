@@ -150,6 +150,7 @@ class VMStorage:
             if item['phase'] == 'prepared' and current is not None:
                 raise Conflict('VM overlay path already occupied; no adoption')
         if mutate:self.definitions._fence(definition)
+        return writers
 
     def prepare(self, operation, template, bundle_root, *, storage_type='local'):
         require(storage_type == 'local', 'CephFS VM storage needs separate qualification')
@@ -178,14 +179,30 @@ class VMStorage:
     def observe(self, operation):
         with self.journal.execution_lock:
             value = self.read(operation)
-            self._check(value, mutate=False)
-            # Both full boundary checks observe prepared/ready files. Only
-            # uncertain creates are excluded there and need this separate read.
+            definition = self.definitions.read(operation)
+            writers = self._check(value, mutate=False)
+            # Uncertain creates are excluded from ordinary physical admission
+            # and require this separate, non-adopting observation.
             for item in value['items']:
                 if item['phase'] != 'create_requested':continue
                 if self.files.observe(deepcopy(item), operation) is not None:
                     raise Conflict('VM overlay creation requires original recovery')
-            self._check(value, mutate=False)
+            # Retain the closing physical identity check without recursively
+            # repeating complete directory/bundle admission for this readonly
+            # pass. Each file adapter owns its inode/base checks; allocation
+            # and formatter calls retain their fresh mutation preflights.
+            for item in value['items']:
+                if item['phase'] == 'create_requested':continue
+                current = self.files.observe(deepcopy(item), operation)
+                if item['phase'] == 'ready' and current != item['proof']:
+                    raise Conflict('original VM overlay missing or replaced; explicit wipe required')
+                if item['phase'] == 'prepared' and current is not None:
+                    raise Conflict('VM overlay path already occupied; no adoption')
+            if self._writer_state(value) != writers:
+                raise Conflict('VM overlay writer changed during observation')
+            self.definitions._session(definition)
+            require(self.read(operation) == value and self.definitions.read(operation) == definition,
+                    'original VM storage or definition changed during observation')
             return value
 
     def apply(self, operation):

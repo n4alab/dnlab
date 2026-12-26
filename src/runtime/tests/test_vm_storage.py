@@ -105,6 +105,34 @@ def test_observe_preserves_pending_format_recovery_requirement(storage):
     assert driver.read(value['id'])['items'][0]['phase'] == 'create_requested'
 
 
+def test_readonly_storage_admits_bundle_once_without_dropping_closing_inode_check(storage,monkeypatch):
+    driver,value,_,_,_=storage;driver.apply(value['id'])
+    assets,observe=driver.assets,driver.files.observe;calls=dict(assets=0,files=0)
+    def bundle(value):calls['assets']+=1;return assets(value)
+    def file(item,operation):calls['files']+=1;return observe(item,operation)
+    monkeypatch.setattr(driver,'assets',bundle);monkeypatch.setattr(driver.files,'observe',file)
+    driver.observe(value['id'])
+    assert calls==dict(assets=1,files=2)
+
+
+@pytest.mark.parametrize('fault',['writer','definition'])
+def test_readonly_storage_closes_on_original_writer_and_journal_owner(storage,monkeypatch,fault):
+    from dnlab_runtime.manifest import RuntimeErrorBase
+    driver,value,state,_,definitions=storage;ready=driver.apply(value['id'])
+    observe=driver.files.observe;calls=[]
+    def file(item,operation):
+        calls.append(True)
+        if len(calls)==2:
+            if fault=='writer':state['writers']=[{},{}]
+            else:
+                current=definitions.read(operation);current['error_type']='synthetic-concurrent-change'
+                with driver.journal.transaction():definitions._save(operation,current)
+        return observe(item,operation)
+    monkeypatch.setattr(driver.files,'observe',file)
+    with pytest.raises(RuntimeErrorBase):driver.observe(value['id'])
+    assert driver.read(value['id'])==ready and state['creates']==1 and state['recovers']==0
+
+
 def test_observe_refuses_overlay_changed_at_final_boundary(storage, monkeypatch):
     driver, value, state, _, _ = storage
     ready = driver.apply(value['id'])

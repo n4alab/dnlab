@@ -1,0 +1,16 @@
+id: 20261226-234955-close-readonly-storage-observation-witho
+type: change
+title: Close readonly storage observation without recursive whole-set admission
+description: Remove the duplicated terminal controller-level directory and bundle
+  admission from readonly storage observation. Retain closing physical file checks
+  and independently recheck the original writer, session and journal owner. Local
+  adapter guards and allocation, formatter, uncertain-creation and mutation-boundary
+  validation remain intact.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
