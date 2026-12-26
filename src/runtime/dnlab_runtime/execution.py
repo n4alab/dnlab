@@ -40,8 +40,11 @@ class Gate:
         self.mutex.release()
 
 
-def execution_gate(directory):
-    path=Path(directory).resolve()/'workload.lock'
+def execution_gate(directory, *, workload=None):
+    if workload is not None and (not isinstance(workload,str) or len(workload)!=64
+            or any(c not in '0123456789abcdef' for c in workload)):
+        raise Conflict('original workload execution key required')
+    path=Path(directory).resolve()/('workload.lock' if workload is None else f'vm-{workload}.lock')
     with _REGISTRY_LOCK:return _REGISTRY.setdefault(str(path),Gate(path))
 
 

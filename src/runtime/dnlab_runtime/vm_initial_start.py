@@ -106,16 +106,17 @@ class VMInitialStart:
             return self.read(operation)
 
     def _step(self, value, name):
-        value = self.read(value['id']);self._source(value,assets=False)
-        if value['phase'] != 'running':
-            value.update(last_step=name,error_type='');self._save(value)
-        # A saved checkpoint is not authority to ignore a newly closed lab.
-        self._source(value,assets=False)
-        return value
+        with self.journal.execution_lock:
+            value = self.read(value['id']);self._source(value,assets=False)
+            if value['phase'] != 'running':
+                value.update(last_step=name,error_type='');self._save(value)
+            # A saved checkpoint is not authority to ignore a newly closed lab.
+            self._source(value,assets=False)
+            return value
 
     def apply(self, operation, *, recover=False):
         require(type(recover) is bool, 'explicit initial VM recovery mode required')
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.read(operation)['birth']):
             value = self.read(operation);definition = self._source(value)
             try:
                 if definition['phase'] == 'prepared':
@@ -168,7 +169,7 @@ class VMInitialStart:
                     with console.connect(timeout=1):pass
                     endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
                     require(endpoint is not None, 'verified original console connection required')
-                with self.journal.transaction():
+                with self.journal.execution_lock, self.journal.transaction():
                     current = self.read(operation);original = self._source(current,assets=False)
                     require(original == running and boot._boot(original)['phase'] == 'running',
                             'original running VM changed before initial publication')
@@ -195,7 +196,8 @@ class VMInitialStart:
                         (canonical(current),fingerprint(current),operation))
                 return self.read(operation)
             except Exception as error:
-                current = self.read(operation)
-                if current['phase'] != 'running':
-                    current['error_type'] = type(error).__name__;self._save(current)
+                with self.journal.execution_lock:
+                    current = self.read(operation)
+                    if current['phase'] != 'running':
+                        current['error_type'] = type(error).__name__;self._save(current)
                 raise

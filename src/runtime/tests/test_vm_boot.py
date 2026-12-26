@@ -6,7 +6,7 @@ import pytest
 
 from dnlab_runtime.libvirt_observer import LibvirtDomainObserver, creation_reference
 from dnlab_runtime.manifest import Conflict, fingerprint
-from dnlab_runtime.vm_boot import VMBootDriver
+from dnlab_runtime.vm_boot import VMBootDriver, creation_state
 from dnlab_runtime.vm_events import VMEventTracker
 from dnlab_runtime.vm_template import TemplateError
 from test_vm_definition import definition, template, instance
@@ -48,7 +48,7 @@ def boot(definition, monkeypatch):
             return ack
 
         def activate(self, value):
-            assert state['cpu'] == 3
+            assert state['cpu'] == creation_state(value)
             assert definitions.read(operation)['boot']['reference'] == value['boot']['reference']
             assert definitions.read(operation)['boot']['process_record'] == value['boot']['process_record']
             tracker = VMEventTracker(definitions.journal, driver.observer(value['boot']['reference'], value['boot']['process_record']))
@@ -65,11 +65,12 @@ def boot(definition, monkeypatch):
             return state['monitor_alive'] and receipt in state['receipts']
 
     def start(self, flags):
-        assert flags == (5 if 'managed_save' in definitions.read(operation)['boot'] else 1) and state['armed']
+        value=definitions.read(operation)
+        assert flags == (5 if 'managed_save' in value['boot'] else (1 if creation_state(value)==3 else 0)) and state['armed']
         assert definitions.read(operation)['boot']['phase'] == 'start_requested'
         state['starts'] += 1
         self.active = 1
-        state['cpu'] = 3
+        state['cpu'] = 3 if flags&1 else 1
         if state['lost_start']:raise OSError('lost start response')
         return 0
 
@@ -90,7 +91,7 @@ def boot(definition, monkeypatch):
     monkeypatch.setattr(domain_type, 'resume', resume, raising=False)
 
     def capture(value, current):
-        assert current is domain and state['cpu'] == 3
+        assert current is domain and state['cpu'] == creation_state(value)
         assert definitions.read(operation)['boot']['phase'] == 'start_requested'
         reference = creation_reference(birth, uri=state['uri'], persistent_xml=xml, live_xml=xml, process=process)
         record = dict(birth=deepcopy(birth), process=deepcopy(process), uid=1001, gid=1001,
@@ -99,6 +100,12 @@ def boot(definition, monkeypatch):
         return dict(reference=reference, process_record=record)
 
     driver = VMBootDriver(definitions, source=Source(), capture_started=capture, observer=observe)
+    # These regression cases exercise authentic pre-ordinary-start records.
+    # Native-factory tests use the current driver, and new ordinary cases below
+    # restore its current intent builder explicitly.
+    def historical(value):
+        result=VMBootDriver._new_boot(value);result.pop('start_mode');return result
+    driver._new_boot=historical
     return driver, operation, state, process, original
 
 
@@ -298,3 +305,23 @@ def test_crash_after_start_intent_never_repeats_start(boot, monkeypatch):
     assert driver.definitions.read(operation)['boot']['phase'] == 'start_requested'
     with pytest.raises(Conflict, match='not repeated'):driver.apply(operation)
     assert state['starts'] == 0 and state['resumes'] == 0
+
+
+def test_ordinary_start_persists_mode_and_process_without_pause_or_resume(boot):
+    driver,operation,state,_,_=boot
+    driver._new_boot=VMBootDriver._new_boot
+    result=driver.apply(operation)
+    assert result['boot']['start_mode']=='ordinary' and result['boot']['phase']=='running'
+    assert result['boot']['process_record'] is not None and result['boot']['activation_ack']['active']
+    assert state['starts']==1 and state['resumes']==0 and state['cpu']==1
+    assert driver.apply(operation)==result and state['starts']==1 and state['resumes']==0
+
+
+def test_lost_ordinary_start_is_never_reinterpreted_as_paused_or_reissued(boot):
+    driver,operation,state,_,_=boot;driver._new_boot=VMBootDriver._new_boot
+    state['lost_start']=True
+    with pytest.raises(OSError,match='lost start'):driver.apply(operation)
+    original=driver.definitions.read(operation)
+    assert original['boot']['phase']=='start_requested' and original['boot']['start_mode']=='ordinary'
+    with pytest.raises(Conflict,match='uncertain'):driver.apply(operation)
+    assert state['starts']==1 and state['resumes']==0

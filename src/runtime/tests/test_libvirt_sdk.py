@@ -326,8 +326,8 @@ def test_readonly_uuid_query_still_rejects_mismatched_response(case):
         with pytest.raises(Conflict,match='UUID'):domain.UUIDString()
 
 
-@pytest.mark.parametrize('flags', [0, 2, True])
-def test_unpaused_start_refused(case, flags):
+@pytest.mark.parametrize('flags', [2, True])
+def test_unqualified_start_flags_refused(case, flags):
     with case.connect(False) as connection:
         with pytest.raises(RuntimeErrorBase, match='pause'):connection.lookupByUUIDString(UUID).createWithFlags(flags)
     assert not any(call[0] == 'start' for call in case.calls)
@@ -377,10 +377,10 @@ def test_original_managed_save_and_once_getters_remain_readonly_and_scoped(case)
 
 
 @pytest.mark.parametrize('flags',[1,5,0,2,4,8,9,13,True])
-def test_start_boundary_allows_only_paused_and_optional_cache_bypass(case,flags):
+def test_start_boundary_allows_ordinary_or_paused_with_optional_cache_bypass(case,flags):
     with case.connect(readonly=False) as connection:
         domain=connection.lookupByUUIDString(UUID)
-        if type(flags) is int and flags in (1,5):
+        if type(flags) is int and flags in (0,1,5):
             domain.createWithFlags(flags)
             assert ('start',flags) in case.calls
         else:

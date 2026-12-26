@@ -1,0 +1,15 @@
+id: 20261226-000401-preserve-the-original-qemu-creation-rece
+type: bugfix
+title: Preserve the original QEMU creation receipt reader in the native boot factory
+description: Pass the existing QEMU creation capability directly to the boot controller
+  so explicit recovery can read its authenticated completed receipt after a lost response.
+  Preserve original start intent, QMP and process correlation; never reissue an uncertain
+  creation or query.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

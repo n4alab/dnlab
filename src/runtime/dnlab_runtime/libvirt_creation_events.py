@@ -1,4 +1,4 @@
-"""Bind a paused-creation QMP request to the original received start event.
+"""Bind a creation QMP request to the original received start event.
 
 The callback's libvirt incarnation ID is never a host PID. Old raw events
 without that ID remain history; no current-domain lookup can fill the gap.
@@ -12,6 +12,7 @@ from .libvirt_observer import xml_fingerprint
 from .manifest import fingerprint, canonical
 from .vm_template import fields, require
 from .vm_managed_save import started_event
+from .vm_boot import creation_state
 
 
 class LibvirtCreationEvents:
@@ -70,8 +71,8 @@ class LibvirtCreationEvents:
                 'original declared boot or restore event required')
         domain=self.source.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
         require(domain.UUIDString()==value['birth']['uuid'] and domain.ID()==event['domain_id']
-                and domain.isActive()==1 and domain.isPersistent()==1 and domain.state(0)[0]==3,
-                'paused domain differs from the original start event')
+                and domain.isActive()==1 and domain.isPersistent()==1 and domain.state(0)[0]==creation_state(value),
+                'domain differs from the original start event')
         for sequence in source['initial'].values():
             if sequence is not None:
                 require(self._event(source,sequence)['domain_id']==event['domain_id'], 'boot notifications mix domain incarnations')
@@ -81,9 +82,11 @@ class LibvirtCreationEvents:
         text=ET.fromstring(persistent).findtext('vcpu')
         require(isinstance(text,str) and text.isdecimal() and str(int(text))==text and 1<=int(text)<=256,
                 'qualified initial CPU count required')
-        require(domain.ID()==event['domain_id'] and domain.state(0)[0]==3, 'original creation changed during event observation')
-        return dict(birth=deepcopy(value['birth']),source_id=source['id'],persistent_sha256=persistent_sha256,
+        require(domain.ID()==event['domain_id'] and domain.state(0)[0]==creation_state(value), 'original creation changed during event observation')
+        query=dict(birth=deepcopy(value['birth']),source_id=source['id'],persistent_sha256=persistent_sha256,
                     live_sha256=live_sha256,domain_id=event['domain_id'],expected_cpus=int(text))
+        if creation_state(value)==1:query['cpu_state']=1
+        return query
 
     @staticmethod
     def _request(anchor):return dict(**deepcopy(anchor['query']),creation_sha256=fingerprint(anchor))

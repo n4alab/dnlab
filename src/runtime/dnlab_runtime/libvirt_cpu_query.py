@@ -1,4 +1,4 @@
-"""One fixed, journaled QMP query for an acknowledged paused creation.
+"""One fixed, journaled QMP query for an acknowledged original creation.
 
 libvirt marks custom-monitor use and saves domain status even for this query.
 This is not an effect-free read. No HMP/command input or automatic resend is
@@ -84,7 +84,10 @@ class PausedCPUQuery:
             return self._observed_snapshot(request)
 
     def _observed_snapshot(self,request):
-        fields(request,('birth','source_id','creation_sha256','persistent_sha256','live_sha256','domain_id','expected_cpus'), 'original paused query request')
+        keys=('birth','source_id','creation_sha256','persistent_sha256','live_sha256','domain_id','expected_cpus')
+        fields(request,(*keys,'cpu_state') if 'cpu_state' in request else keys, 'original creation query request')
+        state=request.get('cpu_state',3)
+        require(type(state) is int and state in (1,3), 'original creation CPU state required')
         validate_birth(request['birth'])
         require(isinstance(request['source_id'],str) and re.fullmatch('[0-9a-f]{32}',request['source_id'])
                 and all(digest(request[key]) for key in ('creation_sha256','persistent_sha256','live_sha256'))
@@ -98,7 +101,7 @@ class PausedCPUQuery:
         require(self.connection.getURI()=='qemu:///session', 'original dedicated session required')
         domain=self.connection.lookupByUUIDString(request['birth']['uuid'])
         require(domain.ID()==request['domain_id'] and domain.isActive()==1 and domain.isPersistent()==1
-                and domain.state(0)[0]==3, 'original acknowledged creation is not paused')
+                and domain.state(0)[0]==state, 'original acknowledged creation CPU state differs')
         persistent,live=domain.XMLDesc(2),domain.XMLDesc(0)
         require(xml_fingerprint(persistent,request['birth'])==request['persistent_sha256']
                 and xml_fingerprint(live,request['birth'])==request['live_sha256']

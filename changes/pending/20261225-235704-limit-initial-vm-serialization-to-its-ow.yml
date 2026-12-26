@@ -1,0 +1,16 @@
+id: 20261225-235704-limit-initial-vm-serialization-to-its-ow
+type: change
+title: Limit initial VM serialization to its own workload and shared boundaries
+description: Reuse the existing kernel execution gate per lab and node during initial
+  startup and boot. Keep common gates for atomic reservation, lab fence plus native
+  start, metadata publication and shared event transactions; release the global gate
+  during independent lifecycle progression. Dedicated session observations remain
+  thread local and uncertain operations remain one-shot.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -281,7 +281,7 @@ class SessionWriterCensus:
                             and record['gid']==session['gid'] and isinstance(reference,dict)
                             and reference.get('birth')==record['birth']
                             and reference.get('uri')==session['uri']
-                            and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
+                            and boot.get('phase') in ('paused','started','activation_requested','monitored_paused','resume_requested','running')
                             and reference.get('process_sha256')==fingerprint(record['process']),
                             'original QEMU writer receipt required')
                     if value['phase']=='retired':self._retired_absence(value);result=[]
@@ -336,7 +336,7 @@ class SessionWriterCensus:
                     and record['gid']==session['gid'] and isinstance(reference,dict)
                     and reference.get('birth')==record['birth']
                     and reference.get('uri')==session['uri']
-                    and boot.get('phase') in ('paused','activation_requested','monitored_paused','resume_requested','running')
+                    and boot.get('phase') in ('paused','started','activation_requested','monitored_paused','resume_requested','running')
                     and reference.get('process_sha256')==fingerprint(record['process']),
                     'original unique QEMU writer receipt required')
             if value['phase']=='retired':

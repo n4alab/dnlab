@@ -39,7 +39,7 @@ def test_factory_reuses_original_boot_and_one_creation_receipt(factory):
     assert result['boot']['process_record']['process']['boot_id'] == e.policy['boot_id']
     assert driver.apply(operation) == result
     assert e.p.control == dict(queries=1,correlations=1)
-    assert e.p.events.state['starts'] == e.p.events.state['resumes'] == 1
+    assert e.p.events.state['starts'] == 1 and e.p.events.state['resumes'] == 0
     assert e.state['checks'] > 1
 
 
@@ -71,14 +71,14 @@ def test_lost_query_reply_is_not_reissued_by_factory(factory):
 
 
 @pytest.mark.parametrize('conflict',[False,True])
-def test_persistent_taps_are_verified_on_original_paused_qemu_before_resume(factory,conflict):
+def test_persistent_taps_are_verified_on_original_running_qemu_before_publication(factory,conflict):
     from dnlab_runtime.vm_taps import PersistentVMTaps
     from dnlab_runtime.manifest import Conflict
     e=factory;seen=[]
     class PausedTaps(PersistentVMTaps):
         def __init__(self):self.definitions=e.p.driver.definitions
         def verify_attachment(self,value):
-            assert value['boot']['phase']=='monitored_paused'
+            assert value['boot']['phase']=='activation_requested' and value['boot']['start_mode']=='ordinary'
             assert e.p.events.state['resumes']==0
             seen.append(value['boot']['source_id'])
             if conflict:raise Conflict('original persistent TAP changed')
@@ -89,5 +89,21 @@ def test_persistent_taps_are_verified_on_original_paused_qemu_before_resume(fact
         assert e.p.events.state['starts']==1 and e.p.events.state['resumes']==0
     else:
         assert driver.apply(e.p.events.operation)['boot']['phase']=='running'
-        assert e.p.events.state['starts']==e.p.events.state['resumes']==1
+        assert e.p.events.state['starts']==1 and e.p.events.state['resumes']==0
     assert len(seen)==1
+
+
+def test_ordinary_creation_recovery_reuses_saved_process_without_query_or_start(factory,monkeypatch):
+    e=factory;driver=e.driver(e.p.events.operation);save=e.driver.creation._save;lost=[]
+    def completed(record):
+        save(record)
+        if record['phase']=='completed' and not lost:
+            lost.append(True);raise OSError('lost ordinary process publication')
+    monkeypatch.setattr(e.driver.creation,'_save',completed)
+    with pytest.raises(OSError,match='ordinary process publication'):driver.apply(e.p.events.operation)
+    assert e.p.events.state['cpu']==1 and e.p.events.state['resumes']==0
+    saved=driver.recover_creation(e.p.events.operation)
+    assert saved['boot']['phase']=='started' and saved['boot']['start_mode']=='ordinary'
+    assert driver.apply(e.p.events.operation)['boot']['phase']=='running'
+    assert e.p.control==dict(queries=1,correlations=1)
+    assert e.p.events.state['starts']==1 and e.p.events.state['resumes']==0

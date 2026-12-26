@@ -87,6 +87,8 @@ def handed(local, monitor_case, definition, monkeypatch):
     handoff.prepare(operation)
     driver = _QualifiedBoot(definitions,prerequisites=lambda:None,handoff=handoff,
         source=base.source,capture_started=base.capture_started,observer=base.observer)
+    # Keep historical paused handoff faults distinct from ordinary cold-start.
+    driver._new_boot=base._new_boot
     yield SimpleNamespace(handoff=handoff,driver=driver,operation=operation,state=state,
                           boot=boot_state,events=events,devices=devices,control=control,taps=taps)
 
@@ -377,3 +379,14 @@ def test_reobserved_endpoint_refuses_changed_owned_resource(handed,fault):
     with pytest.raises(RuntimeErrorBase):current.taps.observe(e.operation)
     assert e.boot['starts']==e.boot['resumes']==1
     monitor.close()
+
+
+def test_ordinary_start_acquires_original_tap_queues_without_cpu_resume(handed):
+    from dnlab_runtime.vm_boot import VMBootDriver
+    e=handed;e.driver._new_boot=VMBootDriver._new_boot
+    original=deepcopy(e.taps.read(e.operation))
+    result=e.driver.apply(e.operation)
+    assert result['boot']['start_mode']=='ordinary' and result['boot']['phase']=='running'
+    assert e.handoff.read(e.operation)['phase']=='acquired'
+    assert e.taps.read(e.operation)==original and all(d._fd is None for d in e.devices)
+    assert e.boot['starts']==1 and e.boot['resumes']==0 and e.boot['cpu']==1

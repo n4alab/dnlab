@@ -356,15 +356,17 @@ class VMTapHandoff:
             if value['phase'] == 'acquired':
                 require(value['acquisition'] == proof, 'original QEMU TAP acquisition changed')
                 return value
-            require(definition['boot']['phase'] == 'monitored_paused'
-                    and self.definitions.connection.lookupByUUIDString(value['birth']['uuid']).state(0)[0] == 3,
-                    'original monitored paused QEMU required before acquisition commit')
+            from .vm_boot import creation_state
+            state=creation_state(definition)
+            require(definition['boot']['phase'] == ('activation_requested' if state==1 else 'monitored_paused')
+                    and self.definitions.connection.lookupByUUIDString(value['birth']['uuid']).state(0)[0] == state,
+                    'original monitored QEMU required before acquisition commit')
             with self.journal.transaction():
                 self._full(value)
                 require(self._descriptors(value,self.definitions.read(operation)) == proof,
                         'original QEMU TAP set changed before acquisition commit')
-                require(self.definitions.connection.lookupByUUIDString(value['birth']['uuid']).state(0)[0] == 3,
-                        'original QEMU must remain paused before acquisition commit')
+                require(self.definitions.connection.lookupByUUIDString(value['birth']['uuid']).state(0)[0] == state,
+                        'original QEMU state changed before acquisition commit')
                 value.update(phase='acquired',acquisition=proof);self._save(value)
             return self.read(operation)
 
@@ -581,9 +583,12 @@ class ReobservedTapEndpoints:
 
     def acquire(self, operation):
         value=self._source(operation);definition=self.definitions.read(operation)
-        require(definition!=self.original and definition['boot']['phase']=='monitored_paused'
-                and self.definitions.connection.lookupByUUIDString(definition['birth']['uuid']).state(0)[0]==3,
-                'original reconciled QEMU must remain monitored paused')
+        from .vm_boot import creation_state
+        state=creation_state(definition)
+        require(definition!=self.original
+                and definition['boot']['phase']==('activation_requested' if state==1 else 'monitored_paused')
+                and self.definitions.connection.lookupByUUIDString(definition['birth']['uuid']).state(0)[0]==state,
+                'original reconciled QEMU creation state differs')
         proof=self._descriptors(value,definition)
         if value['phase']=='acquired':
             require(value['acquisition']==proof,'current QEMU queue acquisition differs');return value

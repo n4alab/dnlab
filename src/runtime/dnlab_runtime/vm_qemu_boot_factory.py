@@ -40,6 +40,10 @@ class _QualifiedBoot(VMBootDriver):
         if self.handoff is not None:self.handoff.acquire(value['birth']['creator_operation_id'])
         if self.persistent_taps is not None:self.persistent_taps.verify_attachment(value)
 
+    def _before_running(self, value):
+        if self.handoff is not None:self.handoff.acquire(value['birth']['creator_operation_id'])
+        if self.persistent_taps is not None:self.persistent_taps.verify_attachment(value)
+
     def _before_exit_publication(self, value):
         if self.handoff is not None:self.handoff.drain_for_exit(value['birth']['creator_operation_id'])
 
@@ -97,7 +101,7 @@ class VMQEMUBootFactory:
             policy_for=self._policy,correlator=correlator,process_factory=process_factory)
         self.driver = _QualifiedBoot(definitions,prerequisites=self._guard,handoff=handoff,
                                      persistent_taps=persistent_taps,source=source,
-                                     capture_started=self._capture,observer=self.observer,
+                                     capture_started=self.creation,observer=self.observer,
                                      managed_save_observer=managed_save_observer)
 
     def _guard(self):
@@ -113,10 +117,6 @@ class VMQEMUBootFactory:
                 and ET.fromstring(value['xml']).findtext('devices/emulator') == self.qemu['path'],
                 'VM emulator or host differs from qualified QEMU profile')
         return deepcopy(self.policy)
-
-    def _capture(self, value, domain):
-        self._policy(value,None)
-        return self.creation(value,domain)
 
     def __call__(self, operation):
         value = self.definitions.read(operation)

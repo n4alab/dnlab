@@ -110,7 +110,8 @@ def event_boot(boot,monkeypatch):
         state['armed']=True
         result=start(self,flags)
         if not control['omit_started']:
-            feed.emit(2,0);feed.emit(3,0)
+            feed.emit(2,0)
+            if flags&1:feed.emit(3,0)
         return result
     def resumed(self):
         result=resume(self);feed.emit(4,0);return result

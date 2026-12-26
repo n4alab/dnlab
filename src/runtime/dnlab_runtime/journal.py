@@ -85,6 +85,13 @@ class Journal:
                 self.db.execute("ROLLBACK")
                 raise
 
+    def vm_execution_lock(self, birth):
+        """Reuse the kernel gate for one VD; shared mutations keep their gate."""
+        from .execution import execution_gate
+        identifier(birth['lab_id'],'lab_id');identifier(birth['node_id'],'node_id')
+        return execution_gate(self.execution_lock.path.parent,
+                              workload=fingerprint([birth['lab_id'],birth['node_id']]))
+
     def close(self):
         with self.lock:
             self.db.close()

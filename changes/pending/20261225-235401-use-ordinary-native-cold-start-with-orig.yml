@@ -1,0 +1,16 @@
+id: 20261225-235401-use-ordinary-native-cold-start-with-orig
+type: change
+title: Use ordinary native cold start with original process and event correlation
+description: New cold-start intents persist ordinary running startup and use libvirt
+  flags zero. Preserve pre-registered lifecycle events, durable start intent, QMP
+  kernel process correlation and original TAP attachment before publication. Keep
+  paused managed-save restore and historical paused intents unchanged; uncertain starts
+  are never replayed.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

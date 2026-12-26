@@ -430,15 +430,15 @@ def test_explicit_cold_host_restart_preserves_disks_and_never_discards_ram(inter
     assert e.e.state['starts']==e.e.state['resumes']==1
 
 
-def test_cold_host_restart_uses_booted_events_and_one_paused_start(interrupted,monkeypatch):
+def test_cold_host_restart_uses_booted_events_and_one_ordinary_start(interrupted,monkeypatch):
     e=interrupted;e.e.state['managed_save']=0;e.observed['managed_save']=None
     value=prepare_host_restore(e.driver,e.e.operation,'f'*32,previous_session=e.previous,
                               observe=lambda value:deepcopy(e.observed),cold_boot=True)
     state=e.e.state;e.e.process.update(boot_id=CURRENT_BOOT,pid=2345,start_ticks=7890)
     def start(self,flags):
-        assert flags==1 and state['cpu']==5
-        self.active=1;state.update(cpu=3,starts=state['starts']+1)
-        e.feed.emit(2,0);e.feed.emit(3,0)
+        assert flags==0 and state['cpu']==5
+        self.active=1;state.update(cpu=1,starts=state['starts']+1)
+        e.feed.emit(2,0)
         return 0
     def resume(self):
         assert state['cpu']==3
@@ -448,5 +448,5 @@ def test_cold_host_restart_uses_booted_events_and_one_paused_start(interrupted,m
     monkeypatch.setattr(type(e.domain),'resume',resume)
     running=e.driver.apply(e.e.operation)
     assert running['boot']['phase']=='running' and 'managed_save' not in running['boot']
-    assert state['starts']==state['resumes']==2
+    assert state['starts']==2 and state['resumes']==1
     assert e.driver.apply(e.e.operation)==running

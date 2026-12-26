@@ -378,7 +378,7 @@ def prepare_host_restore(driver, operation, request_id, *, previous_session, obs
                     'original persistent resource journal differs')
         boundary=driver.source.host_restore_boundary(deepcopy(old),deepcopy(observed))
         fresh=driver._new_boot(old)
-        if saved is not None:fresh['managed_save']=deepcopy(saved)
+        if saved is not None:fresh.update(start_mode='paused',managed_save=deepcopy(saved))
         value=deepcopy(old)
         value['host_restore']=dict(request_id=request_id,original=deepcopy(old),
             previous_session=deepcopy(previous_session),current_session=deepcopy(current),

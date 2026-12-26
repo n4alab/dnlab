@@ -1,4 +1,4 @@
-"""Initial VM boot with paused CPUs, durable process proof and event activation.
+"""Native VM boot with durable process proof and original event activation.
 
 Mandatory providers must qualify the original event source and newly created
 QEMU incarnation. No defaults open libvirt or discover/adopt a running domain.
@@ -14,8 +14,20 @@ from .manifest import Conflict, fingerprint
 from .qemu_process import validate_process_record
 from .vm_template import fields, require
 
-PHASES = {'prepared', 'arming_requested', 'armed', 'start_requested', 'paused',
+PHASES = {'prepared', 'arming_requested', 'armed', 'start_requested', 'paused', 'started',
           'activation_requested', 'monitored_paused', 'resume_requested', 'running'}
+
+
+def creation_state(value):
+    """The durable original intent selects cold running or paused restore.
+
+    Historical intents without this field retain their original paused
+    protocol. They must never be reinterpreted after a lost start response.
+    """
+    boot=value['boot'];mode=boot.get('start_mode','paused')
+    require(mode in ('ordinary','paused') and not (mode=='ordinary' and 'managed_save' in boot),
+            'original VM creation mode differs')
+    return 1 if mode=='ordinary' else 3
 
 
 class VMBootDriver:
@@ -34,6 +46,9 @@ class VMBootDriver:
     def _before_resume(self, value):
         """Optional backend capability hook; CPU resume follows full checks."""
 
+    def _before_running(self, value):
+        """Verify native attachments after ordinary start, without CPU control."""
+
     def _before_exit_publication(self, value):
         """Drain backend events before shutdown enters its SQL transaction."""
 
@@ -48,13 +63,18 @@ class VMBootDriver:
         return {'phase': 'prepared', 'source_id': uuid.uuid4().hex,
             'definition_sha256': fingerprint([value['request_fingerprint'], value['ack']]),
             'source_ack': None, 'reference': None, 'process_record': None, 'activation_ack': None,
-            'error_type': '', 'recovery_required': False}
+            'error_type': '', 'recovery_required': False, 'start_mode': 'ordinary'}
 
     def _boot(self, value):
         boot = value['boot']
         keys = ('phase', 'source_id', 'definition_sha256', 'source_ack', 'reference', 'process_record',
                 'activation_ack', 'error_type', 'recovery_required')
-        fields(boot, (*keys, 'managed_save') if 'managed_save' in boot else keys, 'VM boot journal')
+        fields(boot, (*keys,*[k for k in ('managed_save','start_mode') if k in boot]), 'VM boot journal')
+        state=creation_state(value)
+        require(boot.get('start_mode')!='paused' or 'managed_save' in boot,
+                'new paused start requires explicit managed-save restore')
+        require(state!=1 or boot['phase'] not in ('paused','monitored_paused','resume_requested'),
+                'ordinary VM start cannot enter paused resume protocol')
         if 'managed_save' in boot:
             from .vm_managed_save import validate_restore_proof
             validate_restore_proof(boot['managed_save'], value)
@@ -65,7 +85,7 @@ class VMBootDriver:
                 and re.fullmatch(r'[0-9a-f]{32}', boot['source_id'])
                 and boot['definition_sha256'] == fingerprint([value['request_fingerprint'], value['ack']])
                 and type(boot['recovery_required']) is bool, 'original VM boot intent differs')
-        if boot['phase'] in ('paused', 'activation_requested', 'monitored_paused', 'resume_requested', 'running'):
+        if boot['phase'] in ('paused', 'started', 'activation_requested', 'monitored_paused', 'resume_requested', 'running'):
             self._process_record(value, boot['reference'], boot['process_record'])
         else:
             require(boot['reference'] is None and boot['process_record'] is None, 'unexpected early VM process receipt')
@@ -138,7 +158,7 @@ class VMBootDriver:
         boot can only replay this same prepared save, never replace its proof.
         """
         from .vm_managed_save import validate_restore_proof
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value = self.definitions.read(operation_id)
             validate_restore_proof(saved, value)
             self._check(value)
@@ -151,7 +171,7 @@ class VMBootDriver:
             require(saved['definition_sha256'] == fingerprint(value),
                     'managed-save proof belongs to another definition checkpoint')
             candidate = deepcopy(value)
-            candidate['boot'] = dict(self._new_boot(value), managed_save=deepcopy(saved))
+            candidate['boot'] = dict(self._new_boot(value), start_mode='paused', managed_save=deepcopy(saved))
             self._inactive(candidate)
             with self.journal.transaction():
                 require(self.definitions.read(operation_id) == value,
@@ -161,9 +181,13 @@ class VMBootDriver:
             return self.definitions.read(operation_id)
 
     def prepare(self, operation_id):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value = self.definitions.read(operation_id)
-            self._check(value)
+            # Saving an intent allocates no resource. Fresh physical admission
+            # belongs to the actual start after that intent is durable. A
+            # running/recovery replay has no later start boundary, so retain
+            # its complete original-resource observation here.
+            self._check(value,resources=value.get('boot',{}).get('phase') in ('running','resume_requested'))
             if 'boot' in value:
                 self._boot(value)
                 return value
@@ -184,7 +208,7 @@ class VMBootDriver:
                 'explicit original restart request token required')
         require(all(callable(getattr(self.source,name,None)) for name in ('restart_boundary','commit_restart')),
                 'original restart-aware event source required')
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value=self.definitions.read(operation_id);self._boot(value);self._check(value)
             history=value.get('boot_history',[])
             require(type(history) is list,'original boot history differs')
@@ -227,7 +251,7 @@ class VMBootDriver:
             return self.definitions.read(operation_id)
 
     def _advance(self, operation_id, before, after, *, validate=None, **updates):
-        with self.journal.transaction():
+        with self.journal.execution_lock, self.journal.transaction():
             value = self.definitions.read(operation_id); boot = self._boot(value)
             self.definitions._fence(value)
             if boot['phase'] != before:raise Conflict('VM boot checkpoint changed')
@@ -277,7 +301,7 @@ class VMBootDriver:
 
     def _error(self, operation_id, error):
         # Persist uncertainty even when the lab fence now blocks mutations.
-        with self.journal.transaction():
+        with self.journal.execution_lock, self.journal.transaction():
             value = self.definitions.read(operation_id); boot = self._boot(value)
             if boot['phase'] != 'running':
                 boot.update(error_type=type(error).__name__, recovery_required=True)
@@ -289,7 +313,7 @@ class VMBootDriver:
         This explicit path never arms/activates a source, starts a VM or resumes
         CPUs. An absent original receipt or lost collector stays uncertain.
         """
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value=self.definitions.read(operation_id);stage=self._boot(value)['phase']
             require(stage in ('arming_requested','activation_requested'), 'uncertain original event checkpoint required')
             try:
@@ -306,26 +330,29 @@ class VMBootDriver:
                     self._check(value);self._inactive(value);self._source_ack(value)
                 else:
                     self._source_ack(value);self._observer(value)(value['birth'])
-                    require(self._domain(value).state(0)[0]==3, 'original VM is not paused during monitor recovery')
+                    state=creation_state(value)
+                    require(self._domain(value).state(0)[0]==state, 'original VM state differs during monitor recovery')
                     ack=recover(deepcopy(value))
                     candidate=deepcopy(value);candidate['boot']['activation_ack']=ack
                     self._activation(candidate)
-                    value=self._advance(operation_id,stage,'monitored_paused',activation_ack=ack)
-                    self._instance(value,3)
+                    if state==1:self._before_running(value)
+                    value=self._advance(operation_id,stage,'running' if state==1 else 'monitored_paused',activation_ack=ack)
+                    self._instance(value,state)
                 return value
             except Exception as error:
                 self._error(operation_id,error)
                 raise
 
     def recover_creation(self, operation_id):
-        """Recover a saved original paused-process receipt, without start/resume."""
-        with self.journal.execution_lock:
+        """Recover a saved original process receipt, without start/resume."""
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value=self.definitions.read(operation_id)
             require(self._boot(value)['phase']=='start_requested', 'original uncertain creation checkpoint required')
             try:
                 self._check(value,resources=False);self._source_ack(value)
                 domain=self._domain(value)
-                require(domain.state(0)[0]==3, 'original creation is not paused during receipt recovery')
+                state=creation_state(value)
+                require(domain.state(0)[0]==state, 'original creation state differs during receipt recovery')
                 self._restored(value, domain)
                 recover=getattr(self.capture_started,'read_original',None)
                 require(callable(recover), 'qualified original creation receipt reader required')
@@ -337,17 +364,17 @@ class VMBootDriver:
                         and reference['persistent_sha256']==value['ack']['persistent_sha256'], 'original creation recovery differs')
                 self.observer(deepcopy(reference),deepcopy(record))(value['birth'])
                 self._check(value,resources=False);self._source_ack(value)
-                require(domain.state(0)[0]==3, 'original guest ran before recovered durable proof')
+                require(domain.state(0)[0]==state, 'original guest state changed during recovered proof')
                 def validate(candidate):
                     self._check(candidate)
                     self._observer(candidate)(candidate['birth'])
-                    require(self._domain(candidate).state(0)[0]==3,
-                            'original guest ran before creation publication')
+                    require(self._domain(candidate).state(0)[0]==state,
+                            'original guest state changed before creation publication')
                     self.definitions._fence(candidate)
-                value=self._advance(operation_id,'start_requested','paused',validate=validate,
+                value=self._advance(operation_id,'start_requested','started' if state==1 else 'paused',validate=validate,
                                     reference=reference,process_record=record)
                 self._check(value);self._source_ack(value);self._observer(value)(value['birth'])
-                require(self._domain(value).state(0)[0]==3, 'original recovered creation is not paused')
+                require(self._domain(value).state(0)[0]==state, 'original recovered creation state differs')
                 return value
             except Exception as error:
                 self._error(operation_id,error)
@@ -360,7 +387,7 @@ class VMBootDriver:
         resume CPUs; apply subsequently uses its existing one-shot resume.
         """
         require(callable(verify_previous_exit), 'original collector exit verifier required')
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']), self.journal.execution_lock:
             value = self.definitions.read(operation_id)
             require(self._boot(value)['phase'] == 'paused' and value.get('retirement') is None,
                     'original never-resumed paused checkpoint required')
@@ -370,7 +397,7 @@ class VMBootDriver:
             return self.source.reobserve_paused(value, verify_previous_exit=verify_previous_exit)
 
     def apply(self, operation_id):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation_id)['birth']):
             self.prepare(operation_id)
             try:
                 while True:
@@ -395,9 +422,16 @@ class VMBootDriver:
                         # Libvirt's bypass-cache wrapper supplies a pipe for saved RAM.
                         # QEMU 11 no longer accepts a regular file via migrate-incoming fd:.
                         # Keep CPUs paused; never discard the save or reset NVRAM.
-                        flags = 1 | (4 if 'managed_save' in boot else 0)
-                        require(domain.createWithFlags(flags) == 0, 'paused VM start did not complete')
-                        require(domain.state(0)[0] == 3, 'new VM did not start with CPUs paused')
+                        state=creation_state(value)
+                        flags = (1 if state==3 else 0) | (4 if 'managed_save' in boot else 0)
+                        # The common gate covers the shared lab fence and the
+                        # native start request, not process correlation, event
+                        # waiting or the rest of this VD's lifecycle.
+                        with self.journal.execution_lock:
+                            self._check(value,resources=False);self._source_ack(value)
+                            domain=self._inactive(value)
+                            require(domain.createWithFlags(flags) == 0, 'VM start did not complete')
+                        require(domain.state(0)[0] == state, 'new VM creation state differs')
                         self._restored(value, domain)
                         receipt = self.capture_started(deepcopy(value), domain)
                         fields(receipt, ('reference', 'process_record'), 'original paused creation receipt')
@@ -407,19 +441,22 @@ class VMBootDriver:
                                 and reference['persistent_sha256'] == value['ack']['persistent_sha256'], 'original paused creation proof differs')
                         self.observer(deepcopy(reference), deepcopy(record))(value['birth'])
                         self._source_ack(value)
-                        require(domain.state(0)[0] == 3, 'guest CPUs ran before durable proof')
-                        self._advance(operation_id, 'start_requested', 'paused', reference=reference, process_record=record)
-                    elif stage == 'paused':
+                        require(domain.state(0)[0] == state, 'guest creation state changed before durable proof')
+                        self._advance(operation_id, 'start_requested', 'started' if state==1 else 'paused', reference=reference, process_record=record)
+                    elif stage in ('paused','started'):
                         self._source_ack(value)
                         self._observer(value)(value['birth'])
-                        require(self._domain(value).state(0)[0] == 3, 'VM is not paused before event activation')
+                        require(self._domain(value).state(0)[0] == creation_state(value), 'VM creation state changed before event activation')
                         self._restored(value, self._domain(value))
                         value = self._advance(operation_id, stage, 'activation_requested')
                         self._check(value,resources=False); self._source_ack(value)
                         ack = self.source.activate(deepcopy(value))
                         candidate = deepcopy(value); candidate['boot']['activation_ack'] = ack
                         self._activation(candidate)
-                        self._advance(operation_id, 'activation_requested', 'monitored_paused', activation_ack=ack)
+                        if creation_state(value)==1:
+                            self._before_running(value)
+                            self._advance(operation_id,'activation_requested','running',activation_ack=ack)
+                        else:self._advance(operation_id, 'activation_requested', 'monitored_paused', activation_ack=ack)
                     elif stage == 'monitored_paused':
                         self._before_resume(value)
                         self._instance(value, 3)

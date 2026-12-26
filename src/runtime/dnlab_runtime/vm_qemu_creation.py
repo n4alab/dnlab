@@ -1,4 +1,4 @@
-"""Persist first QEMU process evidence before paused-boot CPU release.
+"""Persist first QEMU process evidence from the original start acknowledgement.
 
 The creator supplies a qualified query request and process policy from its
 original acknowledged start. No defaults infer them from a matching VM. Once
@@ -14,6 +14,7 @@ from .manifest import canonical, fingerprint
 from .qemu_creation_process import QEMUCreationProcess
 from .qemu_process import PinnedQEMUProcess, validate_process_record
 from .vm_template import fields, require
+from .vm_boot import creation_state
 
 
 class VMQEMUCreation:
@@ -52,7 +53,7 @@ class VMQEMUCreation:
         self.definitions._fence(value);self.definitions._session(value)
         domain=self.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
         require(domain.UUIDString()==value['birth']['uuid'] and domain.isActive()==1
-                and domain.isPersistent()==1 and domain.state(0)[0]==3, 'original QEMU creation must remain paused')
+                and domain.isPersistent()==1 and domain.state(0)[0]==creation_state(value), 'original QEMU creation state differs')
         return domain
 
     def _save(self,record):

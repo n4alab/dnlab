@@ -617,7 +617,9 @@ class PersistentVMTaps(VMTaps):
         with self.journal.execution_lock:
             value=self.read(operation)
             require(self._local(value)==definition and value['phase']=='retained'
-                    and definition['boot']['phase']=='monitored_paused'
+                    and (definition['boot']['phase']=='monitored_paused'
+                         or definition['boot'].get('start_mode')=='ordinary'
+                            and definition['boot']['phase']=='activation_requested')
                     and definition['boot']['process_record'] is not None,
                     'original monitored paused QEMU required for persistent TAP acquisition')
             names=sorted(item['spec']['tap']['name'] for item in value['items'])
