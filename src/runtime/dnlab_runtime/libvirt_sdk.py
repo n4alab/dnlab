@@ -77,6 +77,13 @@ class Domain:
         require(type(flags) is int and flags==0,'qualified managed-save XML flags required')
         return self._call('managedSaveGetXMLDesc',flags)
 
+    def managedSaveRemove(self, flags=0):
+        # Explicit retirement of authenticated saved RAM. This never starts
+        # the domain or removes its writable disk; callers retain the durable
+        # original request and reconcile uncertain responses without resend.
+        require(type(flags) is int and flags==0,'qualified managed-save removal flags required')
+        return self._call('managedSaveRemove',flags,mutate=True)
+
     def snapshotNum(self, flags=0):
         require(type(flags) is int and flags == 0, 'complete snapshot inventory required')
         return self._call('snapshotNum', flags)

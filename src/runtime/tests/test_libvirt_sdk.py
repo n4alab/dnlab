@@ -364,6 +364,21 @@ def test_loop_must_belong_to_the_same_sdk_before_open(case):
 
 
 
+def test_managed_save_removal_is_explicit_mutating_and_scoped(case):
+    case.domain.managedSaveRemove=lambda flags:case.calls.append(('remove-save',flags)) or 0
+    with case.connect(readonly=True) as connection:
+        with pytest.raises(RuntimeErrorBase):
+            connection.lookupByUUIDString(UUID).managedSaveRemove(0)
+    assert not any(row[0]=='remove-save' for row in case.calls)
+    with case.connect(readonly=False) as connection:
+        domain=connection.lookupByUUIDString(UUID)
+        for flags in (1,2,True):
+            with pytest.raises(RuntimeErrorBase,match='removal flags'):domain.managedSaveRemove(flags)
+        assert domain.managedSaveRemove(0)==0
+    assert [row for row in case.calls if row[0]=='remove-save']==[('remove-save',0)]
+    with pytest.raises(RuntimeErrorBase,match='expired'):domain.managedSaveRemove(0)
+
+
 def test_original_managed_save_and_once_getters_remain_readonly_and_scoped(case):
     case.domain.autostartOnce=lambda:0
     case.domain.managedSaveGetXMLDesc=lambda flags:XML if flags==0 else pytest.fail('unqualified XML flags')

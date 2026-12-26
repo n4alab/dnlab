@@ -85,7 +85,12 @@ class VMDirectoryRetirement:
                 and self.files._birth(self.directories._item(directory),operation) == value['file_birth']
                 and value['file_birth']['phase'] == 'durability_confirmed'
                 and value['file_birth']['proof'] == directory['proof'], 'original durable directory birth changed')
-        context = self.directories.observation_context(directory,expected)
+        if 'host_ended' in original:
+            history=original['host_ended']
+            require(self.directories.window.receipt['context']['boot_id']==history['previous_session']['daemon']['boot_id'],
+                    'original directory does not belong to the ended boot')
+            context=history['context']
+        else:context = self.directories.observation_context(directory,expected)
         require(self.directories.read_context() == self.window.receipt['context'] == context
                 and context['host_id'] == value['birth']['host_id'],
                 'original directory retirement context differs')

@@ -378,7 +378,8 @@ class PersistentVMTaps(VMTaps):
         row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',(operation,)).fetchone()
         require(row is not None, 'original persistent TAP intent missing')
         value=json.loads(row['payload']);definition=self.definitions.read(operation)
-        fields(value,('id','birth','definition_sha256','context','protocol','phase','items'),'persistent VM TAP set')
+        keys=('id','birth','definition_sha256','context','protocol','phase','items')
+        fields(value,(*keys,'host_ended') if 'host_ended' in value else keys,'persistent VM TAP set')
         require(value['protocol']==self.PROTOCOL and value['id']==operation
                 and value['birth']==definition['birth'] and row['domain_uuid']==value['birth']['uuid']
                 and value['definition_sha256']==definition['request_fingerprint']
@@ -404,6 +405,18 @@ class PersistentVMTaps(VMTaps):
                 or value['phase'] in ('removing','removed'), 'persistent TAP set phase differs')
         require(value['phase']!='removed' or all(item['phase']=='removed' for item in value['items']),
                 'persistent TAP removal incomplete')
+        if 'host_ended' in value:
+            ended=value['host_ended']
+            fields(ended,('retirement_id','retirement_sha256'),'host-ended TAP retirement')
+            row=self.journal.db.execute('SELECT payload,fingerprint FROM vm_definition_retirements WHERE id=?',
+                                        (ended['retirement_id'],)).fetchone()
+            require(row is not None, 'original host-ended domain retirement missing')
+            receipt=json.loads(row['payload'])
+            require(fingerprint(receipt)==row['fingerprint']==ended['retirement_sha256']
+                    and receipt['phase']=='retired' and receipt['birth']==value['birth']
+                    and receipt['host_ended']['previous_session']['daemon']['boot_id']==value['context']['boot_id']
+                    and receipt['host_ended']['context']['boot_id']!=value['context']['boot_id']
+                    and value['phase']=='removed', 'original host-ended TAP retirement differs')
         return value
 
     def _ready(self, value, item, proof):
@@ -637,6 +650,50 @@ class PersistentVMTaps(VMTaps):
             self.last_attachment=dict(boot_source_id=definition['boot']['source_id'],proof=deepcopy(proof))
             return deepcopy(self.last_attachment)
 
+    def _retire_ended_boot(self, value, retirement, receipt):
+        """Retire only old namespace claims; never delete a current link."""
+        from .vm_definition_retirement import HostEndedDefinitionRetirement
+        require(isinstance(retirement,HostEndedDefinitionRetirement),
+                'qualified host-ended definition retirement required')
+        history=receipt['host_ended'];operation=value['id']
+        binding=dict(retirement_id=receipt['id'],retirement_sha256=fingerprint(receipt))
+        current=history['context']
+        expected_context=dict(boot_id=current['boot_id'],**current['namespaces']['net'])
+        definition=deepcopy(receipt['definition'])
+        definition.update(phase='retired',retirement=dict(id=receipt['id'],definition_sha256=receipt['definition_sha256']))
+        def source():
+            retirement._source(receipt)
+            require(self.read(operation)==value and self.definitions.read(operation)==definition
+                    and self.read_context()==expected_context
+                    and value['context']['boot_id']==history['previous_session']['daemon']['boot_id']
+                    and value['context']['boot_id']!=current['boot_id'],
+                    'original ended-boot TAP owner or current context changed')
+            expected=set() if value['phase']=='removed' else {
+                (item['proof']['link']['ifindex'],item['spec']['tap']['name']) for item in value['items']}
+            actual={tuple(row) for row in self.journal.db.execute(
+                'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(operation,))}
+            require(actual==expected, 'original ended-boot TAP claims changed')
+            for item in value['items']:
+                claim=self.journal.db.execute('SELECT lab,node,operation_id FROM resources WHERE key=?',
+                    ('interface:'+item['spec']['tap']['name'],)).fetchone()
+                require(claim is not None and tuple(claim)==(value['birth']['lab_id'],value['birth']['node_id'],operation),
+                        'original ended-boot TAP reservation changed')
+        source()
+        if value['phase']=='removed':
+            require(value.get('host_ended')==binding, 'original ended-boot TAP retirement changed')
+            return value
+        require(value['phase']=='retained' and all(item['proof'] is not None for item in value['items'])
+                and all(self._bridge_masters(value,item) is None for item in value['items']),
+                'complete unlinked original TAP set required for ended-boot retirement')
+        with self.journal.transaction():
+            source()
+            value.update(phase='removed',host_ended=binding)
+            for item in value['items']:item['phase']='removed'
+            self.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(operation,))
+            self._save(value)
+            source()
+        return self.read(operation)
+
     def retire(self, operation, retirement, retirement_id):
         """Remove owned TAPs only after the existing domain retirement finished."""
         from .vm_definition_retirement import UnstartedDefinitionRetirement
@@ -646,6 +703,8 @@ class PersistentVMTaps(VMTaps):
             value=self.read(operation);receipt=retirement.read(retirement_id)
             require(receipt['phase']=='retired' and receipt['birth']==value['birth'],
                     'completed original domain retirement required before TAP removal')
+            if 'host_ended' in receipt:
+                return self._retire_ended_boot(value,retirement,receipt)
             definition=deepcopy(receipt['definition'])
             definition.update(phase='retired',retirement=dict(id=receipt['id'],
                 definition_sha256=receipt['definition_sha256']))

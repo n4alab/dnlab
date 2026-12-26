@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from .libvirt_observer import xml_fingerprint
 from .manifest import Conflict, canonical, fingerprint, identifier
 from .vm_definition import creation_acknowledgement
-from .vm_template import require
+from .vm_template import digest, fields, require
 
 
 class UnstartedDefinitionRetirement:
@@ -94,17 +94,23 @@ class UnstartedDefinitionRetirement:
             else:raise Conflict('original definition UUID or name is occupied')
 
     def _domain(self, value, *, held=True, absence=False):
-        from .vm_managed_save import host_restore_binding
         current=self.definitions.read(value['birth']['creator_operation_id'])
         # Admission is scoped to the original session and affected domain.
         # End the readonly scope before the SDK mutation, whose own guard
         # must independently confirm the session at the actual undefine.
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(current)):
+        with self.journal.execution_lock, self.definitions.session.readonly_observation(self._binding(current)):
             return self._observed_domain(value,held=held,absence=absence)
+
+    def _binding(self, current):
+        from .vm_managed_save import host_restore_binding
+        return host_restore_binding(current)
+
+    def _session(self, current):
+        return self.definitions._session(current)
 
     def _observed_domain(self, value, *, held=True, absence=False):
         current = self._source(value, held=held)
-        self.definitions._session(current)
+        self._session(current)
         original = value['definition']; ack = creation_acknowledgement(original)
         connection = self.definitions.connection
         try:domain = connection.lookupByUUIDString(ack['uuid'])
@@ -211,6 +217,103 @@ class UnstartedDefinitionRetirement:
             value['call_ack'] = {'return_code':0}
             with self.journal.transaction():self._save(value)
             return self._finish(value)
+
+
+class HostEndedDefinitionRetirement(UnstartedDefinitionRetirement):
+    """Retire a first cold start interrupted before its process receipt.
+
+    A different verified host boot ends the old incarnation. It is not a
+    guest shutdown receipt or permission to restart. The current native
+    session must independently prove the same persistent domain inactive.
+    """
+    def __init__(self, definitions, *, previous_session, context, read_context):
+        from .libvirt_postboot import context as validate_context
+        from .libvirt_session import DedicatedSession
+        validate_context(context)
+        require(callable(read_context), 'current host context reader required')
+        previous=DedicatedSession(definitions.session.profile,lambda:deepcopy(previous_session)).proof()
+        self.definitions=definitions
+        self.previous_session=previous
+        self.context,self.read_context=deepcopy(context),read_context
+        self.current_session=definitions.session.proof()
+        self.session_sha256=fingerprint(self.current_session)
+        self._live()
+        super().__init__(definitions)
+
+    def _live(self):
+        require(self.read_context()==self.context
+                and self.context['host_id']==self.definitions.session.profile['host_id']
+                and self.context['boot_id']==self.current_session['daemon']['boot_id']
+                and self.context['boot_id']!=self.previous_session['daemon']['boot_id'],
+                'different original host boot required for interrupted-start retirement')
+
+    def _history(self, original):
+        self._live()
+        boot=original.get('boot',{})
+        require(original['session_sha256']==fingerprint(self.previous_session)
+                and boot.get('phase')=='start_requested'
+                and boot.get('reference') is None and boot.get('process_record') is None
+                and boot.get('source_ack',{}).get('ready') is True
+                and 'managed_save' not in boot and not original.get('boot_history')
+                and original.get('host_restore') is None,
+                'original interrupted first cold start required; no shutdown invented')
+        self._source_acknowledgement(original)
+        return dict(host_ended=dict(previous_session=deepcopy(self.previous_session),
+            context=deepcopy(self.context),session_sha256=self.session_sha256,
+            boot_sha256=fingerprint(boot),guest_shutdown_verified=False))
+
+    def _validate_history(self, value):
+        from .libvirt_postboot import context as validate_context
+        history=value.get('host_ended');original=value['definition'];boot=original.get('boot',{})
+        fields(history,('previous_session','context','session_sha256','boot_sha256',
+                        'guest_shutdown_verified'),'host-ended original start')
+        validate_context(history['context'])
+        require(history['guest_shutdown_verified'] is False
+                and digest(history['session_sha256'])
+                and fingerprint(history['previous_session'])==original['session_sha256']
+                and history['previous_session']['daemon']['boot_id']!=history['context']['boot_id']
+                and history['context']['host_id']==original['birth']['host_id']
+                and history['boot_sha256']==fingerprint(boot)
+                and boot.get('phase')=='start_requested' and boot.get('process_record') is None
+                and boot.get('reference') is None and boot.get('source_ack',{}).get('ready') is True
+                and 'managed_save' not in boot and not original.get('boot_history')
+                and original.get('host_restore') is None and 'shutdown' not in value,
+                'original host-ended start history differs')
+        self._source_acknowledgement(original)
+
+    @staticmethod
+    def _source_acknowledgement(original):
+        boot=original['boot'];ack=boot['source_ack']
+        fields(ack,('source_id','collector_id','request_fingerprint','birth_sha256','ready'),
+               'original interrupted-start source acknowledgement')
+        require(boot.get('definition_sha256')==fingerprint([original['request_fingerprint'],original['ack']])
+                and ack.get('source_id')==boot.get('source_id')
+                and ack.get('request_fingerprint')==original['request_fingerprint']
+                and ack.get('birth_sha256')==fingerprint(original['birth'])
+                and all(isinstance(ack[k],str) and len(ack[k])==32
+                        and all(c in '0123456789abcdef' for c in ack[k]) for k in ('source_id','collector_id')),
+                'original interrupted-start source acknowledgement differs')
+
+    def _proof_history(self, value):
+        return dict(never_started=False,host_boot_ended=True,guest_shutdown_verified=False,
+                    host_ended_sha256=fingerprint(value['host_ended']))
+
+    def _source(self, value, *, held=True):
+        current=super()._source(value,held=held)
+        self._live()
+        require(value['host_ended']==self._history(value['definition'])['host_ended'],
+                'original interrupted-start retirement context changed')
+        return current
+
+    def _binding(self, current):
+        self._live()
+        return self.session_sha256
+
+    def _session(self, current):
+        self._live()
+        require(self.definitions.connection.getURI()==self.definitions.session.profile['uri'],
+                'current dedicated retirement session URI differs')
+        return self.definitions.session.verify(self.session_sha256)
 
 
 class StoppedDefinitionRetirement(UnstartedDefinitionRetirement):

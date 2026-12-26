@@ -34,7 +34,8 @@ from test_vm_definition import definition, template, instance
 
 
 @pytest.mark.parametrize('retirement_drift',[False,True])
-def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel,monkeypatch,retirement_drift):
+@pytest.mark.parametrize('host_ended',[False,True])
+def test_original_resources_compose_from_creation_through_directory_removal(definition,template,instance,tmp_path,kernel,monkeypatch,retirement_drift,host_ended):
     import os
     fixture_root = tmp_path/'formatter';fixture_root.mkdir()
     fixture = overlay_fixture.__wrapped__(fixture_root)
@@ -75,27 +76,56 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
         def device(spec,namespace,record):
             result = factory(RetainedTapDevice,requested=spec,scope=namespace,recorder=record)
             devices.append(result);return result
-        actor = {}
-        endpoints = LocalTapEndpoints(overlay.journal,read_context=lambda:deepcopy(state['scope']),
-            inventory=lambda:deepcopy(list(state['links'].values())),verify_worker=lambda reference,command:reference==actor['reference'] and command==actor['command'],
-            device_factory=device,process_id=lambda:1234)
-        def tap_preflight(value):
-            return dict(definition_sha256=value['definition_sha256'],session_sha256=definitions.read(operation)['session_sha256'],
-                context_sha256=fingerprint(scope),session_namespace_verified=True,guest_writers_absent=True)
-        taps = VMTaps(definitions,endpoints=endpoints,read_context=lambda:deepcopy(state['scope']),preflight=tap_preflight)
-        endpoints.attach(taps)
-        requests = [dict(name=node.get('dev'),ifindex=12001+i,nonce=str(i+1)*32,vnet_header=True)
-            for i,node in enumerate(ET.fromstring(definitions.read(operation)['xml']).findall('devices/interface/target'))]
-        ready = taps.prepare(operation,scope,requests);command = worker_command(ready)
-        reference = dict(token='a'*32,command_sha256=fingerprint(command),process_record=dict(
-            boot_id=scope['boot_id'],pid=1234,start_ticks=12345,uid=0,gid=0,executable_sha256='b'*64,namespace_sha256='c'*64))
-        actor.update(reference=reference,command=command);endpoints.bind(operation,reference);taps.apply(operation)
+        if host_ended:
+            from test_vm_persistent_taps import persistent_case
+            persistent=persistent_case((definitions,birth,definitions.read(operation)['xml'],definition[3],proof,definition[-1]))
+            persistent.scope.update(boot_id=context['boot_id'],**context['namespaces']['net'])
+            persistent.state['scope']=deepcopy(persistent.scope)
+            taps=persistent.taps;state=persistent.state
+            taps.prepare(operation,persistent.scope,persistent.requests);taps.apply(operation)
+        else:
+            actor = {}
+            endpoints = LocalTapEndpoints(overlay.journal,read_context=lambda:deepcopy(state['scope']),
+                inventory=lambda:deepcopy(list(state['links'].values())),verify_worker=lambda reference,command:reference==actor['reference'] and command==actor['command'],
+                device_factory=device,process_id=lambda:1234)
+            def tap_preflight(value):
+                return dict(definition_sha256=value['definition_sha256'],session_sha256=definitions.read(operation)['session_sha256'],
+                    context_sha256=fingerprint(scope),session_namespace_verified=True,guest_writers_absent=True)
+            taps = VMTaps(definitions,endpoints=endpoints,read_context=lambda:deepcopy(state['scope']),preflight=tap_preflight)
+            endpoints.attach(taps)
+            requests = [dict(name=node.get('dev'),ifindex=12001+i,nonce=str(i+1)*32,vnet_header=True)
+                for i,node in enumerate(ET.fromstring(definitions.read(operation)['xml']).findall('devices/interface/target'))]
+            ready = taps.prepare(operation,scope,requests);command = worker_command(ready)
+            reference = dict(token='a'*32,command_sha256=fingerprint(command),process_record=dict(
+                boot_id=scope['boot_id'],pid=1234,start_ticks=12345,uid=0,gid=0,executable_sha256='b'*64,namespace_sha256='c'*64))
+            actor.update(reference=reference,command=command);endpoints.bind(operation,reference);taps.apply(operation)
         definitions.preflight = VMResourcePreflight(storage,taps);definitions.apply(operation)
         domain = definitions.connection.lookupByUUIDString(birth['uuid'])
         domain.autostart=lambda:0;domain.hasManagedSaveImage=lambda flags:0;domain.snapshotNum=lambda flags:0;domain.checkpointCount=lambda:0
         def undefine(flags):definition[3]['domains'].pop(birth['uuid']);return 0
         domain.undefineFlags=undefine
-        retirement = UnstartedDefinitionRetirement(definitions)
+        cleanup_window=window
+        if host_ended:
+            from dnlab_runtime.vm_boot import VMBootDriver
+            from dnlab_runtime.vm_definition_retirement import HostEndedDefinitionRetirement
+            previous=session.proof();original=definitions.read(operation)
+            original['boot']=VMBootDriver._new_boot(original)
+            original['boot'].update(phase='start_requested',source_ack=dict(
+                source_id=original['boot']['source_id'],collector_id='e'*32,ready=True,
+                request_fingerprint=original['request_fingerprint'],birth_sha256=fingerprint(birth)))
+            with definitions.journal.transaction():definitions._save(operation,original)
+            proof=deepcopy(proof);proof['daemon'].update(boot_id='00000000-0000-4000-8000-000000000002',pid=999)
+            proof['socket']['inode']+=100
+            context=deepcopy(context);context['boot_id']=proof['daemon']['boot_id']
+            context['namespaces']['net']['inode']+=100
+            state['scope']=dict(boot_id=context['boot_id'],**context['namespaces']['net'])
+            state['links']={}
+            retirement=HostEndedDefinitionRetirement(definitions,previous_session=previous,
+                context=context,read_context=lambda:deepcopy(context))
+            current_agreement=dict(operation_id=operation,context=context,
+                targets=['directory:'+str(path)],nonce='7'*32)
+            cleanup_window=ProvisioningWindow(current_agreement,lambda:deepcopy(current_agreement))
+        else:retirement = UnstartedDefinitionRetirement(definitions)
         retirement.prepare('remove-domain',operation);retired = retirement.apply('remove-domain')
         disk_agreement = dict(operation_id=operation,context=context,targets=['file:'+str(path/'boot.qcow2')],nonce='f'*32)
         disk_window = ProvisioningWindow(disk_agreement,lambda:deepcopy(disk_agreement))
@@ -107,14 +137,20 @@ def test_original_resources_compose_from_creation_through_directory_removal(defi
                 child=disks.files.read(item,operation);assert child['phase']=='removed';disks.files._layout(child)
             directories.observe(operation)
             return dict(definition_sha256=directory['definition_sha256'],retirement_sha256=fingerprint(retired),storage_verified=True,directory_verified=True)
-        tap_cleanup = VMTapRetirement(taps,retirement,preflight=tap_cleanup_preflight)
-        tap_cleanup.prepare('remove-taps',operation,'remove-domain');tap_cleanup.apply('remove-taps')
-        def network_observation(*args,**kwargs):pytest.fail('directory cleanup reobserved already retired TAPs')
-        monkeypatch.setattr(tap_cleanup,'_layout',network_observation)
+        if host_ended:
+            tap_cleanup=taps;tap_cleanup.retire(operation,retirement,'remove-domain');tap_id=operation
+            def network_observation(*args,**kwargs):pytest.fail('postboot metadata cleanup touched a current link')
+            for name in ('observe','delete','absent'):monkeypatch.setattr(persistent.kernel,name,network_observation)
+        else:
+            tap_cleanup = VMTapRetirement(taps,retirement,preflight=tap_cleanup_preflight)
+            tap_cleanup.prepare('remove-taps',operation,'remove-domain');tap_cleanup.apply('remove-taps')
+            def network_observation(*args,**kwargs):pytest.fail('directory cleanup reobserved already retired TAPs')
+            monkeypatch.setattr(tap_cleanup,'_layout',network_observation)
+            tap_id='remove-taps'
         state['links']['foreign-control']=dict(ifname='foreign-control',ifindex=99999,foreign=True)
         foreign_links=deepcopy(state['links'])
-        remaining = VMRetiredResources(disks,tap_cleanup,storage_operation='remove-disks',tap_operation='remove-taps')
-        cleanup = VMDirectoryRetirement(directories,retirement,window=window,preflight=remaining)
+        remaining = VMRetiredResources(disks,tap_cleanup,storage_operation='remove-disks',tap_operation=tap_id)
+        cleanup = VMDirectoryRetirement(directories,retirement,window=cleanup_window,preflight=remaining)
         cleanup.prepare('remove-directory',operation,'remove-domain',
             storage_retirement_sha256=remaining.storage_sha256,tap_retirement_sha256=remaining.tap_sha256)
         def forbidden(*args,**kwargs):pytest.fail('retired directory readmitted daemon/base/writer inventory')

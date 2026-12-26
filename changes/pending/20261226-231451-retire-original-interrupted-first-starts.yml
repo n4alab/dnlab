@@ -1,0 +1,17 @@
+id: 20261226-231451-retire-original-interrupted-first-starts
+type: bugfix
+title: Retire original interrupted first starts after their host boot has ended
+description: Extend existing definition, TAP and directory retirement for a first
+  cold start interrupted before process publication in a previous host boot. Qualify
+  the current session and original inactive definition independently, preserve the
+  original boot and explicit absence of guest shutdown proof, retire only old namespace
+  claims, then reuse native disk exclusion and original inode cleanup. Never restart,
+  adopt previous processes or delete current-boot links.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
