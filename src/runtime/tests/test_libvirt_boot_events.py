@@ -285,3 +285,28 @@ def test_saved_event_source_alone_protects_its_lab_from_cleanup(event_boot,tmp_p
             nodes=[result['birth']['node_id']],blocked=['vm_libvirt_boot_sources'])
         assert cleanup_inventory(isolated,'unrelated-lab')==dict(nodes=[],blocked=[])
     finally:isolated.close()
+
+
+@pytest.mark.parametrize('fault',[None,'different-incarnation','duplicate','pause'])
+def test_ordinary_native_resumed_before_started_is_bound_to_original_incarnation(event_boot,monkeypatch,fault):
+    from dnlab_runtime.vm_boot import VMBootDriver
+    e=event_boot;e.driver._new_boot=VMBootDriver._new_boot
+    domain=e.state['domains'][e.original['birth']['uuid']];start=type(domain).createWithFlags
+    e.control['omit_started']=True
+    def native(self,flags):
+        result=start(self,flags)
+        assert flags==0
+        e.feed.emit(4,0)
+        if fault=='duplicate':e.feed.emit(4,0)
+        if fault=='pause':e.feed.emit(3,0)
+        e.feed.emit(2,0,domain_id=e.control['domain_id']+(1 if fault=='different-incarnation' else 0))
+        return result
+    monkeypatch.setattr(type(domain),'createWithFlags',native)
+    if fault:
+        with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
+        assert e.driver.definitions.read(e.operation)['boot']['phase']=='start_requested'
+    else:
+        result=e.driver.apply(e.operation)
+        assert result['boot']['phase']=='running' and e.state['starts']==1 and e.state['resumes']==0
+        source=e.source.read(result['boot']['source_id'])
+        assert source['initial']==dict(resumed=1,started=2,paused=None)

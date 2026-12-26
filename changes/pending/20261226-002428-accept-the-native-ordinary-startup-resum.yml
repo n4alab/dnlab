@@ -1,0 +1,15 @@
+id: 20261226-002428-accept-the-native-ordinary-startup-resum
+type: bugfix
+title: Accept the native ordinary startup resume notification before started
+description: Real libvirt ordinary startup emits RESUMED before STARTED without an
+  explicit runtime resume. Accept this one initial pair only for ordinary start and
+  bind both to the same qualified native incarnation. Preserve refusal of pauses,
+  duplicates, foreign incarnations and uncertain start replay.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

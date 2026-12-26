@@ -107,3 +107,18 @@ def test_ordinary_creation_recovery_reuses_saved_process_without_query_or_start(
     assert driver.apply(e.p.events.operation)['boot']['phase']=='running'
     assert e.p.control==dict(queries=1,correlations=1)
     assert e.p.events.state['starts']==1 and e.p.events.state['resumes']==0
+
+
+def test_native_ordinary_event_order_completes_qmp_and_original_process_capture(factory,monkeypatch):
+    e=factory;events=e.p.events;events.control['omit_started']=True
+    domain=events.state['domains'][events.original['birth']['uuid']];start=type(domain).createWithFlags
+    def native(self,flags):
+        result=start(self,flags);assert flags==0
+        events.feed.emit(4,0);events.feed.emit(2,0)
+        return result
+    monkeypatch.setattr(type(domain),'createWithFlags',native)
+    result=e.driver(events.operation).apply(events.operation)
+    assert result['boot']['phase']=='running' and result['boot']['process_record'] is not None
+    assert e.p.control==dict(queries=1,correlations=1)
+    assert events.state['starts']==1 and events.state['resumes']==0
+    assert events.source.read(result['boot']['source_id'])['initial']==dict(resumed=1,started=2,paused=None)

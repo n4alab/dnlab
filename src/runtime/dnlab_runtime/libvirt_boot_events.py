@@ -185,9 +185,21 @@ class LibvirtBootEvents:
         if event['kind']=='lifecycle' and code in (started,(3,0),(4,0)):
             slot={started:'started',(3,0):'paused',(4,0):'resumed'}[code]
             allowed=early if slot!='resumed' else source['phase']=='active' and stage in ('resume_requested','running')
-            if creation_state(value)==1 and slot!='started':allowed=False
+            ordinary=creation_state(value)==1
+            if ordinary:
+                # Ordinary create runs CPUs internally: this libvirt emits
+                # RESUMED before STARTED, with no dNLab resume request. Bind
+                # both notifications to the same original native incarnation.
+                allowed=(slot!='paused' and (early or source['phase']=='active' and stage=='running'))
+                if allowed:
+                    require(type(event.get('domain_id')) is int and 0<=event['domain_id']<2**32-1,
+                            'original ordinary creation incarnation required')
+                    for sequence in source['initial'].values():
+                        if sequence is not None:
+                            require(self.creations._event(source,sequence)['domain_id']==event['domain_id'],
+                                    'ordinary boot notifications mix domain incarnations')
             observed_resume=slot=='resumed' and 'observation' in source
-            if source['initial'][slot] is not None or not allowed or (slot!='started' and source['initial']['started'] is None and not observed_resume):
+            if source['initial'][slot] is not None or not allowed or (slot!='started' and source['initial']['started'] is None and not observed_resume and not ordinary):
                 source.update(phase='recovery_required',reason='unexpected or repeated boot lifecycle event')
             else:
                 if source['phase']=='active':self._observe_birth(source['birth'])
