@@ -220,10 +220,10 @@ class UnstartedDefinitionRetirement:
 
 
 class HostEndedDefinitionRetirement(UnstartedDefinitionRetirement):
-    """Retire a first cold start interrupted before its process receipt.
+    """Retire an original first cold start from a completed host boot.
 
-    A different verified host boot ends the old incarnation. It is not a
-    guest shutdown receipt or permission to restart. The current native
+    The old boot's end does not establish when or why QEMU exited. It is
+    neither a guest shutdown receipt nor permission to restart. The current native
     session must independently prove the same persistent domain inactive.
     """
     def __init__(self, definitions, *, previous_session, context, read_context):
@@ -250,14 +250,7 @@ class HostEndedDefinitionRetirement(UnstartedDefinitionRetirement):
     def _history(self, original):
         self._live()
         boot=original.get('boot',{})
-        require(original['session_sha256']==fingerprint(self.previous_session)
-                and boot.get('phase')=='start_requested'
-                and boot.get('reference') is None and boot.get('process_record') is None
-                and boot.get('source_ack',{}).get('ready') is True
-                and 'managed_save' not in boot and not original.get('boot_history')
-                and original.get('host_restore') is None,
-                'original interrupted first cold start required; no shutdown invented')
-        self._source_acknowledgement(original)
+        self._original_boot(original,self.previous_session)
         return dict(host_ended=dict(previous_session=deepcopy(self.previous_session),
             context=deepcopy(self.context),session_sha256=self.session_sha256,
             boot_sha256=fingerprint(boot),guest_shutdown_verified=False))
@@ -274,12 +267,37 @@ class HostEndedDefinitionRetirement(UnstartedDefinitionRetirement):
                 and history['previous_session']['daemon']['boot_id']!=history['context']['boot_id']
                 and history['context']['host_id']==original['birth']['host_id']
                 and history['boot_sha256']==fingerprint(boot)
-                and boot.get('phase')=='start_requested' and boot.get('process_record') is None
-                and boot.get('reference') is None and boot.get('source_ack',{}).get('ready') is True
-                and 'managed_save' not in boot and not original.get('boot_history')
-                and original.get('host_restore') is None and 'shutdown' not in value,
+                and 'shutdown' not in value,
                 'original host-ended start history differs')
-        self._source_acknowledgement(original)
+        self._original_boot(original,history['previous_session'])
+
+    @classmethod
+    def _original_boot(cls, original, previous):
+        from .qemu_process import validate_process_record
+        boot=original.get('boot',{})
+        require(original['session_sha256']==fingerprint(previous)
+                and boot.get('source_ack',{}).get('ready') is True
+                and 'managed_save' not in boot and not original.get('boot_history')
+                and original.get('host_restore') is None,
+                'original first cold start required; no shutdown invented')
+        cls._source_acknowledgement(original)
+        if boot.get('phase')=='start_requested':
+            require(boot.get('reference') is None and boot.get('process_record') is None,
+                    'unexpected unpublished original process receipt')
+            return
+        require(boot.get('phase')=='running' and isinstance(boot.get('activation_ack'),dict)
+                and boot['activation_ack'].get('active') is True,
+                'original published cold start required')
+        record=validate_process_record(boot.get('process_record'));reference=boot.get('reference')
+        require(isinstance(reference,dict) and record['birth']==original['birth']
+                and reference.get('birth')==original['birth']
+                and reference.get('process_sha256')==fingerprint(record['process'])
+                and record['process']['boot_id']==previous['daemon']['boot_id']
+                and (record['uid'],record['gid'])==(previous['daemon']['uid'],previous['daemon']['gid'])
+                and boot['activation_ack'].get('source_id')==boot['source_id']
+                and boot['activation_ack'].get('reference_sha256')==fingerprint(reference)
+                and boot['activation_ack'].get('process_record_sha256')==fingerprint(record),
+                'published original process or activation differs from previous boot')
 
     @staticmethod
     def _source_acknowledgement(original):

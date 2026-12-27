@@ -115,3 +115,56 @@ def test_missing_original_tap_claim_blocks_metadata_retirement(ended):
     with pytest.raises(RuntimeErrorBase):e.taps.taps.retire(e.operation,e.driver,'postboot-retire')
     assert db.total_changes==before and e.taps.state['links']==links
     assert e.taps.taps.read(e.operation)==e.ready and e.taps.state['deletes']==0
+
+
+def published(e):
+    from dnlab_runtime.libvirt_observer import creation_reference
+    v=deepcopy(e.original);birth=v['birth']
+    process=dict(boot_id=OLD,pid=1234,start_ticks=5678,executable_sha256='e'*64)
+    record=dict(birth=deepcopy(birth),process=process,uid=e.previous['daemon']['uid'],
+        gid=e.previous['daemon']['gid'],cmdline_sha256='a'*64,
+        namespaces=deepcopy(e.context['namespaces']))
+    record['namespaces']['net']={k:e.ready['context'][k] for k in ('device','inode')}
+    reference=creation_reference(birth,uri=e.definitions.session.profile['uri'],
+        persistent_xml=v['creation_ack']['xml'],live_xml=v['creation_ack']['xml'],process=process)
+    v['boot'].update(phase='running',reference=reference,process_record=record,recovery_required=False,error_type='',
+        activation_ack=dict(source_id=v['boot']['source_id'],collector_id='e'*32,
+            reference_sha256=fingerprint(reference),process_record_sha256=fingerprint(record),active=True))
+    with e.definitions.journal.transaction():e.definitions._save(e.operation,v)
+    return v
+
+
+def test_published_previous_boot_retires_without_altering_pending_shutdown(ended):
+    from dnlab_runtime.manifest import canonical
+    from dnlab_runtime.vm_shutdown import VMShutdownDriver, _read
+    e=ended;original=published(e);db=e.definitions.journal.db
+    VMShutdownDriver(SimpleNamespace(definitions=e.definitions,journal=e.definitions.journal),capability=lambda v:None)
+    pending=dict(id='original-shutdown',definition_id=e.operation,birth=original['birth'],
+        original=original,original_sha256=fingerprint(original),phase='requested',request_ack={'return_code':0},
+        capability=dict(method='openwrt-serial-poweroff',template_sha256=original['birth']['template_sha256'],policy_sha256='b'*64,explicit=True),
+        witness=dict(kind='original-qemu-exit-witness-v1',id='f'*32,birth=original['birth'],
+                     process_record_sha256=fingerprint(original['boot']['process_record'])),proof=None,error_type='ProcessLookupError')
+    with e.definitions.journal.transaction():
+        db.execute('INSERT INTO vm_shutdown_intents VALUES(?,?,?,?,?)',
+                   (pending['id'],e.operation,original['boot']['source_id'],canonical(pending),fingerprint(pending)))
+    assert _read(e.definitions.journal,pending['id'])==pending
+    before=[tuple(r) for r in db.execute('SELECT * FROM vm_shutdown_intents')]
+    e.driver.prepare('postboot-retire',e.operation);result=e.driver.apply('postboot-retire')
+    assert result['definition']==original and result['proof']['guest_shutdown_verified'] is False
+    assert result['proof']['host_boot_ended'] is True and 'shutdown' not in result
+    assert [tuple(r) for r in db.execute('SELECT * FROM vm_shutdown_intents')]==before
+    assert e.state['calls'].count(('undefine',))==1
+
+
+@pytest.mark.parametrize('fault',['boot','process','birth','activation','missing-process'])
+def test_published_history_requires_original_process_binding(ended,fault):
+    e=ended;v=published(e)
+    if fault=='boot':v['boot']['process_record']['process']['boot_id']=NEW
+    elif fault=='process':v['boot']['reference']['process_sha256']='0'*64
+    elif fault=='birth':v['boot']['process_record']['birth']['nonce']='0'*32
+    elif fault=='activation':v['boot']['activation_ack']['process_record_sha256']='0'*64
+    else:v['boot']['process_record']=None
+    with e.definitions.journal.transaction():e.definitions._save(e.operation,v)
+    before=e.definitions.journal.db.total_changes
+    with pytest.raises(RuntimeErrorBase):e.driver.prepare('postboot-retire',e.operation)
+    assert e.definitions.journal.db.total_changes==before and ('undefine',) not in e.state['calls']

@@ -1,0 +1,16 @@
+id: 20261227-222822-reuse-host-ended-retirement-for-original
+type: bugfix
+title: Reuse host-ended retirement for original published cold boots
+description: Extend the existing host-ended definition retirement to authenticate
+  a published original cold boot from an ended host boot. Preserve pending shutdown
+  records and missing exit proof without rewriting them or inferring the cause of
+  the original QEMU exit. Reuse unchanged TAP, storage and directory retirement receipts
+  and exclusion.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
