@@ -105,6 +105,20 @@ def test_allocation_admission_brackets_session_without_borrowing_into_create(sto
     assert driver.apply(operation)['phase']=='ready' and state['creates']==1
 
 
+@pytest.mark.parametrize('mutating',[False,True])
+def test_file_guard_keeps_owner_checks_without_readmitting_complete_bundle(storage,monkeypatch,mutating):
+    driver,operation,state,_,_,_,_,_=storage
+    item=driver.read(operation)['items'][0]
+    def forbidden(value):pytest.fail('single overlay guard re-entered complete bundle admission')
+    monkeypatch.setattr(driver,'assets',forbidden)
+    assert driver._overlay_preflight(item,operation,mutating=mutating)==[]
+    assert state['creates']==state['recovers']==0
+    state['writers']=[{},{}]
+    with pytest.raises(TemplateError,match='single qualified VM disk writer'):
+        driver._overlay_preflight(item,operation,mutating=mutating)
+    assert state['creates']==state['recovers']==0
+
+
 def test_session_change_during_allocation_admission_prevents_formatter(storage,monkeypatch):
     driver,operation,state,_,_,_,definitions,_=storage
     observe=definitions.session.observe;assets=driver.assets;drift=[]

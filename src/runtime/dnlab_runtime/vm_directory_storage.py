@@ -12,7 +12,7 @@ from .manifest import Conflict, fingerprint
 from .vm_directories import VMDirectories
 from .vm_overlay_files import OverlayFiles
 from .vm_storage import VMStorage
-from .vm_template import require, template_digest
+from .vm_template import require
 
 
 class DirectoryVMStorage(VMStorage):
@@ -59,8 +59,12 @@ class DirectoryVMStorage(VMStorage):
         require(all(str(PurePosixPath(item['spec']['path']).parent)==self.directory['spec']['path']
                     for item in value['items']), 'overlay outside original VM resource directory')
         if mutating:self._before_definition(definition)
-        require(self.assets(deepcopy(value))==dict(template_sha256=template_digest(value['template']),assets_verified=True),
-                'original directory/storage immutable assets differ')
+        # This is the file adapter's guard, not bundle admission. OverlayFiles
+        # pins the original parent/inode/nonce and authenticates this disk's
+        # backing chain itself. VMStorage._check admits the complete bundle
+        # before allocation/observation; boot admits executable assets again.
+        # Re-entering that admission for each file guard also rechecks unrelated
+        # template assets at every formatter and readonly file checkpoint.
         writers = self._writer_state(value)
         if mutating and writers:raise Conflict('VM overlays cannot be created while a writer exists')
         self._directory()

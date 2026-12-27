@@ -1,0 +1,15 @@
+id: 20261227-230300-keep-directory-retirement-admission-at-p
+type: change
+title: Keep directory retirement admission at physical mutation boundaries
+description: Authenticate journal-only directory retirement phase updates locally.
+  Retain original child receipts, ownership, context, fences and inode checks before
+  rename, unlink, rmdir and final absence publication, without repeatedly admitting
+  the entire retired resource tree around metadata updates.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

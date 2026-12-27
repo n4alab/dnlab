@@ -106,6 +106,33 @@ def test_changed_dependencies_prevent_any_filesystem_mutation(cleanup,fault):
     assert path.stat().st_ino == before and list(path.parent.iterdir()) == [path]
 
 
+@pytest.mark.parametrize('phase',['rename_requested','quarantined','empty','rmdir_requested'])
+def test_changed_child_after_metadata_checkpoint_blocks_next_physical_effect(cleanup,monkeypatch,phase):
+    driver,_,state,_,_,_,prepare=cleanup
+    prepared=prepare();write=driver._write;invalidated=[]
+    from dnlab_runtime.vm_directory_retirement import rename_siblings
+    rmdir=os.rmdir
+    def checkpoint(value):
+        write(value)
+        if value['phase']==phase:
+            state['storage']=False;invalidated.append(True)
+    def rename(*args):
+        assert not invalidated, 'rename used invalidated child retirement'
+        return rename_siblings(*args)
+    def remove(*args,**kwargs):
+        assert not invalidated, 'rmdir used invalidated child retirement'
+        return rmdir(*args,**kwargs)
+    monkeypatch.setattr(driver,'_write',checkpoint)
+    monkeypatch.setattr('dnlab_runtime.vm_directory_retirement.rename_siblings',rename)
+    monkeypatch.setattr('dnlab_runtime.vm_directory_retirement.os.rmdir',remove)
+    with pytest.raises(RuntimeErrorBase,match='retirement preflight'):
+        driver.apply(prepared['id'])
+    # With no console, quarantined may advance to empty without a physical
+    # effect. The invalid child must still block rmdir intent/removal.
+    expected='empty' if phase=='quarantined' else phase
+    assert invalidated and driver.read(prepared['id'])['phase']==expected
+
+
 @pytest.mark.parametrize('boundary',['rename','rmdir','fsync'])
 def test_lost_effect_recovers_without_repeating_mutation(cleanup,monkeypatch,boundary):
     driver,_,_,make,path,_,prepare = cleanup

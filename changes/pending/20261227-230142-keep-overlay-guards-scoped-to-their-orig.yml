@@ -1,0 +1,14 @@
+id: 20261227-230142-keep-overlay-guards-scoped-to-their-orig
+type: change
+title: Keep overlay guards scoped to their original disk
+description: Avoid recursive complete bundle admission in per-file overlay guards.
+  Storage allocation and observation retain bundle verification, while file adapters
+  retain original parent, inode, nonce, backing chain and exclusive writer checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

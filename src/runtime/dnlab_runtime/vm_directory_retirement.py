@@ -153,8 +153,15 @@ class VMDirectoryRetirement:
         return names
 
     def _advance(self, value, phase):
+        # A journal-only phase change authorizes no filesystem operation.
+        # Authenticate this original row in the transaction; the caller checks
+        # child receipts, fences and physical identities at each actual unlink,
+        # rename/rmdir and at final absence publication. Re-admitting the whole
+        # retired resource tree on both sides of this UPDATE adds no exclusion.
         with self.journal.transaction():
-            self._source(value);value['phase'] = phase;self._write(value);self._source(value)
+            require(self.read(value['id']) == value, 'original directory retirement changed')
+            value['phase'] = phase;self._write(value)
+            require(self.read(value['id']) == value, 'directory retirement checkpoint changed')
 
     def prepare(self, operation, definition_id, retirement_id, *, storage_retirement_sha256, tap_retirement_sha256):
         identifier(operation,'directory retirement operation_id')
@@ -229,7 +236,7 @@ class VMDirectoryRetirement:
                         os.rmdir(quarantine,dir_fd=parent)
                 require(not self._exists(parent,leaf) and not self._exists(parent,quarantine),
                         'VM directory removal uncertain or path occupied; no resend')
-                self._source(value);os.fsync(parent);self._source(value)
+                os.fsync(parent);self._source(value)
                 if value['phase'] != 'removed':
                     with self.journal.transaction():
                         value.update(phase='removed',proof=self._proof(value));self._write(value);self._source(value)
