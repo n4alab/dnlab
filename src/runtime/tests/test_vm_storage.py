@@ -16,8 +16,8 @@ def storage(definition, template):
     return make_storage(definitions, birth, template)
 
 
-def make_storage(definitions, birth, template):
-    state = dict(files={}, creates=0, recovers=0, lost=False, assets=True, writers=[])
+def make_storage(definitions, birth, template, *, initial_files=None):
+    state = dict(files=deepcopy(initial_files or {}), creates=0, recovers=0, lost=False, assets=True, writers=[])
 
     class Files:
         def observe(self, item, operation):
@@ -77,6 +77,15 @@ def test_create_once_and_reopen_preserves_overlay_identity(storage):
     assert driver.prepare(value['id'], value['template'], value['bundle_root']) == ready
     assert state['creates'] == 1 and state['recovers'] == 0
     assert 'vm_storage_intents' in cleanup_inventory(driver.journal, 'lab')['blocked']
+
+
+def test_storage_preparation_refuses_occupied_path_before_recording_intent(definition,template,instance):
+    definitions,birth,_,_,_,_=definition
+    occupied={instance['overlays']['boot']:dict(foreign='preserve')}
+    with pytest.raises(Conflict,match='already occupied'):
+        make_storage(definitions,birth,template,initial_files=occupied)
+    assert definitions.journal.db.execute('SELECT count(*) FROM vm_storage_intents').fetchone()[0]==0
+    assert occupied=={instance['overlays']['boot']:dict(foreign='preserve')}
 
 
 @pytest.mark.parametrize('ready', [False, True])

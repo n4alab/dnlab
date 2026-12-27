@@ -166,11 +166,10 @@ class VMStorage:
             value = dict(id=operation, birth=deepcopy(definition['birth']), definition_sha256=definition['request_fingerprint'],
                          template=deepcopy(template), bundle_root=bundle_root, storage_type=storage_type, phase='prepared',
                          items=[dict(spec=spec, nonce=uuid.uuid4().hex, phase='prepared', proof=None) for spec in specs])
-            self._check(value, mutate=True)
-            for item in value['items']:
-                if self.files.observe(deepcopy(item), operation) is not None:
-                    raise Conflict('VM overlay path already occupied; no adoption')
             with self.journal.transaction():
+                # This checks every reserved path once, in the same transaction
+                # as the intent. No disk is created here. Actual allocation and
+                # formatter recovery retain their fresh whole-set admission.
                 self._check(value, mutate=True)
                 self.journal.db.execute('INSERT INTO vm_storage_intents VALUES(?,?,?,?)',
                     (operation, value['birth']['uuid'], canonical(value), fingerprint(value)))

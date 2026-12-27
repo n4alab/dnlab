@@ -184,7 +184,7 @@ def test_existing_reservation_retry_does_not_repeat_native_availability(definiti
     assert state['calls']==before
 
 
-@pytest.mark.parametrize('fault',['lookup-denied','session-daemon','session-socket','socket-public','daemon-root','uri','preflight'])
+@pytest.mark.parametrize('fault',['lookup-denied','session-daemon','session-socket','socket-public','daemon-root','uri'])
 def test_failed_preflight_performs_no_definition(definition,fault):
     driver,birth,_,state,proof,_=definition
     if fault=='lookup-denied':state['lookup_error']=13
@@ -193,9 +193,17 @@ def test_failed_preflight_performs_no_definition(definition,fault):
     elif fault=='socket-public':proof['socket']['mode']|=0o060
     elif fault=='daemon-root':proof['daemon']['uid']=0
     elif fault=='uri':state['uri']='qemu:///system'
-    else:driver.preflight=lambda value:{}
     with pytest.raises(RuntimeErrorBase):driver.apply(birth['creator_operation_id'])
     assert ('define',) not in state['calls'] and state['domains']=={}
+
+
+def test_inactive_domain_definition_does_not_open_or_admit_guest_resources(definition,monkeypatch):
+    driver,birth,_,state,_,_=definition
+    def forbidden(value):pytest.fail('metadata-only definition admitted physical guest resources')
+    monkeypatch.setattr(driver,'preflight',forbidden)
+    result=driver.apply(birth['creator_operation_id'])
+    assert result['phase']=='defined' and state['domains'][birth['uuid']].active==0
+    assert state['calls'].count(('define',))==1
 
 
 def test_definition_appearing_after_checkpoint_is_not_replaced(definition,monkeypatch):

@@ -1,0 +1,16 @@
+id: 20261227-230911-admit-physical-vm-resources-at-startup-r
+type: change
+title: Admit physical VM resources at startup rather than inactive definition
+description: Keep native session, UUID/name exclusion, reservations and lab fences
+  around inactive libvirt definition. Disk and TAP readiness admission stays at actual
+  QEMU start and infrastructure publication, avoiding recursive resource admission
+  for metadata-only define. Storage preparation admits its complete reserved path
+  set once inside the intent transaction; allocation and recovery keep fresh checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

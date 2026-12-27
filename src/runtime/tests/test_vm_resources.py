@@ -52,14 +52,16 @@ def test_complete_resource_observers_allow_define_boot_and_replay(resources):
 
 
 @pytest.mark.parametrize('fault',['overlay','endpoint','template'])
-def test_complete_resource_preflight_rejects_conflict_before_define(resources,fault):
-    capability,storage,taps,state,tstate,local,_=resources
+def test_resource_conflict_allows_metadata_define_but_prevents_guest_start(resources,fault):
+    capability,storage,taps,state,tstate,local,monkeypatch=resources
     definitions,birth,_,domains,_,_=local;operation=birth['creator_operation_id']
     if fault=='overlay':next(iter(state['files'].values()))['identity']['inode']+=1
     elif fault=='endpoint':next(iter(tstate['proofs'].values()))['worker_reference_sha256']='f'*64
     else:state['assets']=False
-    with pytest.raises(RuntimeErrorBase):definitions.apply(operation)
-    assert not domains['domains'] and definitions.read(operation)['phase']=='prepared'
+    boot,_,_,_,_=boot_fixture.__wrapped__(local,monkeypatch)
+    assert definitions.read(operation)['phase']=='defined'
+    with pytest.raises(RuntimeErrorBase):boot.apply(operation)
+    assert domains['starts']==0 and domains['domains'][birth['uuid']].active==0
 
 
 def test_resource_registry_dispatches_original_creator_instead_of_last_registration(monkeypatch):

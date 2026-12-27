@@ -114,14 +114,14 @@ def test_fence_after_durable_checkpoint_blocks_define_and_retains_original_inten
     assert state['domains']=={} and ('define',) not in state['calls']
 
 
-def test_fence_raised_by_preflight_is_rechecked_before_checkpoint(definition,monkeypatch):
+def test_fence_raised_by_native_absence_is_rechecked_before_checkpoint(definition,monkeypatch):
     driver,birth,_,state,_,_=definition
-    preflight=driver.preflight;before=driver.read(birth['creator_operation_id'])
-    def check(value):
-        receipt=preflight(value)
+    absent=driver._absent;before=driver.read(birth['creator_operation_id'])
+    def check(lookup,key):
+        receipt=absent(lookup,key)
         with driver.journal.transaction():install_fence(driver.journal,'held')
         return receipt
-    monkeypatch.setattr(driver,'preflight',check)
+    monkeypatch.setattr(driver,'_absent',check)
     with pytest.raises(Conflict):driver.apply(birth['creator_operation_id'])
     assert driver.read(birth['creator_operation_id'])==before
     assert state['domains']=={} and ('define',) not in state['calls']

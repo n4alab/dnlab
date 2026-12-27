@@ -138,11 +138,17 @@ class VMDefinitionDriver:
         raise Conflict('domain UUID or name already present; no replacement allowed')
 
     def _preflight(self, value):
+        # defineXMLFlags records an inactive domain; it opens neither guest
+        # disks nor TAP queues. Keep native identity/session and reservations
+        # here. The boot controller admits physical resources immediately
+        # before the actual start, and publication observes them again.
+        from .backend_reservations import verify_tap_reservations
         self._fence(value)
         self._session(value)
         self._absent(self.connection.lookupByUUIDString, value['birth']['uuid'])
         self._absent(self.connection.lookupByName, ET.fromstring(value['xml']).findtext('name'))
-        self._resources(value)
+        verify_tap_reservations(self.journal,value['birth'],value['xml'])
+        self._fence(value)
 
     def _resources(self, value):
         from .backend_reservations import verify_tap_reservations
