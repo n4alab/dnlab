@@ -1,5 +1,5 @@
 """One-shot definition and dedicated session proofs with an inert SDK fake."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 import stat
 from xml.etree import ElementTree as ET
@@ -158,6 +158,30 @@ def test_existing_domain_is_preserved_before_any_define(definition):
     foreign=Domain(xml);state['domains'][birth['uuid']]=foreign
     with pytest.raises(Conflict,match='already present'):driver.apply(birth['creator_operation_id'])
     assert ('define',) not in state['calls'] and state['domains'][birth['uuid']] is foreign
+
+
+@pytest.mark.parametrize('fault',['uuid','name','lookup-denied'])
+def test_native_availability_precedes_initial_resource_reservation(definition,tmp_path,fault):
+    driver,birth,xml,state,_,Domain=definition
+    key=birth['uuid']
+    if fault=='name':key='00000000-0000-4000-8000-000000000099';xml=xml.replace(birth['uuid'],key)
+    foreign=Domain(xml)
+    if fault=='lookup-denied':state['lookup_error']=13
+    else:state['domains'][key]=foreign
+    with closing(Journal(tmp_path/'allocation-admission')) as journal:
+        candidate=VMDefinitionDriver(journal,driver.connection,driver.session,driver.preflight,no_domain_code=42)
+        with pytest.raises(RuntimeErrorBase):candidate.prepare('new-admission',birth,driver.read(birth['creator_operation_id'])['xml'])
+        assert journal.db.execute('SELECT count(*) FROM resources').fetchone()[0]==0
+        assert journal.db.execute('SELECT count(*) FROM vm_definition_intents').fetchone()[0]==0
+    assert ('define',) not in state['calls']
+    if fault!='lookup-denied':assert state['domains'][key] is foreign
+
+
+def test_existing_reservation_retry_does_not_repeat_native_availability(definition):
+    driver,birth,xml,state,_,_=definition;original=driver.read(birth['creator_operation_id'])
+    before=list(state['calls']);state['lookup_error']=13
+    assert driver.prepare('first-define',birth,xml)==original
+    assert state['calls']==before
 
 
 @pytest.mark.parametrize('fault',['lookup-denied','session-daemon','session-socket','socket-public','daemon-root','uri','preflight'])

@@ -36,6 +36,7 @@ def test_vm_definition_cannot_cross_lab_fences(definition,tmp_path,stage,fence):
 
 def test_original_lab_epoch_is_not_reinterpreted_after_reopen(definition):
     driver,birth,xml,state,_,_=definition
+    before=list(state['calls'])
     original=driver.read(birth['creator_operation_id'])
     assert original['lab_generation']==1
     with driver.journal.transaction():
@@ -43,7 +44,7 @@ def test_original_lab_epoch_is_not_reinterpreted_after_reopen(definition):
     with pytest.raises(Conflict,match='generation differs'):driver.apply(birth['creator_operation_id'])
     with pytest.raises(Conflict,match='generation differs'):driver.prepare('first-define',birth,xml)
     with pytest.raises(Conflict,match='content differs'):driver.prepare('first-define',birth,xml,lab_generation=2)
-    assert driver.read(birth['creator_operation_id'])==original and state['calls']==[]
+    assert driver.read(birth['creator_operation_id'])==original and state['calls']==before
 
 
 def test_new_lab_epoch_requires_explicit_context_distinct_from_vm_generation(definition,tmp_path):
@@ -64,6 +65,7 @@ def test_new_lab_epoch_requires_explicit_context_distinct_from_vm_generation(def
 
 def test_prepare_rechecks_fence_inside_admission_transaction(definition,tmp_path,monkeypatch):
     original,birth,xml,state,_,_=definition
+    before=list(state['calls'])
     journal=Journal(tmp_path/'prepare-race')
     try:
         driver=VMDefinitionDriver(journal,original.connection,original.session,original.preflight,no_domain_code=42)
@@ -75,7 +77,24 @@ def test_prepare_rechecks_fence_inside_admission_transaction(definition,tmp_path
         monkeypatch.setattr(driver.session,'observe',acquire)
         with pytest.raises(Conflict,match='management operation'):driver.prepare('prepare-race',birth,xml)
         assert journal.db.execute('SELECT count(*) FROM vm_definition_intents').fetchone()[0]==0
-        assert state['calls']==[]
+        assert state['calls']==before
+    finally:journal.close()
+
+
+def test_native_availability_cannot_cross_the_reservation_mutation_fence(definition,tmp_path,monkeypatch):
+    original,birth,xml,_,_,_=definition;journal=Journal(tmp_path/'native-fence-race')
+    try:
+        driver=VMDefinitionDriver(journal,original.connection,original.session,original.preflight,no_domain_code=42)
+        lookup=driver.connection.lookupByName
+        def fenced(name):
+            try:return lookup(name)
+            finally:
+                assert journal.db.in_transaction
+                install_fence(journal,'held')
+        monkeypatch.setattr(driver.connection,'lookupByName',fenced)
+        with pytest.raises(Conflict,match='management operation'):driver.prepare('native-race',birth,xml)
+        assert journal.db.execute('SELECT count(*) FROM resources').fetchone()[0]==0
+        assert journal.db.execute('SELECT count(*) FROM vm_definition_intents').fetchone()[0]==0
     finally:journal.close()
 
 

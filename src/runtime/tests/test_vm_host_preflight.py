@@ -86,8 +86,9 @@ def test_local_directory_read_is_independent_of_daemon_admission(host,monkeypatc
     monkeypatch.setattr(e.driver.definitions,'_session',unavailable)
     assert e.directory.observe(e.operation)==ready
     assert e.driver.directory(ready,mutating=False)['directory_parent_verified']
+    assert e.driver.directory(ready,mutating=True)['directory_parent_verified']
     with pytest.raises(AssertionError,match='live daemon unavailable'):
-        e.driver.directory(ready,mutating=True)
+        e.driver.taps(e.taps)
     assert e.allocation['creates']==1
 
 
@@ -116,7 +117,7 @@ def test_nested_tap_checks_still_reject_live_resource_conflicts(host,fault):
 
 @pytest.mark.parametrize('fault', ['context','parent','scope','assets','daemon-pid',
                                   'daemon-namespace','daemon-credentials','daemon-exit','writer'])
-def test_changed_prerequisites_refuse_directory_creation(host, fault):
+def test_changed_prerequisites_are_rejected_by_the_responsible_resource(host, fault):
     e = host
     if fault == 'context':e.state['context']['namespaces']['net']['inode'] += 1
     elif fault == 'parent':e.state['parent']['inode'] += 1
@@ -129,14 +130,25 @@ def test_changed_prerequisites_refuse_directory_creation(host, fault):
         elif fault == 'daemon-namespace':daemon['namespaces']['net']['inode'] += 1
         elif fault == 'daemon-credentials':daemon['uids'][0] = 0
         else:daemon['pidfd_alive'] = False
-    with pytest.raises(RuntimeErrorBase):e.directory.prepare(e.operation)
-    assert e.allocation['creates'] == 0 and not e.allocation['requests']
+    if fault in ('context','parent','scope'):
+        with pytest.raises(RuntimeErrorBase):e.directory.prepare(e.operation)
+        assert e.allocation['creates']==0 and not e.allocation['requests']
+    else:
+        e.directory.prepare(e.operation);assert e.directory.apply(e.operation)['phase']=='ready'
+        with pytest.raises(RuntimeErrorBase):e.driver.taps(e.taps)
+        assert e.allocation['creates']==1
 
 
-def test_parent_change_during_asset_observation_stops_before_allocation(host):
-    e = host;e.state['hook'] = lambda:e.state['parent'].update(inode=e.state['parent']['inode']+1)
+def test_parent_change_during_local_observation_stops_before_allocation(host):
+    e=host;observe=e.driver.observe_parent;calls=[]
+    def changed():
+        result=observe();calls.append(True)
+        if len(calls)==1:e.state['parent']['inode']+=1
+        return result
+    e.driver.observe_parent=changed
+    prior=e.driver._providers;e.driver._providers=(prior[0],changed,*prior[2:])
     with pytest.raises(RuntimeErrorBase,match='parent changed'):e.directory.prepare(e.operation)
-    assert e.allocation['creates'] == 0
+    assert e.allocation['creates']==0
 
 
 @pytest.mark.parametrize('fault', ['owner','namespace','writer','provider','template'])

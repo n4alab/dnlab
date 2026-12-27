@@ -178,6 +178,16 @@ def test_definition_before_overlay_allocation_refuses_without_files(storage):
     assert state['creates']==0
 
 
+def test_foreign_domain_after_reservation_still_blocks_disk_creation(storage,definition):
+    driver,operation,state,_,_,_,definitions,_=storage
+    native=definition[3];domain_type=definition[-1];value=definitions.read(operation)
+    foreign=domain_type(value['xml']);native['domains'][value['birth']['uuid']]=foreign
+    with pytest.raises(Conflict,match='already present'):driver.apply(operation)
+    assert state['creates']==state['recovers']==0 and not state['files']
+    assert native['domains'][value['birth']['uuid']] is foreign
+    assert definitions.read(operation)['creation_ack'] is None
+
+
 def test_ready_overlay_can_be_inspected_after_definition_without_new_allocation(storage):
     driver,operation,state,make,_,_,definitions,_ = storage
     ready = driver.apply(operation);definitions.apply(operation)

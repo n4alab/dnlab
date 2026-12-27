@@ -99,6 +99,14 @@ class VMDefinitionDriver:
             for key in sorted(keys):
                 if self.journal.db.execute('SELECT 1 FROM resources WHERE key=?', (key,)).fetchone():
                     raise Conflict(f'resource reserved: {key}')
+            # Native availability belongs to first allocation, before any
+            # owned filesystem work. Define still enforces native exclusion
+            # at its own mutation; child mkdir/fsync checkpoints need not
+            # repeat these unrelated hypervisor queries.
+            self._session(value)
+            self._absent(self.connection.lookupByUUIDString,birth['uuid'])
+            self._absent(self.connection.lookupByName,name)
+            self._fence(value)
             for key in sorted(keys):
                 self.journal.db.execute('INSERT INTO resources VALUES(?,?,?,?)',
                     (key, birth['lab_id'], birth['node_id'], birth['creator_operation_id']))

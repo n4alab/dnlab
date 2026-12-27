@@ -68,7 +68,6 @@ def directories(definition,template,instance,tmp_path,request):
         result = dict(definition_sha256=value['definition_sha256'],birth_sha256=fingerprint(value['birth']),
                       parent_sha256=fingerprint(dict(root=root,identity=parent)),
                       template_sha256=value['birth']['template_sha256'],directory_parent_verified=True)
-        if mutating:result['exclusive_writer'] = True
         return result
     def make():
         return VMDirectories(definitions,root=root,parent_identity=parent,files=files,window=window,
@@ -90,31 +89,27 @@ def test_directory_create_once_and_original_durable_reply(directories):
     assert driver.observe(operation) == ready and state['creates'] == 1
 
 
-def test_directory_creation_check_reuses_fresh_verified_session_proof(directories, monkeypatch):
-    driver, definitions, birth, _, _, _ = directories
-    value = driver.prepare(birth['creator_operation_id'])
-    original, calls = definitions.session.proof, []
-    def proof():
-        calls.append(True)
-        return original()
-    monkeypatch.setattr(definitions.session, 'proof', proof)
-    driver._check(value, mutate=True)
-    # One verified entry proof and one final recheck; no separate boot-ID read.
-    assert len(calls) == 2
+def test_directory_creation_uses_reserved_owner_without_live_hypervisor(directories,monkeypatch):
+    driver,definitions,birth,state,_,_=directories;operation=birth['creator_operation_id']
+    def forbidden(*args,**kwargs):raise AssertionError('directory checkpoint reentered native admission')
+    monkeypatch.setattr(definitions.session,'proof',forbidden)
+    monkeypatch.setattr(definitions,'_session',forbidden)
+    monkeypatch.setattr(definitions.connection,'lookupByUUIDString',forbidden)
+    monkeypatch.setattr(definitions.connection,'lookupByName',forbidden)
+    driver.prepare(operation);ready=driver.apply(operation)
+    assert ready['phase']=='ready' and state['creates']==1
 
 
-def test_directory_creation_check_still_rejects_changed_final_session(directories, monkeypatch):
-    driver, definitions, birth, _, _, _ = directories
-    value = driver.prepare(birth['creator_operation_id'])
-    original, calls = definitions.session.proof, []
-    def proof():
+def test_directory_creation_rejects_changed_actual_context(directories,monkeypatch):
+    driver,_,birth,state,_,_=directories;value=driver.prepare(birth['creator_operation_id'])
+    observe=driver.read_context;calls=[]
+    def changed():
         calls.append(True)
-        result = original()
-        if len(calls) == 2:result['daemon']['boot_id'] = 'different-boot'
-        return result
-    monkeypatch.setattr(definitions.session, 'proof', proof)
-    with pytest.raises(Conflict, match='session generation changed'):
-        driver._check(value, mutate=True)
+        if len(calls)==2:state['context']['boot_id']='different-boot'
+        return observe()
+    monkeypatch.setattr(driver,'read_context',changed)
+    with pytest.raises(TemplateError,match='context changed'):driver._check(value,mutate=True)
+    assert state['creates']==0
 
 
 def test_owned_directory_read_needs_local_birth_and_context_not_live_libvirt(directories,monkeypatch):
@@ -216,15 +211,18 @@ def test_changed_prerequisites_refuse_before_allocation(directories,fault):
     assert state['creates'] == 0
 
 
-def test_domain_appearing_inside_preflight_refuses_before_create(directories):
+def test_domain_appearing_after_reservation_cannot_be_adopted_or_defined(directories):
     driver,definitions,birth,state,_,Domain = directories;operation = birth['creator_operation_id']
     driver.prepare(operation)
+    foreign=[]
     def appeared(value):
-        definitions.connection.defineXMLFlags(definitions.read(operation)['xml'],1)
+        foreign.append(definitions.connection.defineXMLFlags(definitions.read(operation)['xml'],1))
         state['hook'] = None
     state['hook'] = appeared
-    with pytest.raises(Conflict,match='already present'):driver.apply(operation)
-    assert state['creates'] == 0
+    assert driver.apply(operation)['phase']=='ready' and state['creates']==1
+    with pytest.raises(Conflict,match='already present'):definitions.apply(operation)
+    assert definitions.connection.lookupByUUIDString(birth['uuid']) is foreign[0]
+    assert definitions.read(operation)['creation_ack'] is None
 
 
 def test_no_directory_creation_after_domain_definition(directories):

@@ -1,0 +1,16 @@
+id: 20261227-224242-admit-native-availability-once-before-ow
+type: change
+title: Admit native availability once before owned directory provisioning
+description: Move UUID and name availability to initial atomic VM reservation, retaining
+  native exclusion at define. Empty directory provisioning now validates its original
+  owner, host context, parent, marker, lab fences and durable window without repeatedly
+  admitting libvirt services, guest writers or disk assets. Disk, TAP and domain mutation
+  checks remain with their owning controllers.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
