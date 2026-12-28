@@ -205,7 +205,7 @@ class VMTaps:
             require(self.local_preflight(deepcopy(value))==expected,
                     'VM TAP host preflight changed during observation')
             self._bound(value)
-            require(self.definitions.read(value['id'])==definition, 'VM changed during local TAP check')
+            require(self.definitions.unchanged(definition), 'VM changed during local TAP check')
             self.definitions._fence(definition)
             require(self.read_context()==value['context'], 'original VM TAP namespace changed')
             return
@@ -509,7 +509,21 @@ class PersistentVMTaps(VMTaps):
     def _local(self, value, *, held=True):
         require(self.kernel is self._kernel and self.endpoints is self.kernel,
                 'original persistent TAP kernel capability changed')
-        if held:require(self.read(value['id'])==value, 'original persistent TAP intent changed')
+        if held:
+            if 'host_ended' in value:
+                # This recovery record also authenticates a separate domain
+                # retirement. Its mutable external dependency stays fresh.
+                require(self.read(value['id'])==value, 'original persistent TAP intent changed')
+            else:
+                # The caller already authenticated this complete set with
+                # read(). A local checkpoint needs current equality, not
+                # another parse/plan/authentication of all nine immutable
+                # births and their parent definition. Kernel identities and
+                # the mutable definition/index claims are checked below.
+                row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',(value['id'],)).fetchone()
+                require(row is not None and dict(row)==dict(id=value['id'],
+                    domain_uuid=value['birth']['uuid'],payload=canonical(value),fingerprint=fingerprint(value)),
+                    'original persistent TAP intent changed')
         definition=self.definitions.read(value['id'])
         require(definition['birth']==value['birth']
                 and definition['request_fingerprint']==value['definition_sha256'], 'original TAP definition changed')
@@ -533,7 +547,7 @@ class PersistentVMTaps(VMTaps):
                 session_namespace_verified=True,guest_writers_absent=result.get('guest_writers_absent'))
                 and type(result.get('guest_writers_absent')) is bool
                 and (not mutating or result['guest_writers_absent']), 'complete persistent TAP admission required')
-        require(self.definitions.read(value['id'])==definition, 'VM changed during persistent TAP admission')
+        require(self.definitions.unchanged(definition), 'VM changed during persistent TAP admission')
         self._local(value,held=held)
         return definition
 
@@ -663,7 +677,7 @@ class PersistentVMTaps(VMTaps):
         definition.update(phase='retired',retirement=dict(id=receipt['id'],definition_sha256=receipt['definition_sha256']))
         def source():
             retirement._source(receipt)
-            require(self.read(operation)==value and self.definitions.read(operation)==definition
+            require(self.read(operation)==value and self.definitions.unchanged(definition)
                     and self.read_context()==expected_context
                     and value['context']['boot_id']==history['previous_session']['daemon']['boot_id']
                     and value['context']['boot_id']!=current['boot_id'],
@@ -716,7 +730,7 @@ class PersistentVMTaps(VMTaps):
                 # repeated daemon/domain admission adds no exclusion here.
                 require(self.kernel is self._kernel and self.endpoints is self.kernel
                         and self.read(operation)==value
-                        and self.definitions.read(operation)==definition
+                        and self.definitions.unchanged(definition)
                         and retirement.read(retirement_id)==receipt,
                         'original TAP retirement lineage changed')
                 self.definitions._fence(definition)

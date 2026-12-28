@@ -95,7 +95,7 @@ class VMHostPreflight:
         # directory()/taps() recheck the complete scope after their writer
         # observation. Keep that final boundary instead of repeating the same
         # expensive census here inside the readonly source observation.
-        require(self.definitions.read(value['id']) == definition, 'VM changed during host preflight')
+        require(self.definitions.unchanged(definition), 'VM changed during host preflight')
         return definition
 
     def directory(self, value, *, mutating):
@@ -117,7 +117,7 @@ class VMHostPreflight:
             birth_sha256=fingerprint(value['birth']), parent_sha256=fingerprint(dict(root=self.root, identity=self.parent)),
             template_sha256=value['birth']['template_sha256'], directory_parent_verified=True)
         (self._scope if mutating else self._local_scope)()
-        require(self.definitions.read(value['id']) == definition, 'VM changed before directory admission')
+        require(self.definitions.unchanged(definition), 'VM changed before directory admission')
         return result
 
     def taps(self, value):
@@ -143,7 +143,7 @@ class VMHostPreflight:
         require(value['context']==dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net']),
                 'original VM TAP network namespace differs')
         self._local_scope()
-        require(self.definitions.read(value['id'])==definition, 'VM changed before local TAP admission')
+        require(self.definitions.unchanged(definition), 'VM changed before local TAP admission')
         return dict(definition_sha256=definition['request_fingerprint'],session_sha256=definition['session_sha256'],
             context_sha256=fingerprint(value['context']),prestart_intent_unchanged=True)
 
@@ -158,7 +158,7 @@ class VMHostPreflight:
             require(writers == [definition.get('boot', {}).get('process_record')],
                     'VM TAP writer is not the original QEMU generation')
         (self._local_scope if local else self._scope)()
-        require(self.definitions.read(value['id']) == definition, 'VM changed before TAP admission')
+        require(self.definitions.unchanged(definition), 'VM changed before TAP admission')
         return dict(definition_sha256=definition['request_fingerprint'], session_sha256=definition['session_sha256'],
             context_sha256=fingerprint(value['context']), session_namespace_verified=True,
             guest_writers_absent=not bool(writers))

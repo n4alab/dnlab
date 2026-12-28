@@ -46,7 +46,7 @@ class VMQEMUCreation:
 
     def _observed_guard(self,value):
         require(fingerprint(self.runtime.check())==self.epoch, 'original QEMU creator runtime epoch differs')
-        require(self.definitions.read(value['birth']['creator_operation_id'])==value
+        require(self.definitions.unchanged(value)
                 and value['phase']=='defined' and value['boot']['phase']=='start_requested'
                 and value['boot']['reference'] is None and value['boot']['process_record'] is None,
                 'original acknowledged-start capture checkpoint required')

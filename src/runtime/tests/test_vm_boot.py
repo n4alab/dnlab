@@ -180,15 +180,19 @@ def test_lost_start_response_retains_paused_domain_without_second_start(boot):
 
 
 def test_monitor_checkpoints_do_not_repeat_global_resources_but_mutation_boundaries_do(boot,monkeypatch):
-    driver,operation,state,_,_=boot;checks=[];check=driver._check
+    driver,operation,state,_,_=boot;checks=[];check=driver._check;inactive=[];observe=driver._inactive
     def observed(value,*,resources=True):
         checks.append((value.get('boot',{}).get('phase'),resources))
         return check(value,resources=resources)
     monkeypatch.setattr(driver,'_check',observed)
+    def admitted(value):
+        inactive.append(value.get('boot',{}).get('phase'))
+        return observe(value)
+    monkeypatch.setattr(driver,'_inactive',admitted)
     assert driver.apply(operation)['boot']['phase']=='running'
     assert checks and sum(resources for _,resources in checks)<=4
     for phase in ('arming_requested','activation_requested'):
-        assert any(stage==phase for stage,_ in checks)
+        assert any(stage==phase for stage,_ in checks) or phase in inactive
         assert all(not resources for stage,resources in checks if stage==phase)
     for phase in ('start_requested','resume_requested'):
         assert any(stage==phase and resources for stage,resources in checks)

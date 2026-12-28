@@ -128,7 +128,7 @@ class VMDirectories:
             if value['phase']=='prepared' and actual is not None:raise Conflict('VM directory already occupied; no adoption')
             if value['phase']=='ready' and actual!=value['proof']:raise Conflict('original VM directory missing or replaced')
         require(self.read_context()==context,'VM directory context changed during preflight')
-        require(self.definitions.read(value['id'])==definition,'VM definition changed during directory preflight')
+        require(self.definitions.unchanged(definition),'VM definition changed during directory preflight')
         if mutate:
             self.definitions._fence(definition)
             verify_tap_reservations(self.journal,value['birth'],definition['xml'])
@@ -171,7 +171,7 @@ class VMDirectories:
             receipt=self.window.observe()
             self._check(value,mutate=False)
             require(definition['phase']=='prepared' and definition.get('creation_ack') is None
-                    and definition.get('boot') is None and self.definitions.read(operation)==definition
+                    and definition.get('boot') is None and self.definitions.unchanged(definition)
                     and self.read(operation)==original,
                     'VM directory creation must precede any domain definition/start')
             self.definitions._fence(definition)

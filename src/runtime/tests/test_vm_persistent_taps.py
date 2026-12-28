@@ -26,6 +26,27 @@ def test_standalone_tap_read_brackets_session_without_requalifying_each_lookup(p
     assert e.taps.observe(e.operation)==ready and len(calls)==4
 
 
+def test_local_tap_checkpoint_reuses_authenticated_set_but_checks_current_definition(persistent,monkeypatch):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    def forbidden(*args):raise AssertionError('local checkpoint replanned all immutable TAP births')
+    monkeypatch.setattr(e.taps,'_plan',forbidden)
+    assert e.taps._local(ready)['birth']==ready['birth']
+    with e.taps.journal.transaction():
+        e.taps.journal.db.execute("UPDATE vm_definition_intents SET fingerprint='changed' WHERE id=?",(e.operation,))
+    with pytest.raises(Conflict,match='integrity differs'):e.taps._local(ready)
+
+
+@pytest.mark.parametrize('column',['domain_uuid','payload','fingerprint','missing'])
+def test_local_tap_checkpoint_rejects_changed_row_without_kernel_effect(persistent,column):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    with e.taps.journal.transaction():
+        if column=='missing':e.taps.journal.db.execute('DELETE FROM vm_tap_intents WHERE id=?',(e.operation,))
+        else:e.taps.journal.db.execute(f'UPDATE vm_tap_intents SET {column}=? WHERE id=?',('changed',e.operation))
+    links=deepcopy(e.state['links']);before=e.taps.journal.db.total_changes
+    with pytest.raises(RuntimeErrorBase,match='persistent TAP intent changed'):e.taps._local(ready)
+    assert e.state['links']==links and e.taps.journal.db.total_changes==before
+
+
 def test_standalone_tap_read_refuses_session_change_at_completion(persistent,monkeypatch):
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
     session=e.taps.definitions.session;observe=session.observe;kernel=e.taps.kernel.observe;drift=[]

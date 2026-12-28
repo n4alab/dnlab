@@ -66,6 +66,25 @@ class VMDefinitionDriver:
         self.journal.db.execute('UPDATE vm_definition_intents SET payload=?,fingerprint=? WHERE id=?',
             (canonical(value), fingerprint(value), operation_id))
 
+    def unchanged(self, original):
+        """Compare a locally authenticated value with the current complete row.
+
+        This is a closing equality check, not a reader or admission capability.
+        Callers retain the value returned by read(); changed lifecycle state
+        must go through read() again. No decoded evidence survives the pass.
+        Check every SQL identity column as well as payload and fingerprint;
+        an unchanged payload alone must not hide a changed owner index.
+        """
+        birth = original['birth']
+        with self.journal.lock:
+            row = self.journal.db.execute('SELECT * FROM vm_definition_intents WHERE id=?',
+                                         (birth['creator_operation_id'],)).fetchone()
+        return row is not None and dict(row) == dict(
+            id=birth['creator_operation_id'], lab=birth['lab_id'], node=birth['node_id'],
+            request_id=original['request_id'], domain_uuid=birth['uuid'],
+            domain_name=ET.fromstring(original['xml']).findtext('name'),
+            payload=canonical(original), fingerprint=fingerprint(original))
+
     def prepare(self, request_id, birth, xml, *, lab_generation=1):
         identifier(request_id, 'request_id'); validate_birth(birth)
         require(type(lab_generation) is int and lab_generation > 0, 'positive original lab generation required')

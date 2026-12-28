@@ -71,12 +71,12 @@ class DedicatedSession:
         """
         original = self.verify(expected_sha256)
         if getattr(self._reads, 'value', None) is not None:
-            yield
+            yield deepcopy(original)
             return
         observer = self.observe
         self._reads.value = dict(proof=original, observer=observer)
         try:
-            yield
+            yield deepcopy(original)
         finally:
             self._reads.value = None
         require(self.observe is observer and self.verify(expected_sha256) == original,

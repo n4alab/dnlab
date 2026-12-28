@@ -21,7 +21,7 @@ class VMResourcePreflight:
         from .vm_managed_save import host_restore_binding
         with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
             require(value['birth']['creator_operation_id'] == self.operation
-                    and self.definitions.read(self.operation) == value,
+                    and self.definitions.unchanged(value),
                     'original persisted VM resource owner required')
             self.definitions._fence(value)
             self.definitions._session(value)
@@ -35,7 +35,7 @@ class VMResourcePreflight:
                             for proof in (storage,taps))
                     and template_digest(storage['template']) == value['birth']['template_sha256'],
                     'complete original VM resources must be ready')
-            require(self.definitions.read(self.operation) == value,
+            require(self.definitions.unchanged(value),
                     'VM definition changed during complete resource preflight')
             self.definitions._fence(value)
             self.definitions._session(value)

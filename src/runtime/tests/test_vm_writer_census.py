@@ -271,8 +271,8 @@ def test_census_reuses_entry_proof_but_rechecks_each_call(census, monkeypatch, n
     before = driver.journal.db.total_changes
     for attempt in (1, 2):
         assert driver(storage) == []
-        # Original caller binding, readonly entry and fresh readonly exit.
-        assert len(calls) == attempt * 3
+        # Binding and entry are one proof; the readonly exit stays fresh.
+        assert len(calls) == attempt * 2
     assert driver.journal.db.total_changes == before
 
 
@@ -282,7 +282,7 @@ def test_census_refuses_changed_session_at_final_check(census, monkeypatch):
     def proof():
         calls.append(True)
         result = original()
-        if len(calls) == 3:result['daemon']['boot_id'] = 'different-boot'
+        if len(calls) == 2:result['daemon']['boot_id'] = 'different-boot'
         return result
     monkeypatch.setattr(definitions.session, 'proof', proof)
     before = driver.journal.db.total_changes
@@ -302,9 +302,9 @@ def test_census_brackets_repeated_sdk_session_reads_without_authorizing_mutation
         with pytest.raises(TemplateError,match='mutation forbidden'):session.require_mutation()
     state['observer_hook']=sdk_reads
     before=definitions.journal.db.total_changes
-    assert len(driver(storage))==1 and len(calls)==3
+    assert len(driver(storage))==1 and len(calls)==2
     session.require_mutation()
-    assert len(driver(storage))==1 and len(calls)==6
+    assert len(driver(storage))==1 and len(calls)==4
     assert definitions.journal.db.total_changes==before
 
 
@@ -385,7 +385,7 @@ def test_composed_directory_storage_checks_owner_without_readmitting_unrelated_p
     assert files['creates']==1 and definitions.journal.db.total_changes==before
 
 
-def test_standalone_formatter_admission_reuses_nested_host_writer_checks(census,directory_storage):
+def test_standalone_formatter_checks_owner_without_unrelated_host_writer_census(census,directory_storage):
     _,_,state,_,_=census
     storage,operation,files,_,directory,_,definitions,_=directory_storage
     inventories=[]
@@ -398,11 +398,13 @@ def test_standalone_formatter_admission_reuses_nested_host_writer_checks(census,
         return preflight(value,mutating=mutating)
     directory.preflight=host;before=definitions.journal.db.total_changes
     assert storage._overlay_preflight(source['items'][0],operation,mutating=True)==[]
-    assert len(inventories)>0 and writers._layout is None and files['creates']==0
+    assert inventories==[] and writers._layout is None and files['creates']==0
     assert definitions.journal.db.total_changes==before
     state['rows'].append(dict(pid=99999,uids=[1001]*4,gids=[1001]*4,groups=[]))
+    # Local pre-boot ownership is not a census of unrelated processes.
+    assert storage._overlay_preflight(source['items'][0],operation,mutating=True)==[]
     with pytest.raises(TemplateError,match='unqualified process'):
-        storage._overlay_preflight(source['items'][0],operation,mutating=True)
+        writers(source)
     assert files['creates']==0 and definitions.journal.db.total_changes==before
 
 

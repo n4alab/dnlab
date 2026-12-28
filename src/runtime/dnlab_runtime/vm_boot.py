@@ -133,6 +133,8 @@ class VMBootDriver:
         # censuses for UUID, XML and saved-RAM reads. The returned handle is
         # outside the scope: createWithFlags retains its fresh mutation guard.
         with self.definitions.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+            self.definitions._fence(value)
+            verify_tap_reservations(self.journal,value['birth'],value['xml'])
             domain = self._domain(value)
             if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
             boot = value.get('boot', {})
@@ -144,6 +146,8 @@ class VMBootDriver:
                 require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
                         and self.managed_save_observer(deepcopy(value)) == saved,
                         'original qualified managed-save missing or changed before restore')
+            self.definitions._fence(value)
+            verify_tap_reservations(self.journal,value['birth'],value['xml'])
             return domain
 
     def _restored(self, value, domain):
@@ -413,7 +417,10 @@ class VMBootDriver:
                     if stage == 'prepared':
                         if not ordinary:self._inactive(value)
                         value = self._advance(operation_id, stage, 'arming_requested')
-                        self._check(value,resources=False); self._inactive(value)
+                        # The inactive pass owns fresh session, fence and
+                        # reservation admission. Do not acquire another host
+                        # proof immediately before that same pass.
+                        self._inactive(value)
                         ack = self.source.arm(deepcopy(value))
                         candidate = deepcopy(value); candidate['boot']['source_ack'] = ack
                         self._source_ack(candidate)
@@ -423,7 +430,8 @@ class VMBootDriver:
                         if not ordinary:self._inactive(value)
                         self._before_start(value)
                         value = self._advance(operation_id, stage, 'start_requested')
-                        self._check(value); self._source_ack(value)
+                        self._check(value)
+                        if not ordinary:self._source_ack(value)
                         if not ordinary:self._inactive(value)
                         # Libvirt's bypass-cache wrapper supplies a pipe for saved RAM.
                         # QEMU 11 no longer accepts a regular file via migrate-incoming fd:.
@@ -434,7 +442,7 @@ class VMBootDriver:
                         # native start request, not process correlation, event
                         # waiting or the rest of this VD's lifecycle.
                         with self.journal.execution_lock:
-                            self._check(value,resources=False);self._source_ack(value)
+                            self._source_ack(value)
                             domain=self._inactive(value)
                             require(domain.createWithFlags(flags) == 0, 'VM start did not complete')
                         require(domain.state(0)[0] == state, 'new VM creation state differs')

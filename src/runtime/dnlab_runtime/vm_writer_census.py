@@ -246,8 +246,9 @@ class SessionWriterCensus:
             # session observations instead of repeating them per SDK field.
             # Connection/socket/event guards and both process inventories stay
             # live; the existing scope forbids SDK mutation and expires here.
-            session_proof=self.definitions._session(values[operation])
-            with self.definitions.session.readonly_observation(fingerprint(session_proof)):
+            from .vm_managed_save import host_restore_binding
+            with self.definitions.session.readonly_observation(host_restore_binding(values[operation])) as session_proof:
+                self.definitions._session(values[operation])
                 return self._observe(values,operation,session_proof)
 
     def owner(self, storage):
@@ -271,8 +272,9 @@ class SessionWriterCensus:
                 # file/guest allocation still requires native exclusion and
                 # its own fresh admission, even if a daemon is unavailable.
                 return []
-            proof=self.definitions._session(value)
-            with self.definitions.session.readonly_observation(fingerprint(proof)):
+            from .vm_managed_save import host_restore_binding
+            with self.definitions.session.readonly_observation(host_restore_binding(value)) as proof:
+                self.definitions._session(value)
                 boot=value['boot']
                 if boot.get('process_record') is None:
                     if boot.get('phase')=='start_requested':self._inactive_start(value)
@@ -298,7 +300,7 @@ class SessionWriterCensus:
                         require(observed['birth']==value['birth'] and observed['process']==record['process'],
                                 'original QEMU writer observation differs')
                         result=[deepcopy(record)]
-                require(self.definitions.read(operation)==value,
+                require(self.definitions.unchanged(value),
                         'original VM changed during writer observation')
                 self.definitions._fence(value)
                 return result

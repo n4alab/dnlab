@@ -1,0 +1,14 @@
+id: 20261228-105937-reuse-local-vm-evidence-at-readonly-life
+type: change
+title: Reuse local VM evidence at readonly lifecycle checkpoints
+description: Compare current complete definition and TAP rows against already authenticated
+  local values, and acquire one bounded session proof per writer observation instead
+  of readmitting before the same observation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

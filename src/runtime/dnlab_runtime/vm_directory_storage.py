@@ -73,7 +73,7 @@ class DirectoryVMStorage(VMStorage):
         writers = self._writer_state(value)
         if mutating and writers:raise Conflict('VM overlays cannot be created while a writer exists')
         self._directory(physical=False)
-        require(self.definitions.read(self.operation)==definition, 'VM definition changed during overlay preflight')
+        require(self.definitions.unchanged(definition), 'VM definition changed during overlay preflight')
         if mutating:self._before_definition(definition)
         return writers
 
@@ -113,7 +113,7 @@ class DirectoryVMStorage(VMStorage):
                 # The base controller owns bundle, writer and file admission.
                 # Do not recursively run that same admission on both sides.
                 writers = super()._check(value,mutate=mutate)
-                require(self.definitions.read(self.operation)==definition,
+                require(self.definitions.unchanged(definition),
                         'VM definition changed during overlay preflight')
                 if mutate:self._before_definition(definition)
                 return writers

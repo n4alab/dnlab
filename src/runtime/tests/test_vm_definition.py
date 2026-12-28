@@ -257,3 +257,50 @@ def test_missing_sdk_response_does_not_synthesize_creation_evidence(definition):
     driver,birth,_,state,_,_=definition;state['lost']=True
     with pytest.raises(OSError):driver.apply(birth['creator_operation_id'])
     assert driver.read(birth['creator_operation_id'])['creation_ack'] is None
+
+
+def test_current_definition_compares_authenticated_value_without_decoding_again(definition, monkeypatch):
+    driver,birth,_,_,_,_=definition
+    original=driver.apply(birth['creator_operation_id'])
+    def forbidden(*args):raise AssertionError('closing comparison decoded old evidence')
+    monkeypatch.setattr('dnlab_runtime.vm_definition.creation_acknowledgement',forbidden)
+    assert driver.unchanged(original)
+    with pytest.raises(AssertionError,match='decoded old evidence'):
+        driver.read(birth['creator_operation_id'])
+
+
+@pytest.mark.parametrize('column',['lab','node','request_id','domain_uuid','domain_name','payload','fingerprint','missing'])
+def test_current_definition_rejects_changes_to_any_row_binding(definition,column):
+    driver,birth,_,_,_,_=definition
+    original=driver.apply(birth['creator_operation_id'])
+    with driver.journal.transaction():
+        if column=='missing':
+            driver.journal.db.execute('DELETE FROM vm_definition_intents WHERE id=?',(birth['creator_operation_id'],))
+        else:
+            driver.journal.db.execute(f'UPDATE vm_definition_intents SET {column}=? WHERE id=?',
+                                      ('{}' if column=='payload' else 'changed',birth['creator_operation_id']))
+    before=driver.journal.db.total_changes
+    assert not driver.unchanged(original)
+    assert driver.journal.db.total_changes==before
+
+
+def test_current_definition_does_not_reuse_an_old_lifecycle_state(definition):
+    driver,birth,_,_,_,_=definition
+    original=driver.read(birth['creator_operation_id'])
+    current=driver.apply(birth['creator_operation_id'])
+    assert not driver.unchanged(original) and driver.unchanged(current)
+
+
+def test_readonly_entry_proof_is_local_and_cannot_replace_the_borrowed_identity(definition,monkeypatch):
+    driver,_,_,_,_,_=definition;session=driver.session
+    original=session.proof();expected=fingerprint(original);observe=session.observe;calls=[]
+    def counted():calls.append(True);return observe()
+    monkeypatch.setattr(session,'observe',counted)
+    with session.readonly_observation(expected) as admitted:
+        assert admitted==original
+        admitted['daemon']['pid']+=1
+        assert session.verify(expected)==original
+        with session.readonly_observation(expected) as nested:assert nested==original
+        assert calls==[True]
+        with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):session.require_mutation()
+    assert calls==[True,True]
