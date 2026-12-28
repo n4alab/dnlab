@@ -69,6 +69,25 @@ def test_original_catalog_is_readonly_and_capability_expires(original):
     assert not list(directory.glob('*-wal')) and not list(directory.glob('*-shm'))
 
 
+def test_retained_catalog_supports_independent_vd_threads(original):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    binding,options,publication,value,_=original
+    directory=Path(binding['directory']);before={p.name:p.read_bytes() for p in directory.iterdir() if p.is_file()}
+    with open_catalog(binding,**options) as catalog:
+        provider=PublishedTemplateAssets(catalog,host_id='worker',publication=publication)
+        barrier=threading.Barrier(2)
+        def read():
+            barrier.wait(timeout=5)
+            assert catalog.observe(publication['operation_id'])==publication
+            return provider(value)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(read) for _ in range(2)]
+            assert all(f.result(timeout=10)==dict(template_sha256=value['birth']['template_sha256'],assets_verified=True) for f in futures)
+        assert catalog.journal.db.total_changes==0
+    assert {p.name:p.read_bytes() for p in directory.iterdir() if p.is_file()}==before
+
+
 @pytest.mark.parametrize('fault',['directory','database','lock','logical','store'])
 def test_foreign_binding_refused_without_sidecars_or_initialization(original,fault):
     binding,options,_,_,_ = deepcopy(original);directory = Path(binding['directory'])

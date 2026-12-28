@@ -28,6 +28,24 @@ def test_reads_current_metadata_without_initial_hash_or_writes(bound):
     assert path.read_bytes()==raw and set(p.name for p in path.parent.iterdir())==names
 
 
+def test_retained_readonly_installation_supports_independent_threads(bound):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    args,path,binding=bound;raw=path.read_bytes();names={p.name for p in path.parent.iterdir()}
+    with readonly_bound_journal(args['directory'],args['installation'],binding=binding,verify=lambda:None) as (journal,_):
+        barrier=threading.Barrier(2)
+        def read():
+            barrier.wait(timeout=5)
+            assert journal.db.execute('SELECT count(*) FROM later_metadata').fetchone()[0]==0
+            with pytest.raises(sqlite3.OperationalError,match='readonly'):
+                journal.db.execute('INSERT INTO later_metadata VALUES (?)',('forbidden',))
+            return journal.db.total_changes
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(read) for _ in range(2)]
+            assert [f.result(timeout=10) for f in futures]==[0,0]
+    assert path.read_bytes()==raw and {p.name for p in path.parent.iterdir()}==names
+
+
 @pytest.mark.parametrize('sidecar',['-wal','-shm','-journal'])
 def test_pending_database_state_preserved_and_refused(bound,sidecar):
     args,path,binding=bound;pending=path.with_name(path.name+sidecar);pending.write_bytes(b'synthetic')

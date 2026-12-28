@@ -1,0 +1,14 @@
+id: 20261228-142715-share-immutable-vm-prerequisite-readers
+type: bugfix
+title: Share immutable VM prerequisite readers across VD threads
+description: Allow retained readonly installation and template catalog connections
+  to serve independent VD startup threads without relaxing immutable file, ownership
+  or write protections.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

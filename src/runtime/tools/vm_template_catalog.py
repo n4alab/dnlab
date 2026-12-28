@@ -124,7 +124,8 @@ def open_catalog(binding, *, store_item, store_operation, store_proof, import_wi
                 raise Conflict('original template catalog has pending SQLite state')
 
         physical()
-        db = sqlite3.connect('file:/proc/self/fd/'+str(database)+'?mode=ro&immutable=1',uri=True,isolation_level=None)
+        db = sqlite3.connect('file:/proc/self/fd/'+str(database)+'?mode=ro&immutable=1',uri=True,
+                             isolation_level=None,check_same_thread=False)
         stack.callback(db.close)
         db.row_factory = sqlite3.Row;db.execute('PRAGMA query_only=ON')
         journal = SimpleNamespace(db=db,identity=binding['identity'],lock=threading.RLock(),
