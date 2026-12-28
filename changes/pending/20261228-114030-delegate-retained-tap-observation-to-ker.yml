@@ -1,0 +1,15 @@
+id: 20261228-114030-delegate-retained-tap-observation-to-ker
+type: change
+title: Delegate retained TAP observation to kernel ownership checks
+description: Observe existing persistent VM TAPs through their original namespace,
+  reservations and kernel identities without readmitting host provisioning, templates
+  or daemon helpers. Allocation and VM backend mutation boundaries retain their original
+  admission.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

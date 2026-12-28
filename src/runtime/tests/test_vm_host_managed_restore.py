@@ -123,12 +123,14 @@ def test_incomplete_historical_namespace_cannot_be_archived_or_released(interrup
     assert e.e.state['starts']==e.e.state['resumes']==1
 
 
-@pytest.mark.parametrize('kind', ['storage', 'resources', 'persistent_taps'])
+# These are backend consumers. Retained kernel TAP reads have no daemon
+# admission; their boot/device/inode/claim guards use the real persistent-TAP
+# fixture in test_vm_persistent_taps instead of a partial _host dispatch stub.
+@pytest.mark.parametrize('kind', ['storage', 'resources'])
 def test_bounded_resource_reads_use_current_session_after_host_restore(interrupted, monkeypatch, kind):
     from dnlab_runtime.vm_directory_storage import DirectoryVMStorage
     from dnlab_runtime.vm_storage import VMStorage
     from dnlab_runtime.vm_resources import VMResourcePreflight
-    from dnlab_runtime.vm_taps import PersistentVMTaps
     e=interrupted;value=prepare(e);definitions=e.driver.definitions
     class Admitted(Exception):pass
     def admitted(*args, **kwargs):
@@ -142,10 +144,6 @@ def test_bounded_resource_reads_use_current_session_after_host_restore(interrupt
         control=VMResourcePreflight.__new__(VMResourcePreflight)
         control.operation=e.e.operation
         monkeypatch.setattr(definitions,'_fence',admitted)
-    else:
-        control=PersistentVMTaps.__new__(PersistentVMTaps)
-        control.read=lambda operation:dict(phase='retained')
-        control._host=admitted
     control.definitions=definitions;control.journal=definitions.journal
     with pytest.raises(Admitted):
         control(value) if kind=='resources' else control.observe(e.e.operation)

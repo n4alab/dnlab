@@ -17,13 +17,16 @@ def persistent(definition):
     return persistent_case(definition)
 
 
-def test_standalone_tap_read_brackets_session_without_requalifying_each_lookup(persistent,monkeypatch):
+def test_retained_tap_read_uses_kernel_ownership_not_host_or_backend_admission(persistent,monkeypatch):
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
-    session=e.taps.definitions.session;observe=session.observe;calls=[]
-    def counted():calls.append(True);return observe()
+    session=e.taps.definitions.session;calls=[]
+    def counted():calls.append(True);raise AssertionError('kernel read re-admitted backend')
     monkeypatch.setattr(session,'observe',counted)
-    assert e.taps.observe(e.operation)==ready and len(calls)==2
-    assert e.taps.observe(e.operation)==ready and len(calls)==4
+    monkeypatch.setattr(e.taps,'preflight',lambda *args:pytest.fail('kernel read re-admitted host/assets/helpers'))
+    before=e.definitions.journal.db.total_changes;creates=e.state['creates']
+    assert e.taps.observe(e.operation)==ready and calls==[]
+    assert e.taps.observe(e.operation)==ready and calls==[]
+    assert e.definitions.journal.db.total_changes==before and e.state['creates']==creates
 
 
 def test_local_tap_checkpoint_reuses_authenticated_set_but_checks_current_definition(persistent,monkeypatch):
@@ -47,7 +50,8 @@ def test_local_tap_checkpoint_rejects_changed_row_without_kernel_effect(persiste
     assert e.state['links']==links and e.taps.journal.db.total_changes==before
 
 
-def test_standalone_tap_read_refuses_session_change_at_completion(persistent,monkeypatch):
+@pytest.mark.parametrize('vm_scope',[False,True])
+def test_kernel_tap_read_does_not_certify_changed_backend_generation(persistent,monkeypatch,vm_scope):
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
     session=e.taps.definitions.session;observe=session.observe;kernel=e.taps.kernel.observe;drift=[]
     def current():
@@ -58,9 +62,34 @@ def test_standalone_tap_read_refuses_session_change_at_completion(persistent,mon
         result=kernel(*args);drift.append(True);return result
     monkeypatch.setattr(session,'observe',current);monkeypatch.setattr(e.taps.kernel,'observe',changed)
     before=e.taps.journal.db.total_changes;links=deepcopy(e.state['links'])
-    with pytest.raises(Conflict,match='session generation changed'):e.taps.observe(e.operation)
+    if vm_scope:
+        binding=e.definitions.read(e.operation)['session_sha256']
+        with pytest.raises(Conflict,match='session generation changed'):
+            with session.readonly_observation(binding):assert e.taps.observe(e.operation)==ready
+    else:assert e.taps.observe(e.operation)==ready
+    with pytest.raises(Conflict,match='session generation changed'):
+        e.definitions._session(e.definitions.read(e.operation))
     assert e.taps.read(e.operation)==ready and e.state['links']==links
     assert e.taps.journal.db.total_changes==before
+
+
+@pytest.mark.parametrize('fault',['boot_id','device','inode','index-claim'])
+def test_kernel_tap_read_closes_on_its_own_scope_without_host_admission(persistent,monkeypatch,fault):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);ready=e.taps.apply(e.operation)
+    observe=e.taps.kernel.observe;changed=[];before=e.definitions.journal.db.total_changes;links=deepcopy(e.state['links'])
+    def invalidate(*args):
+        result=observe(*args)
+        if not changed:
+            changed.append(True)
+            if fault=='index-claim':
+                e.definitions.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(e.operation,))
+            elif fault=='boot_id':e.state['scope']['boot_id']='different-host-boot'
+            else:e.state['scope'][fault]+=1
+        return result
+    monkeypatch.setattr(e.taps.kernel,'observe',invalidate)
+    with pytest.raises(RuntimeErrorBase,match='namespace changed|index claims changed'):e.taps.observe(e.operation)
+    assert e.state['links']==links and e.state['creates']==len(e.requests)
+    assert e.definitions.journal.db.total_changes==before+(len(e.requests) if fault=='index-claim' else 0)
 
 
 def persistent_case(definition):
@@ -108,14 +137,14 @@ def persistent_case(definition):
                            operation=birth['creator_operation_id'],scope=scope,requests=requests,original_definition=definition)
 
 
-def test_kernel_indices_are_claimed_at_birth_and_full_admission_brackets_batch(persistent):
+def test_kernel_indices_are_claimed_at_birth_and_host_admits_allocation_once(persistent):
     e=persistent;prepared=e.taps.prepare(e.operation,e.scope,e.requests)
     assert prepared['phase']=='prepared'
     assert e.definitions.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices').fetchone()[0]==0
     e.state['admissions']=0
     retained=e.taps.apply(e.operation)
     assert retained['phase']=='retained' and e.state['creates']==len(e.requests)
-    assert e.state['admissions']==2  # once before the batch, once on completion
+    assert e.state['admissions']==1  # allocation admission; completion observes owned kernel resources
     indices={row[0] for row in e.definitions.journal.db.execute('SELECT ifindex FROM vm_tap_ifindices')}
     assert indices=={item['proof']['link']['ifindex'] for item in retained['items']}
     assert all(item['spec']['tap']['ifindex'] is None for item in retained['items'])

@@ -620,16 +620,21 @@ class PersistentVMTaps(VMTaps):
             return self.observe(operation)
 
     def observe(self, operation):
-        from .vm_managed_save import host_restore_binding
+        """Read retained kernel resources, not backend or guest readiness.
+
+        Allocation still uses _host before its effects. This read authenticates
+        the original set, reservations, namespace and actual kernel identities.
+        VM boot/publication separately admit their session and writer; observing
+        a persistent link does not require re-admitting daemon helpers, template
+        assets or the host provisioning window.
+        """
         with self.journal.execution_lock:
             value=self.read(operation)
-            definition=self.definitions.read(operation)
-            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                self._host(value,mutating=False)
-                require(value['phase']=='retained', 'complete persistent TAP set required')
-                for item in value['items']:self._observe_item(value,item)
-                self._local(value)
-                return value
+            definition=self._local(value)
+            require(value['phase']=='retained', 'complete persistent TAP set required')
+            for item in value['items']:self._observe_item(value,item)
+            require(self._local(value)==definition, 'VM changed during persistent TAP observation')
+            return value
 
     def verify_attachment(self, definition):
         """Check current owned links and the original paused QEMU descriptors.
