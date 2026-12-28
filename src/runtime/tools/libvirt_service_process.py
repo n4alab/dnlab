@@ -153,7 +153,7 @@ class ServiceProcessPins:
                 namespaces_sha256=fingerprint(self.context['namespaces']),
             )
             self.owner.enter_context(resources.pop_all())
-        self.live[reference['token']] = (deepcopy(reference), root, poll)
+        self.live[reference['token']] = (deepcopy(reference), root, descriptor)
         self.units.add(spec['unit'])
         return reference
 
@@ -199,8 +199,11 @@ class ServiceProcessPins:
                 self.owner.enter_context(resources.pop_all())
             live=live+(binary,)
             self.live[reference['token']]=live
+        # poll objects reject simultaneous poll() calls. Each observation uses
+        # its own poller over the same retained original pidfd, never a new PID.
+        poll=self.poll_factory();poll.register(live[2],select.POLLIN)
         result = self._snapshot(live[1], reference['pid'], reference['invocation_id'],
-                                request['spec'], live[2], details=details,
+                                request['spec'], poll, details=details,
                                 original_executable=live[3] if len(live)==4 else None)
         require(result['start_ticks'] == reference['start_ticks'], 'original service start time differs')
         return result

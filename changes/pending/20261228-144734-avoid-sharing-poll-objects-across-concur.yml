@@ -1,0 +1,14 @@
+id: 20261228-144734-avoid-sharing-poll-objects-across-concur
+type: bugfix
+title: Avoid sharing poll objects across concurrent VM service observations
+description: Use one local poller per observation of the original retained service
+  pidfd, preserving process identity and exit checks while allowing independent VD
+  threads.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -105,6 +105,35 @@ def test_wrong_invocation_releases_uncommitted_descriptor(process):
         assert not pins.live
 
 
+def test_independent_observers_poll_the_same_original_pidfd_without_sharing_poller(process):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    keeper,request,subscription,pid,_,state=process
+    with keeper() as pins:
+        class Poll:
+            def __init__(self):self.lock=threading.Lock()
+            def register(self,fd,mask):
+                assert mask==select.POLLIN and fd in state['opened']
+                self.fd=fd
+            def poll(self,timeout):
+                assert timeout==0
+                if not self.lock.acquire(False):raise RuntimeError('concurrent poll() invocation')
+                try:time.sleep(.001);return []
+                finally:self.lock.release()
+        pins.poll_factory=Poll
+        reference=pins.pin(request,subscription,pid,INVOCATION);barrier=threading.Barrier(5)
+        def verify():
+            barrier.wait(timeout=5)
+            for _ in range(10):assert pins.verify(reference,request,subscription)
+            return True
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures=[pool.submit(verify) for _ in range(5)]
+            assert all(f.result(timeout=10) for f in futures)
+        assert len(state['opened'])==1
+    with pytest.raises(OSError):os.fstat(state['opened'][0])
+
+
 def test_process_observation_reads_original_executable_credentials_and_arguments(process):
     keeper, request, _, pid, target, _ = process
     binary = target / 'daemon'
