@@ -402,12 +402,16 @@ class VMBootDriver:
             try:
                 while True:
                     value = self.definitions.read(operation_id); boot = self._boot(value); stage = boot['phase']
-                    # Check host/owner/fences on every transition. Resource
-                    # admission belongs to prepare and the actual start/resume
-                    # boundaries below, not each monitor/journal phase.
-                    self._check(value,resources=False)
+                    # Ordinary metadata transitions change neither backend
+                    # nor resources. Native arm/start and publication retain
+                    # their fresh continuity/resource checks below.
+                    ordinary=creation_state(value)==1
+                    if ordinary:
+                        self.definitions._fence(value)
+                        verify_tap_reservations(self.journal,value['birth'],value['xml'])
+                    else:self._check(value,resources=False)
                     if stage == 'prepared':
-                        self._inactive(value)
+                        if not ordinary:self._inactive(value)
                         value = self._advance(operation_id, stage, 'arming_requested')
                         self._check(value,resources=False); self._inactive(value)
                         ack = self.source.arm(deepcopy(value))
@@ -415,10 +419,12 @@ class VMBootDriver:
                         self._source_ack(candidate)
                         self._advance(operation_id, 'arming_requested', 'armed', source_ack=ack)
                     elif stage == 'armed':
-                        self._source_ack(value); self._inactive(value)
+                        self._source_ack(value)
+                        if not ordinary:self._inactive(value)
                         self._before_start(value)
                         value = self._advance(operation_id, stage, 'start_requested')
-                        self._check(value); self._source_ack(value); domain = self._inactive(value)
+                        self._check(value); self._source_ack(value)
+                        if not ordinary:self._inactive(value)
                         # Libvirt's bypass-cache wrapper supplies a pipe for saved RAM.
                         # QEMU 11 no longer accepts a regular file via migrate-incoming fd:.
                         # Keep CPUs paused; never discard the save or reset NVRAM.

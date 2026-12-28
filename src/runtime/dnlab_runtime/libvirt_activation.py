@@ -300,7 +300,10 @@ class SessionActivation:
                 with self.journal.transaction():self._save(value)
             for item in value['items']:
                 if item['phase']!='prepared':continue
-                self._observe(value)
+                # This UPDATE only records the next original intent. Full
+                # admission follows that durable checkpoint, immediately
+                # before the one external reload/start; prior steps keep
+                # their original receipts and cannot be reissued.
                 item['phase']='requested';value['phase']='activating'
                 with self.journal.transaction():self._save(value)
                 observed=self._observe(value)
@@ -311,7 +314,6 @@ class SessionActivation:
                     raise Conflict('service action completion not independently observed')
                 item.update(phase='confirmed',proof=receipt)
                 with self.journal.transaction():self._save(value)
-            self._observe(value)
             empty=self.adapter.qualify_empty(deepcopy(value))
             expected=inventory_proof(value)
             if empty!=expected:raise Conflict('qualified session inventory differs')

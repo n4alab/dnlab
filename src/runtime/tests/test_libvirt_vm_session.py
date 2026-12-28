@@ -46,6 +46,7 @@ def vm_session(service, tmp_path, monkeypatch):
     activation['empty_proof'] = dict(installation_sha256=activation['installation_sha256'],
         domains=[], service_proofs_sha256=fingerprint([item['proof'] for item in items]))
     state = dict(activation=activation, services=originals, pins=[], sdk=[], source_ok=True,
+                 context=deepcopy(source['context']),source_checks=0,
                  directories=directories, socket_pin_hook=lambda:None, socket_unpins=0)
 
     class Pins:
@@ -57,9 +58,11 @@ def vm_session(service, tmp_path, monkeypatch):
 
         @contextmanager
         def observe(self, reference, request):
+            if state['context'] != source['context']:raise Conflict('original process context changed')
             value = state['services'][request['spec']['unit']]
             assert reference['pid'] == value['process']['pid']
             yield deepcopy(value['process'])
+            if state['context'] != source['context']:raise Conflict('original process context changed')
 
     class Sockets:
         def __call__(self, spec, pid):
@@ -89,6 +92,7 @@ def vm_session(service, tmp_path, monkeypatch):
     monkeypatch.setattr('tools.libvirt_vm_session.entry', entry)
     root = os.open(tmp_path, os.O_RDONLY|os.O_DIRECTORY)
     def verify_source(value):
+        state['source_checks']+=1
         assert value == source
         if not state['source_ok']:
             raise Conflict('synthetic context changed')
@@ -205,12 +209,24 @@ def test_session_check_reads_unit_batch_twice_and_refreshes_next_call(vm_session
 
 def test_proof_brackets_its_reads_with_two_source_checks(vm_session,monkeypatch):
     session=vm_session.construct();check=session._source;calls=[]
-    def source():calls.append(True);return check()
+    def source(**kwargs):calls.append(kwargs);return check(**kwargs)
     monkeypatch.setattr(session,'_source',source)
     session.proof()
     assert len(calls)==2
     session.check()
     assert len(calls)==4
+    assert calls==[dict(installation=False),dict(installation=False),{},{}]
+
+
+def test_static_installation_is_not_readmitted_for_dynamic_continuity(vm_session):
+    session=vm_session.construct();before=vm_session.state['source_checks']
+    original=session.proof()
+    for _ in range(3):assert session.proof()==original
+    assert vm_session.state['source_checks']==before
+    vm_session.state['source_ok']=False
+    assert session.proof()==original
+    with pytest.raises(RuntimeErrorBase):session.session.require_mutation()
+    with pytest.raises(RuntimeErrorBase):session.check()
 
 
 def test_current_proof_checks_original_processes_without_repeating_unit_admission(vm_session, monkeypatch):
@@ -256,7 +272,7 @@ def test_proof_rechecks_services_and_source_after_reading_directories(vm_session
             elif fault == 'socket':
                 e.state['services']['dnlab-libvirtd.service']['socket']['inode'] += 1
             else:
-                e.state['source_ok'] = False
+                e.state['context']['boot_id']='another-boot'
     monkeypatch.setattr(module, 'entry', changed)
     with pytest.raises(RuntimeErrorBase):
         session.proof()

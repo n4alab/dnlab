@@ -131,7 +131,7 @@ def test_replaced_service_generation_is_refused_without_restart(activation):
 
 def test_empty_inventory_failure_preserves_confirmed_services_for_retry(activation):
     driver,adapter,value,_=activation;adapter.domains=['foreign-domain']
-    with pytest.raises(Conflict,match='empty session'):driver.apply(value['id'])
+    with pytest.raises(Conflict,match='session inventory differs'):driver.apply(value['id'])
     assert all(item['phase']=='confirmed' for item in driver.read(value['id'])['items'])
     adapter.domains=[]
     assert driver.apply(value['id'])['phase']=='ready_empty'

@@ -26,17 +26,16 @@ class _QualifiedBoot(VMBootDriver):
         super().__init__(definitions,**providers)
 
     def _check(self, value, *, resources=True):
-        self.prerequisites()
+        if resources:self.prerequisites()
         return super()._check(value,resources=resources)
 
-    def _source_ack(self, value):
-        self.prerequisites()
-        return super()._source_ack(value)
-
     def _before_start(self, value):
-        if self.handoff is not None:self.handoff.release(value['birth']['creator_operation_id'])
+        if self.handoff is not None:
+            self.prerequisites()
+            self.handoff.release(value['birth']['creator_operation_id'])
 
     def _before_resume(self, value):
+        self.prerequisites()
         if self.handoff is not None:self.handoff.acquire(value['birth']['creator_operation_id'])
         if self.persistent_taps is not None:self.persistent_taps.verify_attachment(value)
 

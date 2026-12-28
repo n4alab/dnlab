@@ -211,7 +211,10 @@ class VMShutdownDriver:
         original = self._source(value);self._witness(value,witness)
         require(witness.verify_live() == original['boot']['process_record']['process'],
                 'original live shutdown process differs')
-        return self.boot._instance(original,1)
+        # A request to stop this pinned original guest must not reopen its
+        # complete disk/TAP admission. Exit publication still verifies the
+        # original resource set before releasing writer authority.
+        return self.boot._instance(original,1,resources=False)
 
     def prepare(self, operation, definition_id, witness=None):
         require(isinstance(operation,str) and re.fullmatch('[0-9a-f]{32}',operation),

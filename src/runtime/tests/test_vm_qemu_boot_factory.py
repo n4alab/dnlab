@@ -61,6 +61,21 @@ def test_wrong_binary_boot_or_credentials_are_refused_before_wiring(factory):
     assert e.p.events.state['starts'] == e.p.control['queries'] == 0
 
 
+def test_event_receipt_checks_do_not_readmit_executable_but_start_boundary_does(factory,monkeypatch):
+    e=factory;operation=e.p.events.operation;driver=e.driver(operation);advance=driver._advance
+    def checkpoint(op,before,after,**updates):
+        value=advance(op,before,after,**updates)
+        if after=='armed':
+            count=e.state['checks']
+            driver._source_ack(value)
+            assert e.state['checks']==count
+        if after=='start_requested':e.state['binary']=False
+        return value
+    monkeypatch.setattr(driver,'_advance',checkpoint)
+    with pytest.raises(RuntimeErrorBase,match='prerequisites'):driver.apply(operation)
+    assert e.p.events.state['starts']==0 and e.p.control['queries']==0
+
+
 def test_lost_query_reply_is_not_reissued_by_factory(factory):
     e = factory;driver = e.driver(e.p.events.operation);monitor = e.p.extension.qemuMonitorCommand
     def lost(*args):monitor(*args);raise OSError('lost fixed QMP reply')

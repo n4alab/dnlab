@@ -62,7 +62,8 @@ class NativeVMSession:
             self.witnesses[item['spec']['role']] = (request, invocation, deepcopy(service))
         self.witnesses_sha256 = fingerprint(self.witnesses)
         self.check()
-        self.session = DedicatedSession(self.source['profile']['session'], self.proof)
+        self.session = DedicatedSession(self.source['profile']['session'], self.proof,
+                                        mutation_check=self._source)
 
     def _activation(self):
         # The provider must read the original row on every call. Reuse only
@@ -91,13 +92,21 @@ class NativeVMSession:
         self._validated_activation, self._activation_value = payload, value
         return value
 
-    def _source(self):
+    def _source(self, *, installation=True):
+        require(type(installation) is bool, 'explicit installation admission mode required')
         info = os.fstat(self.root)
         require(stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == self.root_identity
                 and fingerprint(self.source) == self.source_sha256
-                and self._activation()['installation'] == self.source
-                and self.verify_source(deepcopy(self.source)) == self.source_sha256,
+                and self._activation()['installation'] == self.source,
                 'original native VM session source or context changed')
+        # Installation/configuration is admitted on acquisition, connection
+        # and native mutations. The original process pins check actual boot,
+        # namespaces, executable and sockets on continuity-only observations.
+        # The completed activation row and original source binding still
+        # remain authenticated; no receipt or live observation is replaced.
+        if installation:
+            require(self.verify_source(deepcopy(self.source)) == self.source_sha256,
+                    'original native VM session source or context changed')
 
     def check(self):
         self._source()
@@ -167,10 +176,11 @@ class NativeVMSession:
                 for request,_,original in self.witnesses.values()}
 
     def proof(self):
-        # This pass only reads the original directory identities. Keep the
-        # source/context check before opening paths, then observe all three
-        # daemon generations once, after those reads and before returning.
-        self._source()
+        # Current continuity, bound to the authenticated installation, not
+        # another installation qualification. Process pins own fresh context
+        # and daemon/socket checks. Static configuration is re-admitted by
+        # check()/connect() and the SDK mutation boundary.
+        self._source(installation=False)
         session = self.source['profile']['session']
         directories = {}
         for label, key in (('state', 'state_root'), ('runtime', 'runtime_root')):
@@ -197,7 +207,7 @@ class NativeVMSession:
         # and daemon reads. Bracket the whole proof, rather than inserting a
         # second complete source check solely on entering check().
         self._live_processes()
-        self._source()
+        self._source(installation=False)
         return value
 
     @contextmanager

@@ -1,0 +1,19 @@
+id: 20261228-005205-separate-native-session-continuity-from
+type: change
+title: Separate native session continuity from installation admission
+description: Authenticate the completed installation at session acquisition and native
+  mutation boundaries. Readonly continuity retains original activation, pinned daemon,
+  socket and connection identities. Ordinary boot metadata transitions no longer repeat
+  backend or QEMU executable admission; actual start, event correlation, resource
+  publication and uncertain-outcome handling remain qualified. Shutdown checks the
+  original resource set at exit publication instead of each live request observation.
+  Session activation retains post-intent and effect checks without repeating whole
+  admission before journal-only phase changes.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

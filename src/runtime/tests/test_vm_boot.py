@@ -325,3 +325,15 @@ def test_lost_ordinary_start_is_never_reinterpreted_as_paused_or_reissued(boot):
     assert original['boot']['phase']=='start_requested' and original['boot']['start_mode']=='ordinary'
     with pytest.raises(Conflict,match='uncertain'):driver.apply(operation)
     assert state['starts']==1 and state['resumes']==0
+
+
+def test_ordinary_start_checks_inactive_domain_at_effect_not_each_metadata_stage(boot,monkeypatch):
+    driver,operation,state,_,_=boot;driver._new_boot=VMBootDriver._new_boot
+    original=driver._inactive;seen=[]
+    def observe(value):
+        seen.append(value.get('boot',{}).get('phase'))
+        return original(value)
+    monkeypatch.setattr(driver,'_inactive',observe)
+    assert driver.apply(operation)['boot']['phase']=='running'
+    assert seen==[None,'arming_requested','start_requested']
+    assert state['starts']==1 and state['resumes']==0

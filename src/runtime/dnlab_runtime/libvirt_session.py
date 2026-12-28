@@ -11,7 +11,7 @@ from .vm_template import digest, fields, require
 
 
 class DedicatedSession:
-    def __init__(self, profile, observe):
+    def __init__(self, profile, observe, *, mutation_check=None):
         fields(profile, ('host_id', 'uid', 'gid', 'uri', 'socket', 'state_root', 'runtime_root'), 'dedicated session')
         identifier(profile['host_id'], 'session host')
         require(type(profile['uid']) is int and profile['uid'] > 0
@@ -21,7 +21,9 @@ class DedicatedSession:
         require(PurePosixPath(profile['socket']).is_relative_to(profile['runtime_root'])
                 and profile['socket'] != profile['runtime_root']
                 and profile['state_root'] != profile['runtime_root'], 'separate state and private runtime/socket paths required')
+        require(mutation_check is None or callable(mutation_check), 'qualified session mutation admission required')
         self.profile, self.observe = deepcopy(profile), observe
+        self._mutation_check = mutation_check
         self._reads = local()
 
     def proof(self):
@@ -62,9 +64,10 @@ class DedicatedSession:
     def readonly_observation(self, expected_sha256):
         """Share one proof only inside a bounded, readonly resource pass.
 
-        Fresh complete observations bracket the pass. Each SDK call retains
-        its connection/socket/event guards; no SDK mutation is allowed while
-        the proof is borrowed. Nothing is retained by another pass or thread.
+        Fresh original-session continuity observations bracket the pass.
+        Installation admission belongs to the native mutation provider. Each
+        SDK call retains connection/socket/event guards; no SDK mutation is
+        allowed while borrowed. Nothing survives into another pass or thread.
         """
         original = self.verify(expected_sha256)
         if getattr(self._reads, 'value', None) is not None:
@@ -82,3 +85,4 @@ class DedicatedSession:
     def require_mutation(self):
         require(getattr(self._reads, 'value', None) is None,
                 'libvirt mutation forbidden during readonly resource observation')
+        if self._mutation_check is not None:self._mutation_check()

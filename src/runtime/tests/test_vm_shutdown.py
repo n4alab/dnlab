@@ -81,6 +81,21 @@ def shutdown(pipeline,template,monkeypatch):
         files=files,taps=taps,tapstate=tapstate,control=control,finish=finish,process=p.driver._observer(running).process)
 
 
+def test_shutdown_admits_resources_at_exit_publication_not_each_live_check(shutdown,monkeypatch):
+    e=shutdown;definitions=e.driver.definitions;original=definitions.preflight;calls=[]
+    def resources(value):
+        assert e.driver.read(e.operation)['phase']=='completed'
+        calls.append(True)
+        return original(value)
+    monkeypatch.setattr(definitions,'preflight',resources)
+    with e.process.exit_witness(e.running['birth']) as witness:
+        e.control['witness']=witness
+        e.driver.prepare(e.operation,e.p.events.operation,witness)
+        assert calls==[]
+        assert e.driver.apply(e.operation,witness)['phase']=='completed'
+        assert calls==[True] and e.control['calls']==1
+
+
 def test_shutdown_publishes_original_exit_before_writer_absence_is_accepted(shutdown):
     e=shutdown
     with e.process.exit_witness(e.running['birth']) as witness:

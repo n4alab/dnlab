@@ -98,6 +98,24 @@ def test_write_connection_defines_once_and_starts_paused(case):
     assert [call[0] for call in case.calls] == ['open', 'define', 'start', 'resume', 'close']
 
 
+@pytest.mark.parametrize('boundary',['before','during'])
+def test_native_mutation_authenticates_installation_at_effect_boundaries(case,boundary):
+    with case.connect(False) as connection:
+        state=dict(valid=boundary!='before',checks=0)
+        def installation():
+            state['checks']+=1
+            if not state['valid']:raise Conflict('original installation changed')
+        connection._session._mutation_check=installation
+        def changed():state['valid']=False
+        if boundary=='during':case.raw.hook=changed
+        assert connection.lookupByUUIDString(UUID).name()=='sample'
+        assert state['checks']==0
+        with pytest.raises(RuntimeErrorBase,match='installation changed'):
+            connection.defineXMLFlags(XML,1)
+        assert sum(call[0]=='define' for call in case.calls)==(boundary=='during')
+        assert state['checks']==(2 if boundary=='during' else 1)
+
+
 def test_readonly_resource_pass_brackets_shared_proof_and_rejects_all_mutations(case):
     with case.connect(False) as connection:
         session=connection._session;original=session.observe;reads=[]
