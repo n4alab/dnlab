@@ -43,6 +43,7 @@ def directories(definition,template,instance,tmp_path,request):
                      targets=['directory:'+path],nonce='b'*32)
     state = dict(files={},requests=set(),creates=0,recovers=0,lost=False,context=context,window=True,preflight=True,hook=None)
     class Files:
+        _marker = InstallationFiles._marker
         def __init__(self):self.journal = journal
         def observe(self,item,operation):return deepcopy(state['files'].get(item['spec']['path']))
         def create(self,item,operation,*,window):

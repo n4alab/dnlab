@@ -19,18 +19,26 @@ def storage(directories,template,monkeypatch):
     directory.prepare(operation);ready = directory.apply(operation)
     state = dict(files={},creates=0,recovers=0,lost=False,checkpoint=None,assets=True,writers=[])
     class Files:
-        def __init__(self,journal,*,root,parent_identity,binary,runner_factory,preflight):
+        def __init__(self,journal,*,root,parent_identity,binary,runner_factory,preflight,parent_marker):
             self.journal,self.root,self.parent_identity,self.preflight = journal,root,parent_identity,preflight
+            self.parent_marker=parent_marker
+        def _parent_owner(self):
+            assert directory.observe(operation)==ready
         @contextmanager
         def _root(self):
+            self._parent_owner()
             yield 'synthetic-parent-fd'
+            self._parent_owner()
         def observe(self,item,operation):
+            self._parent_owner()
             result = state['files'].get(item['spec']['path'])
             if result is not None:self.preflight(deepcopy(item),operation,mutating=False)
             return deepcopy(result)
         def create(self,item,operation):
+            self._parent_owner()
             self.preflight(deepcopy(item),operation,mutating=True)
             if state['checkpoint']:state['checkpoint']()
+            self._parent_owner()
             self.preflight(deepcopy(item),operation,mutating=True)
             state['creates'] += 1;spec = item['spec']
             proof = dict(operation_id=operation,nonce=item['nonce'],spec_sha256=fingerprint(spec),
@@ -41,6 +49,7 @@ def storage(directories,template,monkeypatch):
             if state['lost']:raise OSError('lost original formatter reply')
             return deepcopy(proof)
         def recover(self,item,operation):
+            self._parent_owner()
             self.preflight(deepcopy(item),operation,mutating=True);state['recovers'] += 1
             result = self.observe(item,operation)
             if result is None:raise Conflict('original overlay birth unavailable')
@@ -75,16 +84,16 @@ def test_standalone_disk_observation_brackets_the_full_session_only_once(storage
 
 
 @pytest.mark.parametrize('mutating',[False,True])
-def test_formatter_admission_brackets_nested_directory_session_reads(storage,monkeypatch,mutating):
-    driver,operation,_,_,directory,_,definitions,_=storage
-    original=directory.preflight;observe=definitions.session.observe;calls=[]
+def test_formatter_admission_brackets_nested_writer_session_reads(storage,monkeypatch,mutating):
+    driver,operation,_,_,_,_,definitions,_=storage
+    original=driver.writers;observe=definitions.session.observe;calls=[]
     def proof():calls.append(True);return observe()
-    def fields(value,*,mutating):
+    def fields(value):
         for _ in range(10):definitions._session(definitions.read(operation))
         with pytest.raises(RuntimeErrorBase,match='mutation forbidden'):
             definitions.session.require_mutation()
-        return original(value,mutating=mutating)
-    monkeypatch.setattr(directory,'preflight',fields);monkeypatch.setattr(definitions.session,'observe',proof)
+        return original(value)
+    monkeypatch.setattr(driver,'writers',fields);monkeypatch.setattr(definitions.session,'observe',proof)
     value=driver.read(operation);before=definitions.journal.db.total_changes
     assert driver._overlay_preflight(value['items'][0],operation,mutating=mutating)==[]
     assert len(calls)==2 and definitions.journal.db.total_changes==before

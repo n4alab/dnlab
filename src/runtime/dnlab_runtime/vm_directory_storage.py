@@ -25,7 +25,8 @@ class DirectoryVMStorage(VMStorage):
         self.directory_sha256 = fingerprint(directory)
         parent = {key:value for key,value in directory['proof']['identity'].items() if key!='kind'}
         files = OverlayFiles(directories.journal,root=directory['spec']['path'],parent_identity=parent,
-                             binary=binary,runner_factory=runner_factory,preflight=self._overlay_preflight)
+                             binary=binary,runner_factory=runner_factory,preflight=self._overlay_preflight,
+                             parent_marker=directories.files._marker(directories._item(directory),operation))
         super().__init__(directories.definitions,assets=assets,files=files,writers=writers)
 
     def observe(self, operation):
@@ -38,23 +39,27 @@ class DirectoryVMStorage(VMStorage):
             with self.definitions.session.readonly_observation(host_restore_binding(definition)):
                 return super().observe(operation)
 
-    def _directory(self):
+    def _directory(self, *, physical=True):
         require(self.directories.definitions is self.definitions
                 and self.directories.journal is self.journal
                 and fingerprint(self.directory)==self.directory_sha256,
                 'original VM directory capability changed')
-        observed = self.directories.observe(self.operation)
+        observed = (self.directories.observe if physical else self.directories.read)(self.operation)
         require(observed==self.directory and fingerprint(observed)==self.directory_sha256,
                 'original VM directory receipt changed')
         require(self.files.journal is self.journal and self.files.root==observed['spec']['path']
-                and self.files.parent_identity=={key:value for key,value in observed['proof']['identity'].items() if key!='kind'},
+                and self.files.parent_identity=={key:value for key,value in observed['proof']['identity'].items() if key!='kind'}
+                and self.files.parent_marker==self.directories.files._marker(self.directories._item(observed),self.operation),
                 'overlay adapter parent differs from original VM directory')
 
     def _owner(self, value, *, mutating):
         require(value['id']==self.operation and value['birth']==self.directory['birth']
                 and value['definition_sha256']==self.directory['definition_sha256'],
                 'original directory/storage VM owner differs')
-        self._directory()
+        # OverlayFiles owns fresh physical parent/marker checks on its held
+        # FD around every file guard. This callback authenticates lineage,
+        # writer and allocation authority, not the whole directory pipeline.
+        self._directory(physical=False)
         definition = self.definitions.read(self.operation)
         require(all(str(PurePosixPath(item['spec']['path']).parent)==self.directory['spec']['path']
                     for item in value['items']), 'overlay outside original VM resource directory')
@@ -67,7 +72,7 @@ class DirectoryVMStorage(VMStorage):
         # template assets at every formatter and readonly file checkpoint.
         writers = self._writer_state(value)
         if mutating and writers:raise Conflict('VM overlays cannot be created while a writer exists')
-        self._directory()
+        self._directory(physical=False)
         require(self.definitions.read(self.operation)==definition, 'VM definition changed during overlay preflight')
         if mutating:self._before_definition(definition)
         return writers

@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+from pathlib import Path
 import uuid
 
 import pytest
@@ -58,6 +59,50 @@ def files(tmp_path):
         for worker in state['workers'].values():
             if worker['fd'] is not None:os.close(worker['fd'])
         journal.close()
+
+
+@pytest.mark.parametrize('boundary',['before','preflight'])
+def test_original_parent_marker_is_checked_before_any_file_birth(files,boundary):
+    from dnlab_runtime.libvirt_install_files import MARKER as PARENT_MARKER
+    _,item,operation,state,make,root,_=files;original=b'original-parent-marker'
+    os.setxattr(root,PARENT_MARKER,original)
+    def preflight(*args,**kwargs):
+        if boundary=='preflight':os.setxattr(root,PARENT_MARKER,b'foreign')
+        return []
+    driver=make(parent_marker=original,preflight=preflight)
+    if boundary=='before':os.setxattr(root,PARENT_MARKER,b'foreign')
+    with pytest.raises(TemplateError,match='parent ownership marker'):
+        driver.create(item,operation)
+    assert not Path(item['spec']['path']).exists() and state['arms']==state['releases']==0
+
+
+def test_parent_marker_change_after_arm_blocks_release_and_preserves_original_recovery(files):
+    from dnlab_runtime.libvirt_install_files import MARKER as PARENT_MARKER
+    _,item,operation,state,make,root,_=files;original=b'original-parent-marker'
+    os.setxattr(root,PARENT_MARKER,original);driver=make(parent_marker=original)
+    factory=driver.runner_factory
+    def runner():
+        value=factory();arm=value.arm
+        def changed(command):
+            reference=arm(command);os.setxattr(root,PARENT_MARKER,b'foreign');return reference
+        value.arm=changed;return value
+    driver.runner_factory=runner
+    with pytest.raises(TemplateError,match='parent ownership marker'):driver.create(item,operation)
+    identity=Path(item['spec']['path']).stat().st_ino
+    assert state['arms']==1 and state['releases']==0
+    os.setxattr(root,PARENT_MARKER,original)
+    assert driver.recover(item,operation)['identity']['inode']==identity
+    assert state['arms']==state['releases']==1
+
+
+def test_parent_path_replaced_during_guard_blocks_birth_in_both_directories(files):
+    _,item,operation,state,make,root,_=files;moved=root.with_name('original-parent')
+    def preflight(*args,**kwargs):
+        root.rename(moved);root.mkdir(mode=0o700);return []
+    driver=make(preflight=preflight)
+    with pytest.raises(TemplateError,match='parent path replaced'):driver.create(item,operation)
+    assert not list(root.iterdir()) and not list(moved.iterdir())
+    assert state['arms']==state['releases']==0
 
 
 def test_birth_format_and_reopen_preserve_inode_and_guest_data(files):

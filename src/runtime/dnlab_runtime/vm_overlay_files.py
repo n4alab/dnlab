@@ -16,6 +16,7 @@ import stat
 
 from .libvirt_account_commands import reference_proof
 from .libvirt_account_runner import open_resource
+from .libvirt_install_files import MARKER as DIRECTORY_MARKER
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint, identifier
 from .qcow2_header import inspect_header
@@ -42,12 +43,16 @@ def local_filesystem(fd):
 
 
 class OverlayFiles:
-    def __init__(self, journal, *, root, parent_identity, binary, runner_factory, preflight, readonly=False):
+    def __init__(self, journal, *, root, parent_identity, binary, runner_factory, preflight, readonly=False,
+                 parent_marker=None):
         absolute(root)
         require(callable(runner_factory) and callable(preflight), 'original formatter and preflight providers required')
         require(type(readonly) is bool, 'explicit VM overlay observer mode required')
+        require(parent_marker is None or type(parent_marker) is bytes and 0<len(parent_marker)<=4096,
+                'original VM parent marker required')
         self.readonly = readonly
         self.journal, self.root, self.parent_identity = journal, root, deepcopy(parent_identity)
+        self.parent_marker = parent_marker
         self.binary, self.runner_factory, self.preflight = deepcopy(binary), runner_factory, preflight
         self.runners, self.base_cache = {}, {}
         if readonly:
@@ -72,14 +77,20 @@ class OverlayFiles:
     @contextmanager
     def _root(self):
         with self._walk_root() as fd:
-            require(directory_identity(fd) == self.parent_identity and not self.parent_identity['mode'] & 0o022,
-                    'original qualified overlay parent changed')
+            self._parent_owner(fd)
+            require(not self.parent_identity['mode'] & 0o022, 'original qualified overlay parent changed')
             local_filesystem(fd)
             yield fd
-            require(directory_identity(fd) == self.parent_identity, 'overlay parent changed during operation')
+            self._parent_owner(fd)
             local_filesystem(fd)
-            with self._walk_root() as visible:
-                require(directory_identity(visible) == self.parent_identity, 'overlay parent path replaced')
+
+    def _parent_owner(self, parent):
+        require(directory_identity(parent)==self.parent_identity, 'original qualified overlay parent changed')
+        if self.parent_marker is not None:
+            require(os.getxattr(parent,DIRECTORY_MARKER)==self.parent_marker,
+                    'original overlay parent ownership marker changed')
+        with self._walk_root() as visible:
+            require(directory_identity(visible)==self.parent_identity, 'overlay parent path replaced')
 
     def _leaf(self, item):
         path = PurePosixPath(absolute(item['spec']['path']))
@@ -155,7 +166,8 @@ class OverlayFiles:
         return dict(device=value['file']['device'], inode=value['file']['inode'],
                     **{key:value['request']['spec'][key] for key in ('uid', 'gid', 'mode')})
 
-    def _guard(self, item, operation, *, mutating):
+    def _guard(self, item, operation, *, mutating, parent):
+        self._parent_owner(parent)
         writers = self.preflight(deepcopy(item), operation, mutating=mutating)
         require(type(writers) is list and len(writers) <= 1 and (not mutating or not writers),
                 'original overlay preflight requires exclusive qualified writer state')
@@ -164,6 +176,7 @@ class OverlayFiles:
             require(writer['birth']['creator_operation_id'] == operation
                     and writer['uid'] == item['spec']['uid'] and writer['gid'] == item['spec']['gid'],
                     'overlay writer is not the original VM')
+        self._parent_owner(parent)
         return writers
 
     def _base(self, spec):
@@ -243,10 +256,10 @@ class OverlayFiles:
                 except FileNotFoundError:return None
                 raise Conflict('overlay path occupied without original birth; no adoption')
             if value['phase'] != 'ready':raise Conflict('original overlay requires durability/formatter recovery')
-            before = self._guard(item, operation, mutating=False)
+            before = self._guard(item, operation, mutating=False, parent=parent)
             with self._file(parent, item, value) as fd:
                 self._chain(fd, item['spec'], allow_dirty=bool(before))
-                if self._guard(item, operation, mutating=False) != before:raise Conflict('overlay writer changed during observation')
+                if self._guard(item, operation, mutating=False, parent=parent) != before:raise Conflict('overlay writer changed during observation')
             return deepcopy(value['proof'])
 
     def create(self, item, operation):
@@ -254,7 +267,7 @@ class OverlayFiles:
         require(item['phase'] == 'create_requested', 'durable overlay creation intent required')
         with self.journal.execution_lock, self._root() as parent:
             require(self._load(item, operation) is None, 'original overlay birth already held; recover only')
-            self._guard(item, operation, mutating=True);self._base(item['spec'])
+            self._guard(item, operation, mutating=True, parent=parent);self._base(item['spec'])
             try:os.stat(self._leaf(item), dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:pass
             else:raise Conflict('overlay path occupied without original birth; no adoption')
@@ -263,7 +276,7 @@ class OverlayFiles:
             with self.journal.transaction():
                 self.journal.db.execute('INSERT INTO vm_overlay_files VALUES(?,?,?,?,?)',
                     (operation, item['nonce'], item['spec']['path'], canonical(value), fingerprint(value)))
-            self._guard(item, operation, mutating=True)
+            self._guard(item, operation, mutating=True, parent=parent)
             fd = os.open(self._leaf(item), os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=parent)
             try:
@@ -277,7 +290,7 @@ class OverlayFiles:
             value = self._load(item, operation)
             require(value is not None, 'original overlay birth required; create is not repeated')
             if value['phase'] == 'ready':return self.observe(item, operation)
-            self._guard(item, operation, mutating=True);self._base(item['spec'])
+            self._guard(item, operation, mutating=True, parent=parent);self._base(item['spec'])
             require(value['file'] is not None, 'original overlay inode was not recorded; no adoption')
             if value['phase'] == 'initializing':
                 with self._inode(parent, item, value, writable=True, initializing=True) as fd:
@@ -289,42 +302,42 @@ class OverlayFiles:
                         if error.errno != errno.ENODATA:raise
                         marker = None
                     require(marker in (None, fingerprint(value['request']).encode('ascii')), 'foreign overlay marker')
-                    self._guard(item, operation, mutating=True)
+                    self._guard(item, operation, mutating=True, parent=parent)
                     os.fchown(fd, item['spec']['uid'], item['spec']['gid']);os.fchmod(fd, item['spec']['mode'])
                     if marker is None:os.setxattr(fd, MARKER, fingerprint(value['request']).encode('ascii'), flags=os.XATTR_CREATE)
                     os.fsync(fd);os.fsync(parent)
                 value['phase'] = 'file_ready';self._save(value)
             with self._file(parent, item, value, writable=True) as fd:
-                self._guard(item, operation, mutating=True)
+                self._guard(item, operation, mutating=True, parent=parent)
                 if value['phase'] != 'formatted':
                     key = fingerprint(value['request'])
                     if key not in self.runners:self.runners[key] = self.runner_factory()
                     runner = self.runners[key]
                 if value['phase'] == 'file_ready':
                     value.update(command=command_plan(value['request'], self.binary, fd, self._expected(value)), phase='arming_requested')
-                    self._save(value);self._guard(item, operation, mutating=True)
+                    self._save(value);self._guard(item, operation, mutating=True, parent=parent)
                     value.update(reference=runner.arm(value['command']), phase='armed');self._save(value)
                 if value['phase'] == 'arming_requested':
                     value['reference'] = runner.original_reference(value['command'])
                     require(value['reference'] is not None, 'original formatter reference unavailable; no second arm')
                     value['phase'] = 'armed';self._save(value)
                 if value['phase'] == 'armed':
-                    self._guard(item, operation, mutating=True)
+                    self._guard(item, operation, mutating=True, parent=parent)
                     value['phase'] = 'release_requested';self._save(value)
-                    self._guard(item, operation, mutating=True)
+                    self._guard(item, operation, mutating=True, parent=parent)
                     runner.release(value['reference'])
                 if value['phase'] == 'release_requested':
                     # A lost caller response before release is distinguishable
                     # from an uncertain send by the original runner's journal.
                     if runner._read(value['reference'])['phase'] == 'armed':
-                        self._guard(item, operation, mutating=True)
+                        self._guard(item, operation, mutating=True, parent=parent)
                         runner.release(value['reference'])
                     outcome = runner.outcome(value['reference'])
                     require(outcome is not None and type(outcome['exit_code']) is int and outcome['exit_code'] == 0
                             and outcome['stdout'] == '' and outcome['stderr'] == '',
                             'original successful formatter completion required; no resend')
                     value.update(outcome=outcome, phase='formatted');self._save(value)
-                self._guard(item, operation, mutating=True)
+                self._guard(item, operation, mutating=True, parent=parent)
                 self._chain(fd, item['spec'], allow_dirty=False)
                 os.fsync(fd);os.fsync(parent)
                 value.update(proof=self._proof(value), phase='ready');self._save(value)

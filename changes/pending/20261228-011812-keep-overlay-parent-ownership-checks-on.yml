@@ -1,0 +1,16 @@
+id: 20261228-011812-keep-overlay-parent-ownership-checks-on
+type: change
+title: Keep overlay parent ownership checks on the original directory FD
+description: Move the existing VM directory marker check to the overlay adapter holding
+  the original parent FD, before and after each guard and I/O. Single-file guards
+  retain original journal lineage, inode, nonce and writer authority without recursively
+  observing the complete directory pipeline. Allocation admission and original formatter
+  recovery remain qualified.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
