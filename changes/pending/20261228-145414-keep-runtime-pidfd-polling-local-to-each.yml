@@ -1,0 +1,14 @@
+id: 20261228-145414-keep-runtime-pidfd-polling-local-to-each
+type: bugfix
+title: Keep runtime pidfd polling local to each VD observer
+description: Remove the shared runtime poll object while retaining the original pidfd
+  and immutable epoch, allowing independent VD checks without weakening exit or error
+  handling.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

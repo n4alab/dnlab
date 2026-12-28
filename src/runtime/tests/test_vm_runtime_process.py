@@ -59,6 +59,33 @@ def test_current_process_epoch_issues_immutable_reference_once(runtime_process):
     assert cleanup_inventory(witness.journal,'lab')==dict(nodes=['vd'],blocked=['vm_runtime_references'])
 
 
+def test_independent_vds_observe_one_runtime_pidfd_without_shared_poller(runtime_process):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    _,_,_,state,make=runtime_process
+    class Poll:
+        def __init__(self):self.lock=threading.Lock()
+        def register(self,fd,mask):assert mask==select.POLLIN;self.fd=fd
+        def poll(self,timeout):
+            assert timeout==0
+            if not self.lock.acquire(False):raise RuntimeError('concurrent poll() invocation')
+            try:time.sleep(.001);return [(self.fd,event) for event in state['events']]
+            finally:self.lock.release()
+    runtime=make();runtime.poll_factory=Poll;epoch=runtime.start()
+    opened=len(state['fds']);changes=runtime.journal.db.total_changes;barrier=threading.Barrier(5)
+    def observe():
+        barrier.wait(timeout=5)
+        for _ in range(10):assert runtime.check()==epoch
+        return True
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures=[pool.submit(observe) for _ in range(5)]
+        assert all(f.result(timeout=10) for f in futures)
+    assert len(state['fds'])==opened and runtime.journal.db.total_changes==changes
+    state['events']=[select.POLLNVAL]
+    with pytest.raises(Conflict,match='pidfd'):runtime.check()
+
+
 @pytest.mark.parametrize('fault',['pid','start','namespace','thread','proc','executable','cmdline','sources','profile'])
 def test_changed_runtime_incarnation_is_refused_without_new_reference(runtime_process,fault):
     witness,_,command,state,_=runtime_process;reference=witness.reference(command)

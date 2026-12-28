@@ -82,7 +82,7 @@ class RuntimeProcess:
         self.reader=_PinnedRuntimeReader(journal) if self._owns_reader else reader
         require(callable(getattr(self.reader,'read_process',None)), 'readonly runtime process reader required')
         self.pidfd_open,self.poll_factory=pidfd_open,poll_factory
-        self.fd,self.poll,self.epoch=None,None,None
+        self.fd,self.epoch=None,None
         self.started=False
         with journal.transaction():
             journal.db.execute('CREATE TABLE IF NOT EXISTS vm_runtime_epochs '
@@ -123,8 +123,9 @@ class RuntimeProcess:
         return deepcopy(value)
 
     def _alive(self):
-        require(self.fd is not None and self.poll is not None, 'original runtime pidfd unavailable')
-        if self.poll.poll(0):raise Conflict('runtime pidfd exit/error/ambiguous event; original epoch unavailable')
+        require(self.fd is not None, 'original runtime pidfd unavailable')
+        poll=self.poll_factory();poll.register(self.fd,select.POLLIN)
+        if poll.poll(0):raise Conflict('runtime pidfd exit/error/ambiguous event; original epoch unavailable')
 
     def start(self):
         with self.journal.execution_lock:
@@ -139,7 +140,6 @@ class RuntimeProcess:
                 fd=self.pidfd_open(pid,0)
                 require(type(fd) is int and fd>=0, 'original runtime pidfd required')
                 self.fd=fd
-                self.poll=self.poll_factory();self.poll.register(fd,select.POLLIN)
                 self._alive()
                 if self.process_id()!=pid or self._snapshot(pid)!=snapshot:
                     raise Conflict('runtime process changed during capture')
@@ -227,5 +227,4 @@ class RuntimeProcess:
                 fd,self.fd=self.fd,None
                 os.close(fd)
         finally:
-            self.poll=None
             if self._owns_reader:self.reader.close()
