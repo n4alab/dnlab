@@ -1,0 +1,13 @@
+id: 20261228-141731-avoid-repeated-host-admission-for-libvir
+type: internal
+title: Avoid repeated host admission for libvirt activation metadata
+description: Retain full admission at command release and completion while using original
+  authenticated bindings for blocked worker transitions and service acknowledgements.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

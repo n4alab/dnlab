@@ -169,9 +169,19 @@ class ActivationController:
             context_sha256=proof['context_sha256'],inputs_sha256=proof['resources_sha256'])
 
     def _acknowledgement_preflight(self,request,receipt):
-        value=self.driver.read(self.operation);receipts=self._receipts(value)
-        if receipt is not None:receipts[request['spec']['key']]=deepcopy(receipt)
-        return self._full(value,receipts)
+        # An acknowledgement certifies the original started generation, not
+        # every package/account/path on the host. _witness brackets this
+        # callback with fresh job, process, configuration and socket evidence.
+        value=self.driver.read(self.operation);self._bound(value)
+        matches=[item for item in value['items'] if item['spec']==request['spec'] and item['nonce']==request['nonce']]
+        if len(matches)!=1 or request['activation_id']!=self.operation:
+            raise Conflict('original service acknowledgement binding differs')
+        self._window(matches[0])
+        if receipt is not None and (receipt.get('activation_id')!=self.operation
+                or receipt.get('nonce')!=request['nonce'] or receipt.get('spec_sha256')!=fingerprint(request['spec'])):
+            raise Conflict('original service acknowledgement receipt differs')
+        return dict(qualified=True,installation_sha256=fingerprint(self.source),
+            context_sha256=fingerprint(self.source['context']),resources_sha256=resource_digest(self.source))
 
     def _after_outcome(self,item,operation,command_proof):
         if operation!=self.operation:raise Conflict('original controller outcome operation differs')

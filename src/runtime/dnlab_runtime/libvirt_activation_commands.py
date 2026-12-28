@@ -107,9 +107,12 @@ class ActivationCommands:
             self.journal.db.execute('UPDATE libvirt_activation_commands SET payload=?,fingerprint=? WHERE activation_id=? AND nonce=?',
                 (canonical(value),fingerprint(value),value['activation_id'],value['nonce']))
 
-    def _check(self,value,item,*,requested=False):
+    def _check(self,value,item,*,requested=False,resources=True):
         _,current=self._bind(item,value['activation_id'])
         if requested and current['phase']!='requested':raise Conflict('activation request changed before worker release')
+        # Binding a blocked worker or recording metadata cannot start a
+        # daemon. Full host admission belongs to the actual release boundary.
+        if not resources:return
         observed=self.preflight(deepcopy(value['command']))
         if observed!=value['preflight']:raise Conflict('original activation command preflight changed')
 
@@ -183,7 +186,7 @@ class ActivationCommands:
             if self.after_outcome is not None:self.after_outcome(deepcopy(item),operation,self._proof(value))
             self._check(value,item)
             if value['phase']!='completed':value.update(phase='completed',outcome=result);self._save(value)
-            return self.completion(item,operation)
+            return self._proof(value)
 
     def execute(self,item,operation):
         with self.journal.execution_lock:
@@ -205,10 +208,10 @@ class ActivationCommands:
             with self.journal.transaction():
                 self.journal.db.execute('INSERT INTO libvirt_activation_commands VALUES(?,?,?,?)',
                     (operation,item['nonce'],canonical(value),fingerprint(value)))
-            self._check(value,item,requested=True)
+            self._check(value,item,requested=True,resources=False)
             reference=self.runner.arm(deepcopy(command));self._reference(value,reference)
             value.update(phase='armed',reference=deepcopy(reference));self._save(value)
-            self._check(value,item,requested=True)
+            self._check(value,item,requested=True,resources=False)
             value['phase']='release_requested';self._save(value)
             self._check(value,item,requested=True)
             if self.runner.verify(deepcopy(reference),deepcopy(command)) is not True:
@@ -219,4 +222,4 @@ class ActivationCommands:
             if self.after_outcome is not None:self.after_outcome(deepcopy(item),operation,self._proof(value))
             self._check(value,item)
             value.update(phase='completed',outcome=result);self._save(value)
-            return self.completion(item,operation)
+            return self._proof(value)

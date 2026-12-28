@@ -68,6 +68,28 @@ def test_lost_release_reply_uses_original_outcome_without_resend(command):
     assert state['calls']==['arm','release']
 
 
+def test_metadata_transitions_do_not_repeat_full_resource_admission(command,monkeypatch):
+    helper,value,state=command;item=value['items'][0];preflight=helper.preflight;calls=[]
+    def observe(plan):
+        calls.append(helper.inspect_intent(item,value['id']))
+        return preflight(plan)
+    monkeypatch.setattr(helper,'preflight',observe)
+    proof=helper.execute(item,value['id'])
+    assert len(calls)==3
+    assert calls[0] is None
+    assert [row['phase'] for row in calls[1:]]==['release_requested','release_requested']
+    assert proof['exit_code']==0 and state['calls']==['arm','release']
+
+
+def test_registration_reads_original_completed_command(command,monkeypatch):
+    helper,value,state=command;item=value['items'][0]
+    proof=helper.execute(item,value['id'])
+    monkeypatch.setattr(helper.runner,'completed_outcome',helper.runner.outcome,raising=False)
+    monkeypatch.setattr(helper,'preflight',lambda *a:pytest.fail('registration repeated host admission'))
+    assert helper.inspect_completion(item,value['id'])==proof
+    assert state['calls']==['arm','release']
+
+
 def test_registration_read_proves_prepared_absence_without_weakening_execution(command):
     helper,value,state=command;item=value['items'][1]
     before=helper.journal.db.total_changes

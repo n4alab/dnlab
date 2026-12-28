@@ -91,6 +91,20 @@ def test_complete_monitor_binding_required_before_first_command(controller):
     assert state['calls']==[]
 
 
+def test_acknowledgement_binding_does_not_repeat_host_admission(controller,monkeypatch):
+    driver,reference,references,state,_=controller;driver.bind_monitors(references)
+    item=driver.driver.read('activation')['items'][1]
+    request=driver.monitor_request(reference,item)
+    monkeypatch.setattr(driver,'_full',lambda *a:pytest.fail('acknowledgement repeated host admission'))
+    proof=driver._acknowledgement_preflight(request,None)
+    assert proof['resources_sha256']==resource_digest(driver.source)
+    changed=deepcopy(request);changed['nonce']='0'*32
+    with pytest.raises(Conflict,match='binding differs'):driver._acknowledgement_preflight(changed,None)
+    receipt=dict(activation_id='foreign',nonce=request['nonce'],spec_sha256=fingerprint(request['spec']))
+    with pytest.raises(Conflict,match='receipt differs'):driver._acknowledgement_preflight(request,receipt)
+    assert state['calls']==[]
+
+
 def test_lost_start_reply_recovery_does_not_advance_later_steps(controller):
     driver,reference,references,state,_=controller;driver.bind_monitors(references)
     first=driver.source['profile']['service_order'][0];state['lost']=first
@@ -122,7 +136,7 @@ def test_foreign_monitor_or_resource_blocks_before_commands(controller):
 
 def test_foreign_domain_never_becomes_ready_and_does_not_restart_services(controller):
     driver,reference,references,state,_=controller;driver.bind_monitors(references);state['domains']=['foreign']
-    with pytest.raises(Conflict,match='empty session'):driver.apply_original(reference)
+    with pytest.raises(Conflict,match='qualified session inventory differs'):driver.apply_original(reference)
     assert len(state['calls'])==4
     state['domains']=[]
     assert driver.apply_original(reference)['phase']=='ready_empty' and len(state['calls'])==4
