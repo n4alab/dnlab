@@ -140,3 +140,16 @@ def test_foreign_domain_never_becomes_ready_and_does_not_restart_services(contro
     assert len(state['calls'])==4
     state['domains']=[]
     assert driver.apply_original(reference)['phase']=='ready_empty' and len(state['calls'])==4
+
+
+def test_monitor_request_formatting_reuses_the_current_authenticated_binding(controller,monkeypatch):
+    driver,reference,references,state,_=controller;driver.bind_monitors(references)
+    source=driver.source_reader;reads=[]
+    def original():reads.append(True);return source()
+    monkeypatch.setattr(driver,'source_reader',original)
+    assert driver._monitors(driver.driver.read('activation'))==references
+    assert len(reads)==1 and state['calls']==[]
+    reads.clear();request=driver.monitor_request(reference,reference['items'][1])
+    assert request['installation_sha256']==fingerprint(driver.source) and len(reads)==1
+    monkeypatch.setattr(driver,'source_reader',lambda:dict(driver.source,id='foreign'))
+    with pytest.raises(Conflict,match='source changed'):driver.monitor_request(reference,reference['items'][1])

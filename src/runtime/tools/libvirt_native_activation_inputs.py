@@ -56,10 +56,13 @@ class ActivationHostInputs:
         expected = (source['context'], self.expected)
         if static() != expected:
             raise Conflict('original activation host prerequisites differ')
-        targets = observe_activation_targets(self.lineage, self.accounts, self.directory_dependency)
-        exchange = self.exchange.observe()
-        if (observe_activation_targets(self.lineage, self.accounts, self.directory_dependency) != targets
-                or static() != expected or self.exchange.observe() != exchange or self.lineage.read() != source):
+        # Each target authenticates its own original birth and held resource;
+        # the completed exchange brackets both original inode locations itself.
+        # The controller already brackets this pass with its progressive live
+        # census. Repeating every target adds no new reservation or exclusion.
+        observe_activation_targets(self.lineage, self.accounts, self.directory_dependency)
+        self.exchange.observe()
+        if static() != expected or self.lineage.read() != source:
             raise Conflict('activation host resources changed during observation')
         return dict(qualified=True, installation_sha256=fingerprint(source),
                     context_sha256=fingerprint(source['context']), resources_sha256=resource_digest(source))

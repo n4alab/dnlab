@@ -91,3 +91,25 @@ def test_entry_uses_original_journal_and_qualified_inputs(inputs, monkeypatch):
         assert session == 'original supervisor'
     with pytest.raises(OSError):
         os.fstat(descriptors[0])
+
+
+def test_host_resource_pass_checks_targets_once_and_keeps_closing_static_and_lineage(inputs,monkeypatch):
+    provider,state,_,_=inputs;calls=[];snapshot=provider.snapshot.observe_static;exchange=provider.exchange.observe
+    def static():calls.append('static');return snapshot()
+    def targets(*args):calls.append('targets');return dict(observed=True)
+    def swap():calls.append('exchange');return exchange()
+    monkeypatch.setattr(provider.snapshot,'observe_static',static)
+    monkeypatch.setattr(native,'observe_activation_targets',targets)
+    monkeypatch.setattr(provider.exchange,'observe',swap)
+    provider.resources(state['activation'],state['receipts'])
+    assert calls==['static','targets','exchange','static']
+
+
+def test_closing_host_prerequisite_change_still_blocks_activation(inputs,monkeypatch):
+    provider,state,_,_=inputs;snapshot=provider.snapshot.observe_static;calls=[]
+    def static():
+        result=snapshot();calls.append(True)
+        if len(calls)==2:result['prerequisites']['profile_sha256']='foreign'
+        return result
+    monkeypatch.setattr(provider.snapshot,'observe_static',static)
+    with pytest.raises(Conflict,match='resources changed'):provider.resources(state['activation'],state['receipts'])

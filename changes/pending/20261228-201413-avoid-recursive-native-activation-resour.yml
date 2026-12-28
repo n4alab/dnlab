@@ -1,0 +1,14 @@
+id: 20261228-201413-avoid-recursive-native-activation-resour
+type: internal
+title: Avoid recursive native activation resource admission
+description: Build service monitor requests from the already authenticated activation
+  binding and observe original host targets and the completed exchange once per mutation
+  preflight, retaining progressive live census, closing prerequisites and source checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

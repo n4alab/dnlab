@@ -57,6 +57,11 @@ class ActivationController:
 
     def monitor_request(self,value,item):
         self._bound(value)
+        return self._monitor_request(value,item)
+
+    def _monitor_request(self,value,item):
+        # Internal callers already authenticated this complete activation.
+        # Formatting each service's immutable request is not host admission.
         command=self.command_builder(self.source,item,self.operation,self.binary)
         return dict(activation_id=self.operation,installation_sha256=fingerprint(self.source),context=deepcopy(self.source['context']),
             spec=deepcopy(item['spec']),nonce=item['nonce'],command_sha256=fingerprint(command))
@@ -72,7 +77,7 @@ class ActivationController:
                 or set(saved['references'])!=expected):raise Conflict('original activation monitor binding differs')
         for item in value['items']:
             if item['spec']['kind']=='start':
-                self.acknowledgements._reference(saved['references'][item['spec']['unit']],self.monitor_request(value,item))
+                self.acknowledgements._reference(saved['references'][item['spec']['unit']],self._monitor_request(value,item))
         return deepcopy(saved['references'])
 
     def bind_monitors(self,references,*,after_reload=False,after_confirmed=False):
@@ -98,14 +103,14 @@ class ActivationController:
                 references=deepcopy(references))
             for item in value['items']:
                 self._window(item)
-                if item['spec']['kind']=='start':self.acknowledgements._reference(references[item['spec']['unit']],self.monitor_request(value,item))
+                if item['spec']['kind']=='start':self.acknowledgements._reference(references[item['spec']['unit']],self._monitor_request(value,item))
             if not after_confirmed:self.observe(value)
             with self.journal.transaction():
                 self._bound(value)
                 for item in value['items']:
                     self._window(item)
                     if item['spec']['kind']=='start':
-                        self.acknowledgements._reference(references[item['spec']['unit']],self.monitor_request(value,item))
+                        self.acknowledgements._reference(references[item['spec']['unit']],self._monitor_request(value,item))
                 if not after_confirmed:self.observe(value)
                 prior=self.journal.db.execute('SELECT payload,fingerprint FROM libvirt_activation_monitor_bindings WHERE activation_id=?',
                     (self.operation,)).fetchone()
@@ -134,7 +139,7 @@ class ActivationController:
         return result
 
     def _generation_observer(self,value,item,receipt):
-        references=self._monitors(value);request=self.monitor_request(value,item)
+        references=self._monitors(value);request=self._monitor_request(value,item)
         bound=dict(request=request,monitor_reference=references[item['spec']['unit']])
         def read():
             _,current=self.acknowledgements._witness(bound,self.source,item)
