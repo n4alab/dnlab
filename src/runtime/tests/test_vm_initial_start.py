@@ -151,6 +151,17 @@ def test_parent_admits_complete_resources_once_at_actual_publication(initial,mon
     assert e.state['console_active']==0
 
 
+def test_changed_owned_tap_blocks_initial_publication_without_restarting_guest(initial):
+    e=initial;e.driver.prepare(*e.args)
+    def changed():
+        next(iter(e.taps['proofs'].values()))['worker_reference_sha256']='f'*64
+    e.state['after_console']=changed
+    with pytest.raises(RuntimeErrorBase):e.driver.apply(e.operation)
+    assert e.driver.read(e.operation)['phase']!='running'
+    assert e.definitions.read(e.operation)['boot']['phase']=='running'
+    assert e.state['boot'][2]['starts']==1 and e.domains['cpu']==1
+
+
 def test_console_receipt_publication_closes_readonly_writer_layout_before_sql_write(initial,census):
     from dnlab_runtime.vm_writer_census import SessionWriterCensus
     e=initial;provider,_,state,_,_=census;definitions=e.definitions

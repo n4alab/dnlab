@@ -265,11 +265,16 @@ class SessionWriterCensus:
                     and storage['definition_sha256']==value['request_fingerprint'],
                     'original VM owner required for writer observation')
             self.definitions._fence(value)
+            if value.get('boot') is None:
+                # The reserved owner has no start intent or original process
+                # to observe. This is not a census of foreign writers: actual
+                # file/guest allocation still requires native exclusion and
+                # its own fresh admission, even if a daemon is unavailable.
+                return []
             proof=self.definitions._session(value)
             with self.definitions.session.readonly_observation(fingerprint(proof)):
-                boot=value.get('boot')
-                if boot is None:result=[]
-                elif boot.get('process_record') is None:
+                boot=value['boot']
+                if boot.get('process_record') is None:
                     if boot.get('phase')=='start_requested':self._inactive_start(value)
                     else:require(boot.get('phase') in ('prepared','arming_requested','armed'),
                                  'uncertain QEMU creation requires original boot recovery')

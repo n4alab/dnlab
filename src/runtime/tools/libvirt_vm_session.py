@@ -63,7 +63,11 @@ class NativeVMSession:
         self.witnesses_sha256 = fingerprint(self.witnesses)
         self.check()
         self.session = DedicatedSession(self.source['profile']['session'], self.proof,
-                                        mutation_check=self._source)
+                                        mutation_check=self._admit_mutation)
+
+    def _admit_mutation(self):
+        self._source()
+        self._live_processes()
 
     def _activation(self):
         # The provider must read the original row on every call. Reuse only
@@ -130,7 +134,7 @@ class NativeVMSession:
                 'distinct original dedicated daemon processes required')
         return processes
 
-    def _live_processes(self):
+    def _live_processes(self, roles=('virtlogd','virtlockd','libvirtd')):
         """Current original processes/socket peers; systemd admission is in check.
 
         PIDfds, starttime, credentials, invocation environment, namespaces and
@@ -143,23 +147,25 @@ class NativeVMSession:
                 and self.observer.socket_reader is self.sockets,
                 'original dedicated daemon witnesses changed')
         processes={}
-        for request,invocation,original in self.witnesses.values():
+        require(roles in (('virtlogd','virtlockd','libvirtd'),('libvirtd',)),
+                'explicit original daemon observation required')
+        for role in roles:
+            request,invocation,original=self.witnesses[role]
             with self.pins.observe(invocation['process_reference'],request) as process:
                 require(process==original['process']
                         and self.sockets(request['spec'],process['pid'])==original['socket'],
                         'original dedicated daemon generation changed (process or socket)')
                 processes[request['spec']['unit']]=deepcopy(process)
-        require(len(processes)==len({p['pid'] for p in processes.values()})==3,
+        require(len(processes)==len({p['pid'] for p in processes.values()})==len(roles),
                 'distinct original dedicated daemon processes required')
         return processes
 
     def services(self):
-        """Use the existing session pass's three qualified generations.
+        """Explicit helper/service admission, not a backend field read.
 
-        proof() checks all three services, not only the daemon represented in
-        its public result. Its existing readonly scope brackets these reads
-        with fresh proof() calls and forbids SDK mutation. No service result
-        survives that scope or can be borrowed by another thread/provider.
+        Helpers are checked when actually requested and at native mutations.
+        The connected server can still be inspected during a helper failure;
+        that continuity observation never certifies helper availability.
         """
         borrowed=getattr(self.session._reads,'value',None)
         if borrowed is not None:
@@ -169,11 +175,10 @@ class NativeVMSession:
                     'original readonly native session provider or profile changed')
             require(fingerprint(self.witnesses)==self.witnesses_sha256,
                     'original readonly native service witnesses changed')
-            return {request['spec']['unit']:deepcopy(original['process'])
-                    for request,_,original in self.witnesses.values()}
-        self.proof()
-        return {request['spec']['unit']:deepcopy(original['process'])
-                for request,_,original in self.witnesses.values()}
+        self._source(installation=False)
+        processes=self._live_processes()
+        self._source(installation=False)
+        return processes
 
     def proof(self):
         # Current continuity, bound to the authenticated installation, not
@@ -206,7 +211,7 @@ class NativeVMSession:
         # The source check at entry already covers these readonly directory
         # and daemon reads. Bracket the whole proof, rather than inserting a
         # second complete source check solely on entering check().
-        self._live_processes()
+        self._live_processes(('libvirtd',))
         self._source(installation=False)
         return value
 

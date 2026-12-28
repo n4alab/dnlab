@@ -424,6 +424,16 @@ def test_previous_boot_inactive_owner_is_not_adopted_as_current_writer(census,mo
     assert definitions.read(storage['id'])==value and definitions.journal.db.total_changes==before
 
 
+def test_reserved_owner_without_boot_does_not_readmit_backend_or_claim_global_absence(census,monkeypatch):
+    driver,storage,state,_,definitions=census
+    def forbidden(*args,**kwargs):pytest.fail('unstarted owner requested backend or global writer admission')
+    monkeypatch.setattr(definitions,'_session',forbidden)
+    monkeypatch.setattr(driver,'inventory',forbidden)
+    before=definitions.journal.db.total_changes
+    assert driver.owner(storage)==[] and state['calls']==0
+    assert definitions.journal.db.total_changes==before
+
+
 def test_owned_writer_observation_does_not_scan_other_definitions_or_processes(census,monkeypatch):
     driver,storage,state,boot,definitions=census;record=boot()
     def forbidden(*args,**kwargs):pytest.fail('owned writer observation repeated global admission')

@@ -1,0 +1,20 @@
+id: 20261228-010534-check-backend-helpers-where-their-availa
+type: change
+title: Check backend helpers where their availability is required
+description: Observe original libvirtd continuity for backend reads without repeatedly
+  admitting unrelated helper processes. Preserve fresh original virtlogd and virtlockd
+  observations at native mutation boundaries, explicit service admission and connection
+  qualification; helper replacement cannot authorize a mutation. A reserved VD with
+  no start intent does not require daemon admission to report that it has no original
+  QEMU writer; actual allocation retains native exclusion and fresh prerequisites.
+  Ordinary persistent TAP attachment is delegated to the qualified native startup
+  using the authenticated XML and single-queue exclusion. The publisher keeps original
+  link identity checks; paused restore retains its separate attachment qualification.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

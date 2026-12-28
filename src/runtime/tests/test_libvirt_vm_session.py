@@ -229,6 +229,16 @@ def test_static_installation_is_not_readmitted_for_dynamic_continuity(vm_session
     with pytest.raises(RuntimeErrorBase):session.check()
 
 
+@pytest.mark.parametrize('role',['virtlogd','virtlockd'])
+def test_original_server_continuity_does_not_certify_replaced_helpers(vm_session,role):
+    session=vm_session.construct();original=session.proof()
+    vm_session.state['services']['dnlab-'+role+'.service']['process']['start_ticks']+=1
+    assert session.proof()==original
+    with pytest.raises(RuntimeErrorBase,match='generation changed'):
+        session.session.require_mutation()
+    with pytest.raises(RuntimeErrorBase,match='generation changed'):session.services()
+
+
 def test_current_proof_checks_original_processes_without_repeating_unit_admission(vm_session, monkeypatch):
     session = vm_session.construct()
     original, calls = session.observer.unit_reader, []
@@ -268,7 +278,7 @@ def test_proof_rechecks_services_and_source_after_reading_directories(vm_session
         count += 1
         if count == 2:
             if fault == 'invocation':
-                e.state['services']['dnlab-virtlockd.service']['process']['environment']['INVOCATION_ID'] = 'f'*32
+                e.state['services']['dnlab-libvirtd.service']['process']['environment']['INVOCATION_ID'] = 'f'*32
             elif fault == 'socket':
                 e.state['services']['dnlab-libvirtd.service']['socket']['inode'] += 1
             else:

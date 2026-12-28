@@ -41,7 +41,11 @@ class _QualifiedBoot(VMBootDriver):
 
     def _before_running(self, value):
         if self.handoff is not None:self.handoff.acquire(value['birth']['creator_operation_id'])
-        if self.persistent_taps is not None:self.persistent_taps.verify_attachment(value)
+        # Ordinary persistent single-queue TAPs are attached by libvirt/QEMU
+        # from the authenticated XML. Successful native start, original QEMU
+        # correlation and running XML establish that attachment. The parent
+        # publisher rechecks owned link identities; do not reacquire creator
+        # descriptors here. Paused restore retains its separate resume check.
 
     def _before_exit_publication(self, value):
         if self.handoff is not None:self.handoff.drain_for_exit(value['birth']['creator_operation_id'])
