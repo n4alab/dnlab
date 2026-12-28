@@ -70,7 +70,8 @@ def readonly_bound_journal(directory,installation,*,binding,verify):
         uri=(Path('/proc/self/fd')/str(parent)/'journal.sqlite3').as_uri()
         # A retained immutable admission is shared by independent VD threads,
         # just like readonly_resource_journal; its owner retains the lifetime.
-        database=sqlite3.connect(uri+'?mode=ro&immutable=1',uri=True,isolation_level=None,check_same_thread=False)
+        database=sqlite3.connect(uri+'?mode=ro&immutable=1',uri=True,isolation_level=None,
+                                 check_same_thread=False,cached_statements=0)
         database.row_factory=sqlite3.Row;database.execute('PRAGMA query_only=ON')
         journal=SimpleNamespace(db=database,identity=binding['journal_identity'],lock=threading.RLock(),execution_lock=threading.RLock())
         row=database.execute('SELECT identity FROM journal_identity WHERE singleton=1').fetchone()

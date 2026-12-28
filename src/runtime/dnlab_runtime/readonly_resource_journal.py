@@ -99,7 +99,8 @@ def readonly_resource_journal(directory, *, journal_identity, resource_sha256,
             raise Conflict('original resource journal binding changed')
         files()
         uri = (Path('/proc/self/fd')/str(database_fd)).as_uri()+'?mode=ro&immutable=1'
-        database = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False)
+        database = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False,
+                                   cached_statements=0)
         stack.callback(database.close); database.row_factory = sqlite3.Row
         database.execute('PRAGMA query_only=ON')
         lock = threading.RLock()

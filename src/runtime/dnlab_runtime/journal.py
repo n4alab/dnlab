@@ -25,7 +25,10 @@ class Journal:
         from .execution import execution_gate
         self.execution_lock=execution_gate(directory)
         self.management_execution_lock=self.execution_lock
-        self.db = sqlite3.connect(directory / "journal.sqlite3", check_same_thread=False, isolation_level=None)
+        # CPython statement reuse can race across threads even with serialized
+        # SQLite. Keep native connection locking, without shared cached cursors.
+        self.db = sqlite3.connect(directory / "journal.sqlite3", check_same_thread=False,
+                                  isolation_level=None, cached_statements=0)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")

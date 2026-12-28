@@ -66,6 +66,26 @@ def test_shared_readers_exclude_an_ordinary_writer(source):
         finally:os.close(fd)
 
 
+def test_shared_connection_keeps_original_rows_under_simultaneous_reads(source):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    e=source;raw=(e.directory/'journal.sqlite3').read_bytes()
+    with e.open() as lease:
+        barrier=threading.Barrier(5)
+        def read():
+            barrier.wait(timeout=5)
+            for _ in range(200):
+                row=lease.journal.db.execute('SELECT payload FROM original_resource WHERE id=?',('root',)).fetchone()
+                assert row is not None and json.loads(row[0])==e.proof
+            return True
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures=[pool.submit(read) for _ in range(5)]
+            assert all(f.result(timeout=15) for f in futures)
+        assert lease.journal.db.total_changes==0
+        assert lease.check()['journal_identity']==e.identity
+    assert (e.directory/'journal.sqlite3').read_bytes()==raw
+
+
 def test_active_writer_is_rejected_before_sqlite_open(source, monkeypatch):
     e = source; fd = os.open(e.directory/'workload.lock', os.O_RDONLY)
     try:

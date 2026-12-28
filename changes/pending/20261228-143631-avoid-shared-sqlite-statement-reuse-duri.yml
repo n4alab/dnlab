@@ -1,0 +1,14 @@
+id: 20261228-143631-avoid-shared-sqlite-statement-reuse-duri
+type: bugfix
+title: Avoid shared SQLite statement reuse during concurrent VD operations
+description: Disable the Python SQLite statement cache on shared runtime and immutable
+  prerequisite connections, preserving native serialization, transactional writes
+  and readonly ownership checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

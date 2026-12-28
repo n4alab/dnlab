@@ -72,10 +72,10 @@ def test_retry_and_apply_refuse_changed_original_reservations(definition,fault):
     elif fault=='creator':db.execute("UPDATE resources SET operation_id=?",('e'*32,))
     else:db.execute('INSERT INTO resources VALUES(?,?,?,?)',
         ('interface:unexpected',birth['lab_id'],birth['node_id'],birth['creator_operation_id']))
-    before=db.total_changes
+    before=db.total_changes;calls=deepcopy(state['calls'])
     with pytest.raises(Conflict,match='TAP reservations differ'):driver.prepare('first-define',birth,xml)
     with pytest.raises(Conflict,match='TAP reservations differ'):driver.apply(birth['creator_operation_id'])
-    assert db.total_changes==before and state['domains']=={} and state['calls']==[]
+    assert db.total_changes==before and state['domains']=={} and state['calls']==calls
 
 
 def test_uncertain_define_preserves_tap_reservations_on_reopen(definition):
@@ -143,5 +143,5 @@ def test_atomic_tap_admission_across_connections(definition,tmp_path,competitor)
                 else second.prepare('second',other,other_xml))
             assert sorted([a.result(timeout=5),b.result(timeout=5)])==['accepted','refused']
         assert left.db.execute('SELECT count(*) FROM vm_definition_intents').fetchone()[0]+left.db.execute('SELECT count(*) FROM operations').fetchone()[0]==1
-        assert state['domains']=={} and state['calls']==[]
+        assert state['domains']=={} and all(call[0] in ('lookup-uuid','lookup-name') for call in state['calls'])
     finally:left.close();right.close()

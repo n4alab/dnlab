@@ -125,7 +125,7 @@ def open_catalog(binding, *, store_item, store_operation, store_proof, import_wi
 
         physical()
         db = sqlite3.connect('file:/proc/self/fd/'+str(database)+'?mode=ro&immutable=1',uri=True,
-                             isolation_level=None,check_same_thread=False)
+                             isolation_level=None,check_same_thread=False,cached_statements=0)
         stack.callback(db.close)
         db.row_factory = sqlite3.Row;db.execute('PRAGMA query_only=ON')
         journal = SimpleNamespace(db=db,identity=binding['identity'],lock=threading.RLock(),
