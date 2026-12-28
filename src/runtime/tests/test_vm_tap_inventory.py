@@ -65,6 +65,8 @@ def transport(dump,monkeypatch):
     def proof(fd,sha):
         assert (fd,sha)==(77,profile['sha256']);return tuple(state['binary'])
     monkeypatch.setattr(inventory,'binary_proof',proof)
+    monkeypatch.setattr(inventory.TapInventory,'_binary_identity',lambda self,fd:
+        inventory.require(state['binary']==profile['identity'],'original iproute2 inode/metadata changed'))
     def run(argv,**options):
         index=len(state['calls']);state['calls'].append((argv,options))
         if state.get('timeout'):raise subprocess.TimeoutExpired(argv,5)
@@ -175,3 +177,48 @@ def test_layout_cached_read_still_checks_namespace(transport,dump):
             state['scope']['inode']+=1
             source()
     assert source._layout_snapshot is None
+
+
+def test_inventory_authenticates_the_pinned_executable_at_both_ends(transport,monkeypatch):
+    source,state,_,_=transport;original=inventory.binary_proof;calls=[]
+    def authenticate(fd,sha):
+        calls.append((fd,sha));return original(fd,sha)
+    monkeypatch.setattr(inventory,'binary_proof',authenticate)
+    assert source() and len(state['calls'])==3 and len(calls)==2
+
+
+def test_layout_observations_are_local_to_each_thread(transport,dump,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier,local
+    source,_,_,_=transport;thread=local();barrier=Barrier(2)
+    def fresh():return deepcopy(thread.rows)
+    monkeypatch.setattr(source,'_fresh',fresh)
+    def observe(mtu):
+        thread.rows=deepcopy(dump[0]);thread.rows[0]['mtu']=mtu
+        with source.observe_layout([layout_request()]):
+            barrier.wait(timeout=3)
+            assert source()[0]['mtu']==mtu
+        assert source._layout_snapshot is None
+        return mtu
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(observe,mtu) for mtu in (1400,1500)]
+        assert [future.result(timeout=5) for future in futures]==[1400,1500]
+    assert source._layout_snapshot is None
+
+
+def test_owned_link_observation_ignores_only_unrelated_tap_changes(transport,dump):
+    source,state,_,_=transport;links,rows=deepcopy(dump)
+    other=deepcopy(links[0]);other.update(ifname='unrelated',ifindex=99)
+    numeric=deepcopy(rows[0]);numeric['ifname']='unrelated'
+    state['responses']=[rows,links+[other],rows+[numeric]]
+    assert source.link('dtp-test')[0]['ifindex']==40
+
+
+@pytest.mark.parametrize('fault',['owner','missing','foreign-index'])
+def test_owned_link_observation_keeps_original_endpoint_checks(transport,dump,fault):
+    source,state,_,_=transport;links,rows=deepcopy(dump);after=deepcopy(rows)
+    if fault=='owner':after[0]['user']+=1
+    elif fault=='missing':links=[dict(ifname='lo',ifindex=1)]
+    else:links[0]['ifindex']=False
+    state['responses']=[rows,links,after]
+    with pytest.raises(RuntimeErrorBase):source.link('dtp-test')

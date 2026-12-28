@@ -19,9 +19,10 @@ def storage(directories,template,monkeypatch):
     directory.prepare(operation);ready = directory.apply(operation)
     state = dict(files={},creates=0,recovers=0,lost=False,checkpoint=None,assets=True,writers=[])
     class Files:
-        def __init__(self,journal,*,root,parent_identity,binary,runner_factory,preflight,parent_marker):
+        def __init__(self,journal,*,root,parent_identity,binary,runner_factory,preflight,parent_marker,operation_lock):
             self.journal,self.root,self.parent_identity,self.preflight = journal,root,parent_identity,preflight
             self.parent_marker=parent_marker
+            self.operation_lock=operation_lock
         def _parent_owner(self):
             assert directory.observe(operation)==ready
         @contextmanager

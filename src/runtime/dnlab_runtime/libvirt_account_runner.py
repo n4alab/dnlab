@@ -118,10 +118,11 @@ class AccountProcessRunner:
     command_validator=staticmethod(validate_command)
 
     def __init__(self,journal,*,profile,observer,spawn=subprocess.Popen,opener=open_resource,
-                 read_ready=ready_line,read_output=collect_output):
+                 read_ready=ready_line,read_output=collect_output,operation_lock=None):
         if set(profile)!={'python','worker'} or any(set(v)!={'path','sha256'} for v in profile.values()):
             raise Conflict('explicit interpreter and worker profiles required')
         self.journal,self.profile,self.observer=journal,deepcopy(profile),observer
+        self.operation_lock = journal.execution_lock if operation_lock is None else operation_lock
         self.spawn,self.opener,self.read_ready,self.read_output=spawn,opener,read_ready,read_output
         self.live={}
         with journal.transaction():
@@ -172,7 +173,7 @@ class AccountProcessRunner:
 
     def arm(self,command):
         self.command_validator(command)
-        with self.journal.execution_lock:
+        with self.operation_lock:
             token=uuid.uuid4().hex
             packet=(canonical(self._request(token,command))+'\n').encode()
             if len(packet)>MAX_FRAME:raise Conflict('account worker request exceeds frame bound')
@@ -197,7 +198,7 @@ class AccountProcessRunner:
                 return deepcopy(reference)
 
     def verify(self,reference,command):
-        with self.journal.execution_lock:
+        with self.operation_lock:
             value=self._read(reference)
             if value['command']!=command:raise Conflict('original account worker command differs')
             live=self.live.get(reference['token'])
@@ -207,7 +208,7 @@ class AccountProcessRunner:
             return self.observer.verify(reference,process,command,value['phase']) is True
 
     def release(self,reference):
-        with self.journal.execution_lock:
+        with self.operation_lock:
             value=self._read(reference)
             if value['phase']!='armed':raise Conflict('original worker release is not repeated')
             if not self.verify(reference,value['command']):raise Conflict('original account worker differs before release')
@@ -224,7 +225,7 @@ class AccountProcessRunner:
         if not self.verify(reference,command):raise Conflict('original account worker outcome is unqualified')
 
     def outcome(self,reference):
-        with self.journal.execution_lock:
+        with self.operation_lock:
             value=self._read(reference)
             if value['phase']=='completed':
                 if not self.verify(reference,value['command']):raise Conflict('original completed worker proof differs')
@@ -247,7 +248,7 @@ class AccountProcessRunner:
 
     def completed_outcome(self,reference):
         """Read only an already committed outcome; never collect or retire here."""
-        with self.journal.execution_lock:
+        with self.operation_lock:
             value=self._read(reference)
             if value['phase']!='completed':return None
             if not self.verify(reference,value['command']):

@@ -82,3 +82,19 @@ def test_ambiguous_arm_is_never_selected(records):
 def test_original_release_cannot_be_reinterpreted_as_armed(records):
     runner,command,insert=records;insert('release_requested')
     with pytest.raises(Conflict,match='not left armed'):runner.original_reference(command)
+
+
+def test_original_formatter_wait_can_use_its_existing_owner_gate(runner,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import RLock
+    driver,command,_,_=runner;driver.operation_lock=RLock()
+    reference=driver.arm(command);driver.release(reference);output=driver.read_output
+    def shared():
+        with driver.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def wait(process,state):
+            assert pool.submit(shared).result(timeout=2)
+            return output(process,state)
+        monkeypatch.setattr(driver,'read_output',wait)
+        assert driver.outcome(reference)['exit_code']==0
+    assert driver._read(reference)['phase']=='completed'

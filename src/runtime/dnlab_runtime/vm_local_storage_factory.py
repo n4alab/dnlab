@@ -56,13 +56,14 @@ class VMLocalStorageFactory:
         self._guard()
         return self.assets(deepcopy(value))
 
-    def _runner(self):
+    def _runner(self, operation):
         self._guard()
         return OverlayProcessRunner(self.journal,profile=deepcopy(self.formatter),
-                                    observer=OverlayWorkerObserver(self.journal))
+                                    observer=OverlayWorkerObserver(self.journal),
+                                    operation_lock=self.journal.vm_execution_lock(self.definitions.read(operation)['birth']))
 
     def __call__(self, operation):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation)['birth']):
             self._guard()
             definition = self.definitions.read(operation)
             self.definitions._fence(definition);self.definitions._session(definition)
@@ -76,7 +77,7 @@ class VMLocalStorageFactory:
                 self.taps.endpoints.bind(operation,reference)
             if operation not in self._storage:
                 self._storage[operation] = DirectoryVMStorage(self.directories,operation,
-                    assets=self._assets,writers=self.writers,binary=deepcopy(self.binary),runner_factory=self._runner)
+                    assets=self._assets,writers=self.writers,binary=deepcopy(self.binary),runner_factory=lambda:self._runner(operation))
             storage = self._storage[operation]
             require(storage.directories is self.directories and storage.operation == operation
                     and storage.directory == directory and storage.writers is self.writers,

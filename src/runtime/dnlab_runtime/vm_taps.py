@@ -635,13 +635,12 @@ class PersistentVMTaps(VMTaps):
         a persistent link does not require re-admitting daemon helpers, template
         assets or the host provisioning window.
         """
-        with self.journal.execution_lock:
-            value=self.read(operation)
-            definition=self._local(value)
-            require(value['phase']=='retained', 'complete persistent TAP set required')
-            for item in value['items']:self._observe_item(value,item)
-            require(self._local(value)==definition, 'VM changed during persistent TAP observation')
-            return value
+        value=self.read(operation)
+        definition=self._local(value)
+        require(value['phase']=='retained', 'complete persistent TAP set required')
+        for item in value['items']:self._observe_item(value,item)
+        require(self._local(value)==definition, 'VM changed during persistent TAP observation')
+        return value
 
     def verify_attachment(self, definition):
         """Check current owned links and the original paused QEMU descriptors.

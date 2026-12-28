@@ -105,7 +105,9 @@ class PersistentTapKernel:
 
     def _link(self, spec, scope):
         self._scope(scope)
-        rows=[link for link in self.inventory() if link['ifname']==spec['name']]
+        observe=getattr(self.inventory,'link',None)
+        rows=(observe(spec['name']) if callable(observe) else
+              [link for link in self.inventory() if link['ifname']==spec['name']])
         require(len(rows)==1 and rows[0].get('linkinfo',{}).get('info_kind')=='tun',
                 'original persistent TAP missing or foreign')
         self._scope(scope)

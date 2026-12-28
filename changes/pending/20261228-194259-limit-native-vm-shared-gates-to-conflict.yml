@@ -1,0 +1,15 @@
+id: 20261228-194259-limit-native-vm-shared-gates-to-conflict
+type: internal
+title: Limit native VM shared gates to conflicting mutations
+description: Use existing per-VD gates for storage formatting and QEMU correlation;
+  observe authenticated owner resources outside the common gate, retain fresh publication
+  and mutation checks, and isolate TAP snapshots by thread with pinned executable
+  authentication.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

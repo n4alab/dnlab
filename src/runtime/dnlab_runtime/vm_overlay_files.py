@@ -44,13 +44,14 @@ def local_filesystem(fd):
 
 class OverlayFiles:
     def __init__(self, journal, *, root, parent_identity, binary, runner_factory, preflight, readonly=False,
-                 parent_marker=None):
+                 parent_marker=None, operation_lock=None):
         absolute(root)
         require(callable(runner_factory) and callable(preflight), 'original formatter and preflight providers required')
         require(type(readonly) is bool, 'explicit VM overlay observer mode required')
         require(parent_marker is None or type(parent_marker) is bytes and 0<len(parent_marker)<=4096,
                 'original VM parent marker required')
         self.readonly = readonly
+        self.operation_lock = journal.execution_lock if operation_lock is None else operation_lock
         self.journal, self.root, self.parent_identity = journal, root, deepcopy(parent_identity)
         self.parent_marker = parent_marker
         self.binary, self.runner_factory, self.preflight = deepcopy(binary), runner_factory, preflight
@@ -249,7 +250,7 @@ class OverlayFiles:
                     worker_reference_sha256=fingerprint(value['reference']), exit_code=0))
 
     def observe(self, item, operation):
-        with self.journal.execution_lock, self._root() as parent:
+        with self._root() as parent:
             value = self._load(item, operation)
             if value is None:
                 try:os.stat(self._leaf(item), dir_fd=parent, follow_symlinks=False)
@@ -265,7 +266,7 @@ class OverlayFiles:
     def create(self, item, operation):
         require(not self.readonly, 'readonly overlay observer cannot create')
         require(item['phase'] == 'create_requested', 'durable overlay creation intent required')
-        with self.journal.execution_lock, self._root() as parent:
+        with self.operation_lock, self._root() as parent:
             require(self._load(item, operation) is None, 'original overlay birth already held; recover only')
             self._guard(item, operation, mutating=True, parent=parent);self._base(item['spec'])
             try:os.stat(self._leaf(item), dir_fd=parent, follow_symlinks=False)
@@ -276,17 +277,18 @@ class OverlayFiles:
             with self.journal.transaction():
                 self.journal.db.execute('INSERT INTO vm_overlay_files VALUES(?,?,?,?,?)',
                     (operation, item['nonce'], item['spec']['path'], canonical(value), fingerprint(value)))
-            self._guard(item, operation, mutating=True, parent=parent)
-            fd = os.open(self._leaf(item), os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
-                         0o600, dir_fd=parent)
-            try:
-                value.update(file=file_identity(os.fstat(fd)), phase='initializing');self._save(value)
-            finally:os.close(fd)
+            with self.journal.execution_lock:
+                self._guard(item, operation, mutating=True, parent=parent)
+                fd = os.open(self._leaf(item), os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o600, dir_fd=parent)
+                try:
+                    value.update(file=file_identity(os.fstat(fd)), phase='initializing');self._save(value)
+                finally:os.close(fd)
         return self.recover(item, operation)
 
     def recover(self, item, operation):
         require(not self.readonly, 'readonly overlay observer cannot recover')
-        with self.journal.execution_lock, self._root() as parent:
+        with self.operation_lock, self._root() as parent:
             value = self._load(item, operation)
             require(value is not None, 'original overlay birth required; create is not repeated')
             if value['phase'] == 'ready':return self.observe(item, operation)
@@ -302,10 +304,11 @@ class OverlayFiles:
                         if error.errno != errno.ENODATA:raise
                         marker = None
                     require(marker in (None, fingerprint(value['request']).encode('ascii')), 'foreign overlay marker')
-                    self._guard(item, operation, mutating=True, parent=parent)
-                    os.fchown(fd, item['spec']['uid'], item['spec']['gid']);os.fchmod(fd, item['spec']['mode'])
-                    if marker is None:os.setxattr(fd, MARKER, fingerprint(value['request']).encode('ascii'), flags=os.XATTR_CREATE)
-                    os.fsync(fd);os.fsync(parent)
+                    with self.journal.execution_lock:
+                        self._guard(item, operation, mutating=True, parent=parent)
+                        os.fchown(fd, item['spec']['uid'], item['spec']['gid']);os.fchmod(fd, item['spec']['mode'])
+                        if marker is None:os.setxattr(fd, MARKER, fingerprint(value['request']).encode('ascii'), flags=os.XATTR_CREATE)
+                        os.fsync(fd);os.fsync(parent)
                 value['phase'] = 'file_ready';self._save(value)
             with self._file(parent, item, value, writable=True) as fd:
                 self._guard(item, operation, mutating=True, parent=parent)
@@ -324,14 +327,16 @@ class OverlayFiles:
                 if value['phase'] == 'armed':
                     self._guard(item, operation, mutating=True, parent=parent)
                     value['phase'] = 'release_requested';self._save(value)
-                    self._guard(item, operation, mutating=True, parent=parent)
-                    runner.release(value['reference'])
+                    with self.journal.execution_lock:
+                        self._guard(item, operation, mutating=True, parent=parent)
+                        runner.release(value['reference'])
                 if value['phase'] == 'release_requested':
                     # A lost caller response before release is distinguishable
                     # from an uncertain send by the original runner's journal.
                     if runner._read(value['reference'])['phase'] == 'armed':
-                        self._guard(item, operation, mutating=True, parent=parent)
-                        runner.release(value['reference'])
+                        with self.journal.execution_lock:
+                            self._guard(item, operation, mutating=True, parent=parent)
+                            runner.release(value['reference'])
                     outcome = runner.outcome(value['reference'])
                     require(outcome is not None and type(outcome['exit_code']) is int and outcome['exit_code'] == 0
                             and outcome['stdout'] == '' and outcome['stderr'] == '',

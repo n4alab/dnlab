@@ -106,7 +106,7 @@ class VMInitialStart:
             return self.read(operation)
 
     def _step(self, value, name):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(value['birth']):
             value = self.read(value['id']);self._source(value,assets=False)
             if value['phase'] != 'running':
                 value.update(last_step=name,error_type='');self._save(value)
@@ -169,31 +169,36 @@ class VMInitialStart:
                     with console.connect(timeout=1):pass
                     endpoint=console_endpoint(self.journal,running,self.directories.read(operation))
                     require(endpoint is not None, 'verified original console connection required')
-                with self.journal.execution_lock, self.journal.transaction():
-                    current = self.read(operation);original = self._source(current,assets=False)
-                    require(original == running and boot._boot(original)['phase'] == 'running',
-                            'original running VM changed before initial publication')
-                    # Admit the complete resource set once, at the actual
-                    # publication boundary after console metadata is durable.
-                    # Child allocation/start/resume retain their own fresh
-                    # mutation checks; metadata checkpoints do not redo them.
-                    verified = resources(original)
-                    receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
-                        reference=deepcopy(running['boot']['reference']),
-                        process_record_sha256=fingerprint(running['boot']['process_record']),
-                        resource_sha256=fingerprint(verified),console_endpoint_sha256=fingerprint(endpoint))
-                    if current['phase'] == 'running':
-                        require(current['receipt'] == receipt, 'original initial VM completion changed')
-                        return current
-                    current.update(phase='running',last_step='running',error_type='',receipt=receipt)
-                    # The connection has been released. Refresh only its
-                    # endpoint identity before publication, not another full
-                    # console connection or host census.
-                    with storage.files._root() as parent:
-                        require(socket_identity(parent,PurePosixPath(endpoint['path']).name)==endpoint['endpoint'],
-                                'original console endpoint changed before initial publication')
-                    self.journal.db.execute('UPDATE vm_initial_starts SET payload=?,fingerprint=? WHERE id=?',
-                        (canonical(current),fingerprint(current),operation))
+                current = self.read(operation);original = self._source(current,assets=False)
+                require(original == running and boot._boot(original)['phase'] == 'running',
+                        'original running VM changed before initial publication')
+                # The per-VD gate owns this resource set. Do physical admission
+                # before the shared publication transaction, never while other
+                # independent VDs are excluded from their own resources.
+                verified = resources(original)
+                receipt = dict(birth=deepcopy(value['birth']),definition_sha256=value['definition_sha256'],
+                    reference=deepcopy(running['boot']['reference']),
+                    process_record_sha256=fingerprint(running['boot']['process_record']),
+                    resource_sha256=fingerprint(verified),console_endpoint_sha256=fingerprint(endpoint))
+                with self.journal.execution_lock:
+                    # Waiting for the common gate can invalidate liveness.
+                    # Refresh this QEMU/session, not disks and all interfaces.
+                    boot._instance(running,1,resources=False)
+                    with self.journal.transaction():
+                        require(self.read(operation)==current and self.definitions.unchanged(original),
+                                'original running VM changed before initial publication')
+                        self.definitions._fence(original)
+                        if current['phase'] == 'running':
+                            require(current['receipt'] == receipt, 'original initial VM completion changed')
+                            return current
+                        current.update(phase='running',last_step='running',error_type='',receipt=receipt)
+                        # Recheck the original endpoint after waiting for the
+                        # publication gate, without repeating a connection.
+                        with storage.files._root() as parent:
+                            require(socket_identity(parent,PurePosixPath(endpoint['path']).name)==endpoint['endpoint'],
+                                    'original console endpoint changed before initial publication')
+                        self.journal.db.execute('UPDATE vm_initial_starts SET payload=?,fingerprint=? WHERE id=?',
+                            (canonical(current),fingerprint(current),operation))
                 return self.read(operation)
             except Exception as error:
                 with self.journal.execution_lock:

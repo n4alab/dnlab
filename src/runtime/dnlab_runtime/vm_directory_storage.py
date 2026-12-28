@@ -26,7 +26,8 @@ class DirectoryVMStorage(VMStorage):
         parent = {key:value for key,value in directory['proof']['identity'].items() if key!='kind'}
         files = OverlayFiles(directories.journal,root=directory['spec']['path'],parent_identity=parent,
                              binary=binary,runner_factory=runner_factory,preflight=self._overlay_preflight,
-                             parent_marker=directories.files._marker(directories._item(directory),operation))
+                             parent_marker=directories.files._marker(directories._item(directory),operation),
+                             operation_lock=directories.journal.vm_execution_lock(directory['birth']))
         super().__init__(directories.definitions,assets=assets,files=files,writers=writers)
 
     def observe(self, operation):
@@ -34,10 +35,9 @@ class DirectoryVMStorage(VMStorage):
         # retain their original file and process observations, not a census of
         # unrelated domains on both sides of each readonly scope.
         from .vm_managed_save import host_restore_binding
-        with self.journal.execution_lock:
-            definition=self.definitions.read(operation)
-            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                return super().observe(operation)
+        definition=self.definitions.read(operation)
+        with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+            return super().observe(operation)
 
     def _directory(self, *, physical=True):
         require(self.directories.definitions is self.definitions
@@ -90,30 +90,28 @@ class DirectoryVMStorage(VMStorage):
         require(sum(original==item for original in value['items'])==1,
                 'original persisted overlay item required')
         from .vm_managed_save import host_restore_binding
-        with self.journal.execution_lock:
-            definition=self.definitions.read(operation)
-            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                return self._owner(value,mutating=mutating)
+        definition=self.definitions.read(operation)
+        with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+            return self._owner(value,mutating=mutating)
 
     def _check(self, value, *, mutate):
         # Allocation admission itself is readonly, including when it guards
         # a later mutation. Never retain this proof into formatter creation
         # or a journal checkpoint; every subsequent admission starts fresh.
         from .vm_managed_save import host_restore_binding
-        with self.journal.execution_lock:
-            definition=self.definitions.read(value['id'])
-            with self.definitions.session.readonly_observation(host_restore_binding(definition)):
-                require(value['id']==self.operation and value['birth']==self.directory['birth']
-                        and value['definition_sha256']==self.directory['definition_sha256'],
-                        'original directory/storage VM owner differs')
-                self._directory()
-                require(all(str(PurePosixPath(item['spec']['path']).parent)==self.directory['spec']['path']
-                            for item in value['items']), 'overlay outside original VM resource directory')
-                if mutate:self._before_definition(definition)
-                # The base controller owns bundle, writer and file admission.
-                # Do not recursively run that same admission on both sides.
-                writers = super()._check(value,mutate=mutate)
-                require(self.definitions.unchanged(definition),
-                        'VM definition changed during overlay preflight')
-                if mutate:self._before_definition(definition)
-                return writers
+        definition=self.definitions.read(value['id'])
+        with self.definitions.session.readonly_observation(host_restore_binding(definition)):
+            require(value['id']==self.operation and value['birth']==self.directory['birth']
+                    and value['definition_sha256']==self.directory['definition_sha256'],
+                    'original directory/storage VM owner differs')
+            self._directory()
+            require(all(str(PurePosixPath(item['spec']['path']).parent)==self.directory['spec']['path']
+                        for item in value['items']), 'overlay outside original VM resource directory')
+            if mutate:self._before_definition(definition)
+            # The base controller owns bundle, writer and file admission.
+            # Do not recursively run that same admission on both sides.
+            writers = super()._check(value,mutate=mutate)
+            require(self.definitions.unchanged(definition),
+                    'VM definition changed during overlay preflight')
+            if mutate:self._before_definition(definition)
+            return writers

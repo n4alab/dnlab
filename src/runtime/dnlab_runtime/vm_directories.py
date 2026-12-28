@@ -179,10 +179,10 @@ class VMDirectories:
         return ProvisioningWindow(self.window.receipt,observe)
 
     def observe(self, operation):
-        with self.journal.execution_lock:
-            value = self.read(operation);self._check(value,mutate=False)
-            if value['phase']=='creating':raise Conflict('original VM directory recovery required')
-            return value
+        value = self.read(operation);self._check(value,mutate=False)
+        if value['phase']=='creating':raise Conflict('original VM directory recovery required')
+        require(self.read(operation)==value,'original VM directory changed during observation')
+        return value
 
     def _run(self, operation, *, recover):
         with self.journal.execution_lock:

@@ -270,3 +270,27 @@ def test_completed_format_durability_recovery_needs_no_new_runner(files,monkeypa
     monkeypatch.setattr(reopened,'runner_factory',lambda:pytest.fail('completed formatter must not be reopened'))
     assert reopened.recover(item,operation)['creation']['exit_code']==0
     assert state['arms']==state['releases']==1
+
+
+def test_formatter_wait_is_owner_local_but_release_keeps_shared_fence(files):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import RLock
+    original,item,operation,state,make,_,_=files
+    driver=make(operation_lock=RLock());factory=driver.runner_factory;checks=[]
+    def shared():
+        with driver.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def runner():
+            worker=factory();release=worker.release;outcome=worker.outcome
+            def guarded(reference):
+                assert getattr(driver.journal.execution_lock.local,'depth',0)>0
+                checks.append('release');return release(reference)
+            def wait(reference):
+                assert getattr(driver.journal.execution_lock.local,'depth',0)==0
+                assert pool.submit(shared).result(timeout=2)
+                checks.append('wait');return outcome(reference)
+            worker.release,worker.outcome=guarded,wait
+            return worker
+        driver.runner_factory=runner
+        assert driver.create(item,operation)['identity']['inode']>0
+    assert checks==['release','wait'] and state['releases']==1

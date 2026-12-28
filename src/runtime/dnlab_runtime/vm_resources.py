@@ -19,7 +19,7 @@ class VMResourcePreflight:
 
     def __call__(self, value):
         from .vm_managed_save import host_restore_binding
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+        with self.definitions.session.readonly_observation(host_restore_binding(value)):
             require(value['birth']['creator_operation_id'] == self.operation
                     and self.definitions.unchanged(value),
                     'original persisted VM resource owner required')
@@ -68,4 +68,6 @@ class VMResourceRegistry:
         with self.journal.execution_lock:
             operation = value['birth']['creator_operation_id']
             require(operation in self._original, 'original VM resource capability not registered')
-            return self._original[operation](value)
+            capability=self._original[operation]
+        # The registry mutation is shared; observing an admitted owner is not.
+        return capability(value)

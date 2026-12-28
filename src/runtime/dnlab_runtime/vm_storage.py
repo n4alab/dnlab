@@ -176,36 +176,35 @@ class VMStorage:
             return self.read(operation)
 
     def observe(self, operation):
-        with self.journal.execution_lock:
-            value = self.read(operation)
-            definition = self.definitions.read(operation)
-            writers = self._check(value, mutate=False)
-            # Uncertain creates are excluded from ordinary physical admission
-            # and require this separate, non-adopting observation.
-            for item in value['items']:
-                if item['phase'] != 'create_requested':continue
-                if self.files.observe(deepcopy(item), operation) is not None:
-                    raise Conflict('VM overlay creation requires original recovery')
-            # Retain the closing physical identity check without recursively
-            # repeating complete directory/bundle admission for this readonly
-            # pass. Each file adapter owns its inode/base checks; allocation
-            # and formatter calls retain their fresh mutation preflights.
-            for item in value['items']:
-                if item['phase'] == 'create_requested':continue
-                current = self.files.observe(deepcopy(item), operation)
-                if item['phase'] == 'ready' and current != item['proof']:
-                    raise Conflict('original VM overlay missing or replaced; explicit wipe required')
-                if item['phase'] == 'prepared' and current is not None:
-                    raise Conflict('VM overlay path already occupied; no adoption')
-            if self._writer_state(value) != writers:
-                raise Conflict('VM overlay writer changed during observation')
-            self.definitions._session(definition)
-            require(self.read(operation) == value and self.definitions.read(operation) == definition,
-                    'original VM storage or definition changed during observation')
-            return value
+        value = self.read(operation)
+        definition = self.definitions.read(operation)
+        writers = self._check(value, mutate=False)
+        # Uncertain creates are excluded from ordinary physical admission
+        # and require this separate, non-adopting observation.
+        for item in value['items']:
+            if item['phase'] != 'create_requested':continue
+            if self.files.observe(deepcopy(item), operation) is not None:
+                raise Conflict('VM overlay creation requires original recovery')
+        # Retain the closing physical identity check without recursively
+        # repeating complete directory/bundle admission for this readonly
+        # pass. Each file adapter owns its inode/base checks; allocation
+        # and formatter calls retain their fresh mutation preflights.
+        for item in value['items']:
+            if item['phase'] == 'create_requested':continue
+            current = self.files.observe(deepcopy(item), operation)
+            if item['phase'] == 'ready' and current != item['proof']:
+                raise Conflict('original VM overlay missing or replaced; explicit wipe required')
+            if item['phase'] == 'prepared' and current is not None:
+                raise Conflict('VM overlay path already occupied; no adoption')
+        if self._writer_state(value) != writers:
+            raise Conflict('VM overlay writer changed during observation')
+        self.definitions._session(definition)
+        require(self.read(operation) == value and self.definitions.read(operation) == definition,
+                'original VM storage or definition changed during observation')
+        return value
 
     def apply(self, operation):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation)['birth']):
             value = self.read(operation)
             if value['phase'] == 'ready':return self.observe(operation)
             for item in value['items']:

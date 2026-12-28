@@ -132,7 +132,7 @@ class VMBootDriver:
         # This is one readonly admission, not a series of independent service
         # censuses for UUID, XML and saved-RAM reads. The returned handle is
         # outside the scope: createWithFlags retains its fresh mutation guard.
-        with self.definitions.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+        with self.definitions.session.readonly_observation(host_restore_binding(value)):
             self.definitions._fence(value)
             verify_tap_reservations(self.journal,value['birth'],value['xml'])
             domain = self._domain(value)
@@ -294,7 +294,7 @@ class VMBootDriver:
         # Keep resource, event, process and state checks. Reuse this pass's
         # session admission in nested SDK reads; refresh it at both boundaries.
         # Never borrow it across the subsequent resume or another mutation.
-        with self.journal.execution_lock, self.definitions.session.readonly_observation(host_restore_binding(value)):
+        with self.definitions.session.readonly_observation(host_restore_binding(value)):
             self._check(value,resources=resources); self._activation(value)
             self._observer(value)(value['birth'])
             domain = self._domain(value)

@@ -86,3 +86,21 @@ def test_resource_registry_dispatches_original_creator_instead_of_last_registrat
         registry(dict(birth=dict(creator_operation_id='foreign')))
     with pytest.raises(RuntimeErrorBase,match='cannot change'):registry.register(capability('first'))
     assert registry.register(first) is first
+
+
+def test_registered_owner_observation_does_not_hold_the_shared_gate(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    definitions=SimpleNamespace(journal=SimpleNamespace(execution_lock=RLock()))
+    registry=VMResourceRegistry(definitions)
+    item=object.__new__(VMResourcePreflight);item.definitions=definitions;item.operation='owner'
+    item.storage=SimpleNamespace(directories=object(),read=lambda op:dict(id=op));item.taps=object()
+    def shared():
+        with definitions.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def observe(self,value):
+            assert pool.submit(shared).result(timeout=2)
+            return value
+        monkeypatch.setattr(VMResourcePreflight,'__call__',observe)
+        registry.register(item)
+        value=dict(birth=dict(creator_operation_id='owner'))
+        assert registry(value)==value

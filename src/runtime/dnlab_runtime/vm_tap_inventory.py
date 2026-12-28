@@ -9,11 +9,12 @@ from copy import deepcopy
 import json
 import os
 import subprocess
+import threading
 
 from .libvirt_account_runner import open_resource
 from .libvirt_account_worker import ENVIRONMENT, binary_proof
 from .manifest import Conflict
-from .vm_bundle import unique_pairs
+from .vm_bundle import metadata, unique_pairs
 from .vm_tap_device import context as namespace, request as tap_request
 from .vm_template import digest, fields, require
 
@@ -85,7 +86,19 @@ class TapInventory:
             and all(callable(fn) for fn in (read_context,run,opener)), 'pinned iproute2 inventory profile required')
         self.profile,self.context=deepcopy(profile),namespace(context)
         self.read_context,self.run,self.opener=read_context,run,opener
-        self._layout_snapshot=None
+        self._local=threading.local()
+
+    @property
+    def _layout_snapshot(self):
+        return getattr(self._local,'snapshot',None)
+
+    @_layout_snapshot.setter
+    def _layout_snapshot(self,value):
+        self._local.snapshot=value
+
+    def _binary_identity(self,fd):
+        require(list(metadata(os.fstat(fd)))==self.profile['identity'],
+                'original iproute2 inode/metadata changed')
 
     def _scope(self):
         if self.read_context()!=self.context:raise Conflict('original TAP inventory namespace changed')
@@ -99,24 +112,44 @@ class TapInventory:
 
     def _query(self, fd, arguments):
         require(arguments in (LINKS,NUMERIC), 'fixed readonly TAP query required')
-        self._scope();self._binary(fd)
+        self._scope();self._binary_identity(fd)
         result=self.run([self.profile['path'],*arguments],executable='/proc/self/fd/'+str(fd),
             pass_fds=(fd,),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
             env=deepcopy(ENVIRONMENT),cwd='/',close_fds=True,timeout=5,check=False)
-        self._scope();self._binary(fd)
+        self._scope();self._binary_identity(fd)
         require(type(result.returncode) is int and result.returncode==0 and result.stderr==b''
             and isinstance(result.stdout,bytes) and 0<len(result.stdout)<=MAX_OUTPUT,
             'complete bounded readonly iproute2 response required')
         try:return json.loads(result.stdout,object_pairs_hook=unique_pairs)
         except (UnicodeError,ValueError) as error:raise Conflict('invalid readonly iproute2 JSON') from error
 
-    def _fresh(self):
+    def _fresh(self, *, name=None):
         self._scope()
         with self.opener(self.profile['path']) as fd:
+            # Authenticate this pinned executable once at each end of the
+            # three-query observation, retaining metadata checks per query.
+            self._binary(fd)
             before=self._query(fd,NUMERIC);links=self._query(fd,LINKS);after=self._query(fd,NUMERIC)
-            value=correlate(links,before,after);self._scope();self._binary(fd)
+            if name is not None:
+                # Validate the complete replies, but correlate only this owned
+                # endpoint. An unrelated VD can create its own reserved TAP
+                # between dumps without invalidating this pinned link.
+                full=indexed(links);first=numeric(before);last=numeric(after)
+                links=[full[name]] if name in full else []
+                before=[first[name]] if name in first else []
+                after=[last[name]] if name in last else []
+                if not links:
+                    require(not before and not after,'original TAP changed during inventory')
+            value=correlate(links,before,after) if links or name is None else []
+            self._scope();self._binary(fd)
         self._scope()
         return value
+
+    def link(self,name):
+        require(isinstance(name,str) and 0<len(name.encode())<=15
+                and not any(char in name for char in ('\0','/')),
+                'original TAP name required')
+        return self._fresh(name=name)
 
     def __call__(self):
         self._scope()

@@ -100,12 +100,11 @@ class VMQEMUCreation:
 
     def read_original(self,value):
         """Completed immutable receipt only: no new query or kernel correlation."""
-        with self.journal.execution_lock:
-            self._guard(value)
-            return self._verify(value,self._read(value))
+        self._guard(value)
+        return self._verify(value,self._read(value))
 
     def __call__(self,value,domain):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(value['birth']):
             require(domain.UUIDString()==value['birth']['uuid'], 'original start response domain differs')
             domain=self._guard(value)
             prior=self.journal.db.execute('SELECT 1 FROM vm_qemu_process_creations WHERE boot_source_id=?',
