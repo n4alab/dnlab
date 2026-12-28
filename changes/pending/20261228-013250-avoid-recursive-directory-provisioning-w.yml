@@ -1,0 +1,15 @@
+id: 20261228-013250-avoid-recursive-directory-provisioning-w
+type: change
+title: Avoid recursive directory provisioning window admission
+description: Keep directory intent updates local and qualify allocation after the
+  durable checkpoint. The lower file window rechecks original lineage, parent, context,
+  unstarted definition and lab fences without recursively invoking its own complete
+  mutation admission and window observer.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

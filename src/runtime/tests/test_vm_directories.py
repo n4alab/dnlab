@@ -11,7 +11,7 @@ from dnlab_runtime.journal import Journal
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
 from dnlab_runtime.libvirt_install_files import InstallationFiles
 from dnlab_runtime.libvirt_xml import OWNER_NS, render_domain
-from dnlab_runtime.manifest import Conflict, fingerprint
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from dnlab_runtime.vm_directories import VMDirectories
 from dnlab_runtime.vm_template import TemplateError
@@ -182,6 +182,28 @@ def test_fence_after_directory_checkpoint_preserves_pending_and_blocks_mkdir(dir
     put_barrier(definitions.journal,birth['lab_id'],barrier)
     ready = driver.recover(operation)
     assert ready['phase'] == 'ready' and state['creates'] == 1 and state['recovers'] == 0
+
+
+@pytest.mark.parametrize('fault',['context','fence','definition','nonce'])
+def test_file_window_rechecks_changed_authority_after_observing_agreement(directories,monkeypatch,fault):
+    driver,definitions,birth,state,_,_=directories;operation=birth['creator_operation_id']
+    value=driver.prepare(operation);value['phase']='creating';driver._save(value)
+    original=driver.window.observe
+    def changed():
+        receipt=original()
+        if fault=='context':state['context']['namespaces']['mnt']['inode']+=1
+        elif fault=='nonce':
+            current=driver.read(operation);current['nonce']='c'*32;driver._save(current)
+        else:
+            with driver.journal.transaction():
+                if fault=='fence':install_fence(driver.journal,'held')
+                elif fault=='definition':
+                    current=definitions.read(operation);current['phase']='defined'
+                    definitions._save(operation,current)
+        return receipt
+    monkeypatch.setattr(driver.window,'observe',changed)
+    with pytest.raises(RuntimeErrorBase):driver._file_window(operation).verify(driver._item(value),operation)
+    assert state['creates']==state['recovers']==0 and driver.read(operation)['phase']=='creating'
 
 
 def test_recovery_does_not_start_a_prepared_directory_operation(directories):

@@ -152,7 +152,6 @@ class VMDirectories:
             value = dict(id=operation,birth=deepcopy(definition['birth']),definition_sha256=definition['request_fingerprint'],
                 root=self.root,parent=self.parent,window_sha256=self.window.sha256,spec=self._plan(definition),
                 nonce=uuid.uuid4().hex,phase='prepared',proof=None)
-            self._check(value,mutate=True)
             with self.journal.transaction():
                 self._check(value,mutate=True)
                 self.journal.db.execute('INSERT INTO vm_directory_intents VALUES(?,?,?,?,?)',
@@ -160,9 +159,23 @@ class VMDirectories:
             return self.read(operation)
 
     def _file_window(self, operation):
+        original=self.read(operation)
         def observe():
-            self._check(self.read(operation),mutate=True)
-            return self.window.observe()
+            value=self.read(operation);definition=self.definitions.read(operation)
+            require(value==original, 'original directory creation intent changed')
+            self.definitions._fence(definition)
+            # The lower file adapter owns the original inode, marker and
+            # mkdir/durability ordering. Its window callback needs current
+            # parent/context, original intent and fences, not recursive
+            # mutation admission with two more window observations inside it.
+            receipt=self.window.observe()
+            self._check(value,mutate=False)
+            require(definition['phase']=='prepared' and definition.get('creation_ack') is None
+                    and definition.get('boot') is None and self.definitions.read(operation)==definition
+                    and self.read(operation)==original,
+                    'VM directory creation must precede any domain definition/start')
+            self.definitions._fence(definition)
+            return receipt
         return ProvisioningWindow(self.window.receipt,observe)
 
     def observe(self, operation):
@@ -177,10 +190,11 @@ class VMDirectories:
             if value['phase']=='ready':return self.observe(operation)
             if recover and value['phase']=='prepared':raise Conflict('no original VM directory creation requested')
             if value['phase']=='creating' and not recover:raise Conflict('original VM directory requires explicit recovery')
-            self._check(value,mutate=True)
             create = value['phase']=='prepared'
             if create:
+                self.definitions._fence(self.definitions.read(operation))
                 value['phase']='creating';self._save(value);self._check(value,mutate=True)
+            else:self._check(value,mutate=True)
             window = self._file_window(operation)
             if not create:
                 requested = self.files.directory_requested(self._item(value),operation)
