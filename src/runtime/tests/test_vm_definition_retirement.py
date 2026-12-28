@@ -221,3 +221,46 @@ def test_unqualified_normalization_can_retire_only_the_recorded_original_respons
     retire.prepare('retire',birth['creator_operation_id'])
     assert retire.apply('retire')['phase']=='retired'
     assert state['calls'].count(('define',))==state['calls'].count(('undefine',))==1
+
+
+def test_never_defined_prepared_owner_retires_without_creating_or_undefining_domain(definition):
+    driver,birth,_,state,_,_=definition;op=birth['creator_operation_id']
+    original=driver.read(op);retire=UnstartedDefinitionRetirement(driver)
+    value=retire.prepare('retire-prepared',op)
+    assert value['definition']==original and value['call_ack'] is None
+    result=retire.apply('retire-prepared')
+    assert result['phase']=='retired' and result['proof']['never_defined'] is True
+    assert result['proof']['never_started'] is True and result['proof']['undefine_response'] is None
+    assert result['definition']['creation_ack'] is None and result['definition']['ack'] is None
+    assert driver.read(op)['phase']=='retired' and not state['domains']
+    assert ('define',) not in state['calls'] and ('undefine',) not in state['calls']
+    assert retire.apply('retire-prepared')==result
+
+
+@pytest.mark.parametrize('fault',['uuid','name','uncertain-define','closed','lookup-error'])
+def test_prepared_retirement_rejects_foreign_or_uncertain_state_without_effect(definition,fault):
+    from types import SimpleNamespace
+    from xml.etree import ElementTree as ET
+    from test_vm_definition_fences import install_fence
+    driver,birth,xml,state,_,_=definition;op=birth['creator_operation_id'];retire=UnstartedDefinitionRetirement(driver)
+    if fault in ('uuid','name'):
+        state['domains'][birth['uuid'] if fault=='uuid' else 'foreign']=SimpleNamespace(name=lambda:ET.fromstring(xml).findtext('name'))
+    elif fault=='lookup-error':state['lookup_error']=99
+    else:
+        with driver.journal.transaction():
+            if fault=='closed':install_fence(driver.journal,'closed')
+            else:
+                value=driver.read(op);value['phase']='define_requested';driver._save(op,value)
+    original=driver.read(op)
+    with pytest.raises(RuntimeErrorBase):retire.prepare('retire-prepared',op)
+    assert driver.read(op)==original
+    assert ('define',) not in state['calls'] and ('undefine',) not in state['calls']
+    assert driver.journal.db.execute('SELECT count(*) FROM vm_definition_retirements').fetchone()[0]==0
+
+
+def test_never_defined_retirement_cannot_fabricate_an_undefine_acknowledgement(definition):
+    driver,birth,_,_,_,_=definition;retire=UnstartedDefinitionRetirement(driver)
+    retire.prepare('retire-prepared',birth['creator_operation_id']);value=retire.apply('retire-prepared')
+    value['call_ack']={'return_code':0};value['proof']['undefine_response']={'return_code':0}
+    with driver.journal.transaction():retire._save(value)
+    with pytest.raises(Conflict,match='cannot have an undefine response'):retire.read('retire-prepared')

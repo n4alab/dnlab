@@ -1,0 +1,15 @@
+id: 20261228-201702-retire-original-vm-reservations-before-n
+type: internal
+title: Retire original VM reservations before native definition
+description: Extend the existing unstarted definition retirement to an authenticated
+  prepared never-defined owner, verifying UUID and name absence and preserving null
+  create/undefine acknowledgements. Existing per-VD exclusion prevents concurrent
+  initial provisioning; resource retirement remains separately qualified.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

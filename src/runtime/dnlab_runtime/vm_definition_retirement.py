@@ -34,8 +34,10 @@ class UnstartedDefinitionRetirement:
                 or value['definition'].get('retirement') is not None):
             raise Conflict('original never-started retirement differs')
         self._validate_history(value)
-        creation_acknowledgement(value['definition'])
+        if not self._never_defined(value['definition']):creation_acknowledgement(value['definition'])
         if value['call_ack'] not in (None, {'return_code':0}):raise Conflict('original undefine response differs')
+        if self._never_defined(value['definition']) and value['call_ack'] is not None:
+            raise Conflict('never-defined reservation cannot have an undefine response')
         if value['phase'] == 'prepared' and value['call_ack'] is not None:
             raise Conflict('unexpected early undefine response')
         if value['phase'] == 'retired':
@@ -54,7 +56,15 @@ class UnstartedDefinitionRetirement:
         if 'boot' in original:raise Conflict('boot history requires qualified VM shutdown before retirement')
         return {}
 
-    def _proof_history(self, value):return dict(never_started=True)
+    @staticmethod
+    def _never_defined(original):
+        return (original['phase']=='prepared' and original.get('creation_ack') is None
+                and original.get('ack') is None and 'boot' not in original and 'boot_history' not in original)
+
+    def _proof_history(self, value):
+        proof=dict(never_started=True)
+        if self._never_defined(value['definition']):proof['never_defined']=True
+        return proof
 
     def _save(self, value):
         self.journal.db.execute('UPDATE vm_definition_retirements SET payload=?,fingerprint=? WHERE id=?',
@@ -111,7 +121,17 @@ class UnstartedDefinitionRetirement:
     def _observed_domain(self, value, *, held=True, absence=False):
         current = self._source(value, held=held)
         self._session(current)
-        original = value['definition']; ack = creation_acknowledgement(original)
+        original = value['definition']
+        if self._never_defined(original):
+            # Prepared precedes the durable define_requested boundary. Retire
+            # that reservation only after original UUID/name absence, without
+            # manufacturing a define acknowledgement or issuing undefine.
+            identity=dict(uuid=original['birth']['uuid'],name=ET.fromstring(original['xml']).findtext('name'))
+            self._absent(self.definitions.connection,identity)
+            self._source(value,held=held)
+            self._absent(self.definitions.connection,identity)
+            return None
+        ack = creation_acknowledgement(original)
         connection = self.definitions.connection
         try:domain = connection.lookupByUUIDString(ack['uuid'])
         except Exception as error:
@@ -142,7 +162,7 @@ class UnstartedDefinitionRetirement:
 
     def prepare(self, operation, definition_id):
         identifier(operation, 'definition retirement operation_id')
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(definition_id)['birth']), self.journal.execution_lock:
             row = self.journal.db.execute('SELECT id FROM vm_definition_retirements WHERE id=? OR definition_id=?',
                 (operation, definition_id)).fetchone()
             if row is not None:
@@ -153,9 +173,9 @@ class UnstartedDefinitionRetirement:
                 return value
             original = self.definitions.read(definition_id)
             if (original.get('retirement') is not None
-                    or original['phase'] not in ('defined','define_requested','recovery_required')):
+                    or original['phase'] not in ('prepared','defined','define_requested','recovery_required')):
                 raise Conflict('only an original acknowledged never-started definition can retire')
-            creation_acknowledgement(original)
+            if not self._never_defined(original):creation_acknowledgement(original)
             value = dict(id=operation,birth=deepcopy(original['birth']),definition=original,definition_sha256=fingerprint(original),
                          phase='prepared',call_ack=None,proof=None,**self._history(original))
             self._domain(value, held=False)
@@ -189,11 +209,12 @@ class UnstartedDefinitionRetirement:
         return self.read(value['id'])
 
     def apply(self, operation):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.read(operation)['birth']), self.journal.execution_lock:
             value = self.read(operation)
             if value['phase'] == 'retired':
                 if self._domain(value, absence=True) is not None:raise Conflict('retired definition reappeared')
                 return value
+            if self._never_defined(value['definition']):return self._finish(value)
             if value['phase'] == 'undefine_requested':return self._finish(value)
             self._domain(value)
             with self.journal.transaction():
