@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 import json
 import os
+import re
 import subprocess
 import threading
 
@@ -18,6 +19,7 @@ from .vm_bundle import metadata, unique_pairs
 from .vm_tap_device import context as namespace, request as tap_request
 from .vm_template import digest, fields, require
 
+NET='/sys/class/net'
 MAX_OUTPUT=4*1024*1024
 LINKS=('-j','-d','link','show')
 NUMERIC=('-j','tuntap','show')
@@ -119,37 +121,86 @@ class TapInventory:
         self._scope();self._binary_identity(fd)
         require(type(result.returncode) is int and result.returncode==0 and result.stderr==b''
             and isinstance(result.stdout,bytes) and 0<len(result.stdout)<=MAX_OUTPUT,
-            'complete bounded readonly iproute2 response required')
+            'complete bounded readonly iproute2 response required: '+json.dumps(dict(
+                query=list(arguments),exit_code=result.returncode,
+                stderr=result.stderr.decode('utf8','replace')[:512] if isinstance(result.stderr,bytes) else 'invalid stderr',
+                stdout_bytes=len(result.stdout) if isinstance(result.stdout,bytes) else None),sort_keys=True))
         try:return json.loads(result.stdout,object_pairs_hook=unique_pairs)
         except (UnicodeError,ValueError) as error:raise Conflict('invalid readonly iproute2 JSON') from error
 
-    def _fresh(self, *, name=None):
+    def _fresh(self):
         self._scope()
         with self.opener(self.profile['path']) as fd:
             # Authenticate this pinned executable once at each end of the
             # three-query observation, retaining metadata checks per query.
             self._binary(fd)
             before=self._query(fd,NUMERIC);links=self._query(fd,LINKS);after=self._query(fd,NUMERIC)
-            if name is not None:
-                # Validate the complete replies, but correlate only this owned
-                # endpoint. An unrelated VD can create its own reserved TAP
-                # between dumps without invalidating this pinned link.
-                full=indexed(links);first=numeric(before);last=numeric(after)
-                links=[full[name]] if name in full else []
-                before=[first[name]] if name in first else []
-                after=[last[name]] if name in last else []
-                if not links:
-                    require(not before and not after,'original TAP changed during inventory')
-            value=correlate(links,before,after) if links or name is None else []
+            value=correlate(links,before,after)
             self._scope();self._binary(fd)
         self._scope()
         return value
 
+    @staticmethod
+    def _sysfs_link(fd,name):
+        def read(field,*,optional=False):
+            try:child=os.open(field,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=fd)
+            except FileNotFoundError:
+                if optional:return None
+                raise
+            try:
+                raw=os.read(child,4097)
+                require(len(raw)<=4096 and b'\0' not in raw,'bounded original TAP kernel attribute required')
+                return raw.decode('utf8').strip()
+            finally:os.close(child)
+        def number(field,*,base=10):
+            try:return int(read(field),base)
+            except (ValueError,TypeError) as error:raise Conflict('invalid original TAP kernel number') from error
+        flags=number('flags',base=16);index=number('ifindex');mtu=number('mtu')
+        require(index>0 and 68<=mtu<=65535 and flags>=0,'original TAP kernel link fields required')
+        result=dict(ifname=name,ifindex=index,address=read('address'),mtu=mtu,
+                    ifalias=read('ifalias'),flags=[label for bit,label in
+                    ((1,'UP'),(2,'BROADCAST'),(8,'LOOPBACK'),(16,'POINTOPOINT'),
+                     (64,'RUNNING'),(128,'NOARP'),(256,'PROMISC'),(512,'ALLMULTI'),
+                     (4096,'MULTICAST'),(65536,'LOWER_UP'),(131072,'DORMANT')) if flags&bit])
+        try:master=os.open('master',os.O_PATH|os.O_DIRECTORY|os.O_CLOEXEC,dir_fd=fd)
+        except FileNotFoundError:pass
+        else:
+            try:
+                child=os.open('ifindex',os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=master)
+                try:result['master']=int(os.read(child,32))
+                finally:os.close(child)
+            finally:os.close(master)
+        raw=read('tun_flags',optional=True)
+        if raw is not None:
+            try:tun=int(raw,16)
+            except ValueError as error:raise Conflict('invalid original TUN kernel flags') from error
+            require(tun&3 in (1,2),'original TUN kernel type required')
+            data=dict(type='tap' if tun&2 else 'tun',pi=not bool(tun&0x1000),
+                      vnet_hdr=bool(tun&0x4000),multi_queue=bool(tun&0x100),persist=bool(tun&0x800))
+            for field,key in (('owner','user'),('group','group')):
+                value=number(field)
+                require(-1<=value<2**32-1,'original numeric TUN credential required')
+                if value!=-1:data[key]=value
+            result['linkinfo']=dict(info_kind='tun',info_data=data)
+        return result
+
     def link(self,name):
-        require(isinstance(name,str) and 0<len(name.encode())<=15
-                and not any(char in name for char in ('\0','/')),
+        # Ownership is a local kernel observation, not a sysfs enumeration by
+        # iproute2 that can fail while an unrelated ephemeral TAP disappears.
+        require(isinstance(name,str) and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}',name),
                 'original TAP name required')
-        return self._fresh(name=name)
+        self._scope();path=NET+'/'+name
+        try:fd=os.open(path,os.O_PATH|os.O_DIRECTORY|os.O_CLOEXEC)
+        except FileNotFoundError:
+            self._scope();return []
+        try:
+            info=os.fstat(fd);identity=(info.st_dev,info.st_ino)
+            value=self._sysfs_link(fd,name)
+            require(self._sysfs_link(fd,name)==value,'original TAP kernel attributes changed during observation')
+            visible=os.stat(path)
+            require(identity==(visible.st_dev,visible.st_ino),'original TAP kernel path replaced')
+            self._scope();return [value]
+        finally:os.close(fd)
 
     def __call__(self):
         self._scope()

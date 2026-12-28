@@ -1,0 +1,15 @@
+id: 20261228-201047-observe-owned-taps-directly-and-tolerate
+type: internal
+title: Observe owned TAPs directly and tolerate transient inherited locks
+description: Read original namespace-bound TAP attributes through pinned sysfs descriptors
+  instead of enumerating unrelated ephemeral devices. Bound native flock acquisition
+  across concurrent fork/exec while retaining rejection of an actual foreign holder;
+  preserve exact iproute transport failure diagnostics.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

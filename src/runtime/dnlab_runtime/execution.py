@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import threading
+import time
 
 from .manifest import Conflict
 
@@ -27,8 +28,18 @@ class Gate:
                     info=os.fstat(fd)
                     if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
                         raise Conflict('runtime execution lock ownership differs')
-                    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    except BlockingIOError:raise ExecutionBusy('another runtime process is executing an operation') from None
+                    # A concurrent native fork can temporarily inherit another
+                    # thread's previous open-file description until close/exec.
+                    # Wait only for lock availability, never infer ownership or
+                    # authorize an effect without acquiring the native flock.
+                    deadline=time.monotonic()+0.1
+                    while True:
+                        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                        except BlockingIOError:
+                            remaining=deadline-time.monotonic()
+                            if remaining<=0:
+                                raise ExecutionBusy('another runtime process is executing an operation') from None
+                            time.sleep(min(0.001,remaining))
                 except BaseException:os.close(fd);raise
                 self.local.fd=fd;self.fd=fd
             self.local.depth=depth+1

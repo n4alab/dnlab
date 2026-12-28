@@ -206,19 +206,52 @@ def test_layout_observations_are_local_to_each_thread(transport,dump,monkeypatch
     assert source._layout_snapshot is None
 
 
-def test_owned_link_observation_ignores_only_unrelated_tap_changes(transport,dump):
-    source,state,_,_=transport;links,rows=deepcopy(dump)
-    other=deepcopy(links[0]);other.update(ifname='unrelated',ifindex=99)
-    numeric=deepcopy(rows[0]);numeric['ifname']='unrelated'
-    state['responses']=[rows,links+[other],rows+[numeric]]
-    assert source.link('dtp-test')[0]['ifindex']==40
+
+@pytest.fixture
+def sysfs(transport,tmp_path,monkeypatch):
+    source,state,_,_=transport;root=tmp_path/'net';root.mkdir();link=root/'dtp-test';link.mkdir()
+    attrs=dict(ifindex='40',address='02:00:00:00:00:fe',mtu='1500',ifalias='dnlab-vm:original',
+               flags='0x1002',tun_flags='0x5802',owner='1001',group='1002')
+    for key,value in attrs.items():(link/key).write_text(value+'\n')
+    monkeypatch.setattr(inventory,'NET',str(root))
+    return source,state,root,link,attrs
 
 
-@pytest.mark.parametrize('fault',['owner','missing','foreign-index'])
-def test_owned_link_observation_keeps_original_endpoint_checks(transport,dump,fault):
-    source,state,_,_=transport;links,rows=deepcopy(dump);after=deepcopy(rows)
-    if fault=='owner':after[0]['user']+=1
-    elif fault=='missing':links=[dict(ifname='lo',ifindex=1)]
-    else:links[0]['ifindex']=False
-    state['responses']=[rows,links,after]
+def test_owned_kernel_link_does_not_enumerate_or_execute_iproute(sysfs):
+    source,state,root,_,_=sysfs
+    (root/'unrelated-disappearing-link').mkdir()
+    row=source.link('dtp-test')[0]
+    assert row['ifindex']==40 and row['ifalias']=='dnlab-vm:original'
+    assert row['linkinfo']['info_data']==dict(type='tap',pi=False,vnet_hdr=True,multi_queue=False,persist=True,user=1001,group=1002)
+    assert source.link('absent')==[] and state['calls']==[]
+
+
+@pytest.mark.parametrize('fault',['owner','flags','inode','number','namespace'])
+def test_owned_kernel_link_rejects_changed_or_invalid_original(sysfs,monkeypatch,fault):
+    source,state,root,link,attrs=sysfs;observe=source._sysfs_link;calls=[]
+    def read(fd,name):
+        result=observe(fd,name)
+        if not calls:
+            calls.append(True)
+            if fault=='inode':
+                link.rename(root/'original');link.mkdir()
+                for key,value in attrs.items():(link/key).write_text(value+'\n')
+            elif fault=='namespace':state['scope']['inode']+=1
+            else:(link/({'flags':'tun_flags','number':'ifindex'}.get(fault,fault))).write_text(
+                {'owner':'1003','flags':'0x1802','number':'invalid'}[fault]+'\n')
+        return result
+    monkeypatch.setattr(source,'_sysfs_link',read)
     with pytest.raises(RuntimeErrorBase):source.link('dtp-test')
+    assert state['calls']==[]
+
+
+def test_foreign_non_tun_link_is_visible_and_never_adopted(sysfs):
+    source,_,_,link,_=sysfs;(link/'tun_flags').unlink()
+    value=source.link('dtp-test')
+    assert len(value)==1 and value[0].get('linkinfo',{}).get('info_kind') is None
+
+
+def test_failed_transport_preserves_actual_exit_and_error_diagnostics(transport):
+    source,state,_,_=transport;state['exit']=1;state['stderr']=b'Failed to get interface information'
+    with pytest.raises(RuntimeErrorBase,match='Failed to get interface information') as error:source()
+    assert '"exit_code": 1' in str(error.value) and '"stdout_bytes":' in str(error.value)
