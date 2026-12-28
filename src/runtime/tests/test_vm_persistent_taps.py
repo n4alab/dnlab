@@ -151,6 +151,31 @@ def test_kernel_indices_are_claimed_at_birth_and_host_admits_allocation_once(per
     assert e.taps.apply(e.operation)==retained and e.state['creates']==len(e.requests)
 
 
+def test_allocation_admission_does_not_hold_unrelated_resource_gate(persistent,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests)
+    entered=threading.Event();proceed=threading.Event();preflight=e.taps.preflight
+    kernel_create=e.kernel.create;gate=e.taps.journal.execution_lock
+    def admission(value):
+        assert not getattr(gate.local,'depth',0)
+        entered.set();assert proceed.wait(timeout=5)
+        return preflight(value)
+    def create(*args,**kwargs):
+        assert getattr(gate.local,'depth',0)>0
+        return kernel_create(*args,**kwargs)
+    def unrelated():
+        with gate:return True
+    monkeypatch.setattr(e.taps,'preflight',admission);monkeypatch.setattr(e.kernel,'create',create)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first=pool.submit(e.taps.apply,e.operation)
+        try:
+            assert entered.wait(timeout=5)
+            assert pool.submit(unrelated).result(timeout=2)
+        finally:proceed.set()
+        assert first.result(timeout=10)['phase']=='retained'
+
+
 @pytest.mark.parametrize('changed',['boot_id','inode','device',None])
 def test_index_claim_is_scoped_to_original_boot_and_namespace(persistent,changed):
     from dnlab_runtime.vm_taps import _claim_index

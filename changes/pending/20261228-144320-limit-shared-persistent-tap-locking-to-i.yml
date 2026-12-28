@@ -1,0 +1,15 @@
+id: 20261228-144320-limit-shared-persistent-tap-locking-to-i
+type: internal
+title: Limit shared persistent TAP locking to individual kernel mutations
+description: Keep each VM TAP operation exclusive with its existing workload gate
+  while allowing unrelated admission between individual kernel creations. Preserve
+  fresh lab fences, resource reservations and transactional ifindex claims at every
+  mutation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -584,39 +584,46 @@ class PersistentVMTaps(VMTaps):
             return self.read(operation)
 
     def apply(self, operation):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation)['birth']):
             value=self.read(operation)
             if value['phase']=='retained':return self.observe(operation)
             definition=self._host(value,mutating=True)
             require(self._allocation_allowed(definition),
                     'persistent TAP allocation requires initial boot or explicit unarmed host restore')
             for index in range(len(value['items'])):
-                item=value['items'][index]
-                if item['phase']=='retained':continue
-                require(item['phase']=='prepared', 'uncertain persistent TAP creation; preserve original intent')
-                with self.journal.transaction():
-                    self._local(value);value['phase']='creating';item['phase']='requested';self._save(value)
-                def record(progress):
+                # Reservations and this VD's operation are already exclusive.
+                # Only one kernel mutation and its original claims share the
+                # common lab-fence gate, not admission or all nine interfaces.
+                with self.journal.execution_lock:
+                    definition=self._local(value)
+                    require(self._allocation_allowed(definition),
+                            'persistent TAP allocation no longer allowed')
+                    item=value['items'][index]
+                    if item['phase']=='retained':continue
+                    require(item['phase']=='prepared', 'uncertain persistent TAP creation; preserve original intent')
                     with self.journal.transaction():
-                        self._local(value)
-                        phases=('opened','create_requested','created','persistent_requested','persistent','alias_requested')
-                        next_phase=phases[0] if not item['progress'] else phases[phases.index(item['progress'])+1]
-                        require(progress['phase']==next_phase, 'original persistent TAP progress differs')
-                        if progress['phase']=='created':
-                            require(progress['request']==item['spec']['tap'] and progress['context']==value['context'],
-                                    'original persistent TAP creator differs')
-                            _claim_index(self.journal,progress['proof']['link']['ifindex'],operation,
-                                         item['spec']['tap']['name'],value['context'])
-                            item['birth']=dict(kernel=deepcopy(progress['proof']),
-                                               kernel_identity=deepcopy(progress['kernel_identity']))
-                        item['progress']=progress['phase'];self._save(value)
-                proof=self.kernel.create(item['spec']['tap'],value['context'],uid=item['spec']['uid'],
-                    gid=item['spec']['gid'],alias=self._alias(value,item),record=record)
-                self._ready(value,item,proof);self.kernel.observe(item['spec']['tap'],value['context'],proof)
-                with self.journal.transaction():
-                    self._local(value);item.update(phase='retained',proof=deepcopy(proof))
-                    if index==len(value['items'])-1:value['phase']='retained'
-                    self._save(value)
+                        self._local(value);value['phase']='creating';item['phase']='requested';self._save(value)
+                    def record(progress):
+                        with self.journal.transaction():
+                            self._local(value)
+                            phases=('opened','create_requested','created','persistent_requested','persistent','alias_requested')
+                            next_phase=phases[0] if not item['progress'] else phases[phases.index(item['progress'])+1]
+                            require(progress['phase']==next_phase, 'original persistent TAP progress differs')
+                            if progress['phase']=='created':
+                                require(progress['request']==item['spec']['tap'] and progress['context']==value['context'],
+                                        'original persistent TAP creator differs')
+                                _claim_index(self.journal,progress['proof']['link']['ifindex'],operation,
+                                             item['spec']['tap']['name'],value['context'])
+                                item['birth']=dict(kernel=deepcopy(progress['proof']),
+                                                   kernel_identity=deepcopy(progress['kernel_identity']))
+                            item['progress']=progress['phase'];self._save(value)
+                    proof=self.kernel.create(item['spec']['tap'],value['context'],uid=item['spec']['uid'],
+                        gid=item['spec']['gid'],alias=self._alias(value,item),record=record)
+                    self._ready(value,item,proof);self.kernel.observe(item['spec']['tap'],value['context'],proof)
+                    with self.journal.transaction():
+                        self._local(value);item.update(phase='retained',proof=deepcopy(proof))
+                        if index==len(value['items'])-1:value['phase']='retained'
+                        self._save(value)
             return self.observe(operation)
 
     def observe(self, operation):
