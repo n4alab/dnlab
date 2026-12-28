@@ -89,7 +89,13 @@ class EphemeralTap:
             context=deepcopy(self.context),proof=deepcopy(proof)))
 
     def _links(self):
-        self._scope();links = self.inventory();self._scope()
+        self._scope()
+        selected=getattr(self.inventory,'link',None)
+        # Kernel-assigned indices need only this reserved name. Explicit-index
+        # callers still require the complete name-or-index collision check.
+        links=(selected(self.spec['name']) if self.spec['ifindex'] is None and callable(selected)
+               else self.inventory())
+        self._scope()
         require(type(links) is list and all(type(link) is dict and type(link.get('ifindex')) is int
             and isinstance(link.get('ifname'),str) for link in links), 'complete typed TAP link inventory required')
         return [link for link in links if link['ifname'] == self.spec['name'] or link['ifindex'] == self._assigned_ifindex]

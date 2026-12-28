@@ -97,8 +97,9 @@ def persistent_case(definition):
     scope=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=12345)
     state=dict(scope=deepcopy(scope),writer=False,admissions=0,creates=0,links={},lost=False,deletes=0,lost_delete=False)
     class Kernel:
-        def create(self,spec,context,*,uid,gid,alias,record):
-            state['creates']+=1;index=500+state['creates']
+        def create(self,spec,context,*,uid,gid,alias,record,mutation):
+            with mutation():state['creates']+=1
+            index=500+state['creates']
             kernel=dict(context=deepcopy(context),request_sha256=fingerprint(spec),
                         link=dict(ifname=spec['name'],ifindex=index))
             identity=dict(device=53,inode=index+1000)
@@ -110,7 +111,7 @@ def persistent_case(definition):
                 birth_sha256=fingerprint(kernel),uid=uid,gid=gid,alias=alias,
                 link=dict(ifname=spec['name'],ifindex=index,alias=alias,
                           tun=dict(user=uid,group=gid,persist=True)))
-            state['links'][spec['name']]=deepcopy(proof)
+            with mutation():state['links'][spec['name']]=deepcopy(proof)
             if state['lost']:raise OSError('lost persistent creation reply')
             return proof
         def observe(self,spec,context,proof):
@@ -162,7 +163,8 @@ def test_allocation_admission_does_not_hold_unrelated_resource_gate(persistent,m
         entered.set();assert proceed.wait(timeout=5)
         return preflight(value)
     def create(*args,**kwargs):
-        assert getattr(gate.local,'depth',0)>0
+        assert not getattr(gate.local,'depth',0)
+        assert callable(kwargs['mutation'])
         return kernel_create(*args,**kwargs)
     def unrelated():
         with gate:return True
@@ -389,3 +391,17 @@ def test_running_definition_does_not_authorize_replacement_persistent_taps(persi
     e=persistent;value=e.definitions.read(e.operation)
     value['phase']='defined';value['boot']=dict(phase='running')
     assert e.taps._allocation_allowed(value) is False
+
+
+def test_fence_changed_after_tap_metadata_blocks_first_kernel_effect(persistent,monkeypatch):
+    from test_vm_definition_fences import install_fence
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);create=e.kernel.create
+    def after_checkpoint(*args,**kwargs):
+        value=e.taps.read(e.operation)
+        assert value['phase']=='creating' and value['items'][0]['phase']=='requested'
+        with e.definitions.journal.transaction():install_fence(e.definitions.journal,'closed')
+        return create(*args,**kwargs)
+    monkeypatch.setattr(e.kernel,'create',after_checkpoint)
+    with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)
+    assert e.state['creates']==0 and not e.state['links']
+    assert e.taps.read(e.operation)['phase']=='creating'

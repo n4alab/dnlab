@@ -92,7 +92,7 @@ class LibvirtCreationEvents:
     def _request(anchor):return dict(**deepcopy(anchor['query']),creation_sha256=fingerprint(anchor))
 
     def request(self,value,domain):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(value['birth']):
             require(domain.UUIDString()==value['birth']['uuid'], 'original start response UUID differs')
             source=self.source._drain(value['boot']['source_id']);deadline=self.source.clock()+self.source.timeout
             while source['initial']['started'] is None:
@@ -119,7 +119,7 @@ class LibvirtCreationEvents:
 
     def preflight(self,request):
         """Observe the original anchor; never create one while checking QMP."""
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(request['birth']):
             source=self.source._drain(request['source_id']);anchor=self._read(source)
             require(self._request(anchor)==request, 'QMP request differs from the original creation event anchor')
             value=self.source._definition(source)

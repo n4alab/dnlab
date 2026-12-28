@@ -5,7 +5,7 @@ cannot be replaced from a matching interface. Release only removes persistence
 on this same descriptor; explicit post-close observation confirms absence.
 """
 from copy import deepcopy
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import json
 import fcntl
 import os
@@ -14,7 +14,7 @@ import stat
 import struct
 
 from .manifest import Conflict,canonical,fingerprint,identifier
-from .vm_tap_device import EphemeralTap
+from .vm_tap_device import EphemeralTap, TUNSETIFF, TUNSETIFINDEX
 from .vm_template import require
 
 TUNSETPERSIST, TUNSETOWNER, TUNSETGROUP = 0x400454cb, 0x400454cc, 0x400454ce
@@ -123,11 +123,15 @@ class PersistentTapKernel:
             data,sender=stream.recvfrom(65536);acknowledgement(data,sender,sequence,port)
         self._scope(scope)
 
-    def create(self, spec, scope, *, uid, gid, alias, record):
+    def create(self, spec, scope, *, uid, gid, alias, record, mutation=nullcontext):
         require(spec['ifindex'] is None and isinstance(alias,str) and alias.startswith('dnlab-vm:')
-                and 0<len(alias.encode())<256 and '\0' not in alias and callable(record),
+                and 0<len(alias.encode())<256 and '\0' not in alias and callable(record) and callable(mutation),
                 'kernel-assigned TAP and explicit VM ownership marker required')
         identity=None;birth=None
+        def ioctl(fd,command,*arguments):
+            if command in (TUNSETIFF,TUNSETIFINDEX,*COMMANDS):
+                with mutation():return fcntl.ioctl(fd,command,*arguments)
+            return fcntl.ioctl(fd,command,*arguments)
         with ExitStack() as stack:
             def progress(value):
                 nonlocal identity,birth
@@ -137,7 +141,7 @@ class PersistentTapKernel:
                     value=dict(value,kernel_identity=deepcopy(identity))
                 record(value)
             with RetainedTapDevice(spec,scope,read_context=self.read_context,
-                                   inventory=self.inventory,record=progress) as device:
+                                   inventory=self.inventory,record=progress,ioctl=ioctl) as device:
                 device.create();persistent=device.persist_for_libvirt(uid=uid,gid=gid)
             # The creator is already closed: single-queue QEMU can now attach.
             record(dict(phase='alias_requested',alias=alias))
@@ -147,7 +151,7 @@ class PersistentTapKernel:
                 attr=struct.pack('=HH',size,20)+data+b'\0'*((-size)%4)
                 body=struct.pack('=BBHiII',socket.AF_UNSPEC,0,0,index,0,0)+attr
                 return struct.pack('=IHHII',16+len(body),16,5,sequence,port)+body
-            self._netlink(scope,packet)
+            with mutation():self._netlink(scope,packet)
             link=self._link(spec,scope)
             require(link['ifindex']==index and link.get('ifalias')==alias
                     and ownership(dict(flags=PERSIST,link=link))==[uid,gid,1],

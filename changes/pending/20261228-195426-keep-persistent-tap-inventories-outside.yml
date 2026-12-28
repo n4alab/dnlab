@@ -1,0 +1,14 @@
+id: 20261228-195426-keep-persistent-tap-inventories-outside
+type: internal
+title: Keep persistent TAP inventories outside the common mutation gate
+description: Use original per-VD reservations and Linux exclusive TAP creation while
+  serializing only actual mutable ioctl and alias effects with a fresh lab fence;
+  preserve durable birth records and namespace-scoped ifindex claims.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

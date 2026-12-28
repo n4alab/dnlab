@@ -116,7 +116,7 @@ class PausedCPUQuery:
 
     def read_completed(self,request):
         """Original receipt only; never issue a monitor command if it is absent."""
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(request['birth']):
             self._snapshot(request)
             row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE boot_source_id=?',
                                         (request['source_id'],)).fetchone()
@@ -138,7 +138,7 @@ class PausedCPUQuery:
             return deepcopy(value)
 
     def query(self,request):
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(request['birth']):
             self._snapshot(request)
             row=self.journal.db.execute('SELECT * FROM vm_qemu_cpu_queries WHERE boot_source_id=?',
                                         (request['source_id'],)).fetchone()
@@ -156,8 +156,9 @@ class PausedCPUQuery:
                 self.journal.db.execute('INSERT INTO vm_qemu_cpu_queries VALUES(?,?,?,?)',
                     (value['id'],request['source_id'],canonical(value),fingerprint(value)))
             try:
-                domain=self._snapshot(request)
-                raw=self.connection._call(self.sdk,'qemuMonitorCommand',domain._raw,COMMAND,0,mutate=True)
+                with self.journal.execution_lock:
+                    domain=self._snapshot(request)
+                    raw=self.connection._call(self.sdk,'qemuMonitorCommand',domain._raw,COMMAND,0,mutate=True)
                 require(isinstance(raw,str) and 0<len(raw)<=65536 and len(raw.encode())<=65536, 'bounded QMP response required')
                 value['reply_sha256']=hashlib.sha256(raw.encode()).hexdigest();self._save(value)
                 value['cpus']=cpu_threads(raw,request['expected_cpus'])

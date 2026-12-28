@@ -464,3 +464,13 @@ def test_owned_writer_observation_rejects_changed_original(census,fault):
         value=definitions.read(storage['id']);value['boot']=dict(phase='start_requested',process_record=None)
         with definitions.journal.transaction():definitions._save(storage['id'],value)
     with pytest.raises((Conflict,TemplateError)):driver.owner(storage)
+
+
+def test_original_writer_observation_allows_unrelated_shared_mutations(census,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    driver,storage,state,boot,definitions=census;record=boot()
+    def shared():
+        with definitions.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        state['observer_hook']=lambda:pool.submit(shared).result(timeout=2)
+        assert driver.owner(storage)==[record]

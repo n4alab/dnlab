@@ -1,0 +1,14 @@
+id: 20261228-195656-keep-original-qemu-observations-outside
+type: internal
+title: Keep original QEMU observations outside shared admission gates
+description: Observe original VM writers and completed QMP receipts under their owner
+  boundaries, keep shared feed reduction atomic and recheck source identity after
+  physical observation, and retain the common fence at the fixed QMP metadata effect.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

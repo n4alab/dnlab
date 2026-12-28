@@ -197,3 +197,26 @@ def test_cpu_qom_type_cannot_replace_target():
     value=cpu(0,901);value['qom-type']='host-x86_64-cpu';del value['target']
     with pytest.raises(RuntimeErrorBase,match='fields'):
         cpu_threads(json.dumps({'return':[value]}),1)
+
+
+def test_completed_cpu_receipt_read_does_not_hold_unrelated_shared_gate(query,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    e=query;completed=e.manager.query(e.request);snapshot=e.manager._snapshot
+    def shared():
+        with e.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def observe(request):
+            assert pool.submit(shared).result(timeout=2)
+            return snapshot(request)
+        monkeypatch.setattr(e.manager,'_snapshot',observe)
+        assert e.manager.read_completed(e.request)==completed
+    assert e.state['calls']==1
+
+
+def test_fixed_qmp_effect_still_holds_the_shared_mutation_gate(query,monkeypatch):
+    e=query;monitor=e.extension.qemuMonitorCommand
+    def effect(*args):
+        assert getattr(e.journal.execution_lock.local,'depth',0)>0
+        return monitor(*args)
+    monkeypatch.setattr(e.extension,'qemuMonitorCommand',effect)
+    assert e.manager.query(e.request)['phase']=='completed'

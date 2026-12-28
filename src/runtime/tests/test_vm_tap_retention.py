@@ -207,3 +207,40 @@ def test_uncertain_standard_batch_never_recreates_or_discards_persistent_tap(ker
     assert not state['fds']
     assert bool(state['links']) is (phase=='persistent')
     assert state['calls'].count(TUNSETIFF)==1
+
+
+def test_native_persistent_create_serializes_effects_not_inventory(kernel,monkeypatch):
+    from contextlib import contextmanager
+    import dnlab_runtime.vm_tap_retention as module
+    from dnlab_runtime.vm_tap_device import TUNSETIFINDEX
+    spec,scope,state,factory=kernel;spec=deepcopy(spec);spec['ifindex']=None
+    synthetic=factory(requested=spec);ioctl=synthetic.ioctl;depth=0;effects=[];reads=[]
+    @contextmanager
+    def mutation():
+        nonlocal depth
+        assert depth==0;depth=1
+        try:yield
+        finally:depth=0
+    def checked(fd,command,*arguments):
+        if command in (TUNSETIFF,TUNSETIFINDEX,*COMMANDS):
+            assert depth==1;effects.append(command)
+        else:assert depth==0
+        return ioctl(fd,command,*arguments)
+    def inventory():
+        assert depth==0;reads.append(True)
+        return deepcopy(list(state['links'].values()))
+    driver=module.PersistentTapKernel(inventory=inventory,read_context=lambda:deepcopy(scope))
+    @contextmanager
+    def pin(*args,**kwargs):yield dict(device=53,inode=800)
+    def alias(context,packet):
+        assert context==scope and depth==1;effects.append('alias')
+        state['links'][spec['name']]['ifalias']='dnlab-vm:original'
+    monkeypatch.setattr(driver,'pin',pin);monkeypatch.setattr(driver,'_netlink',alias)
+    monkeypatch.setattr(module.fcntl,'ioctl',checked)
+    progress=[]
+    proof=driver.create(spec,scope,uid=1001,gid=1002,alias='dnlab-vm:original',
+                        record=lambda value:progress.append(value['phase']),mutation=mutation)
+    assert effects==[TUNSETIFF,*COMMANDS,'alias'] and reads
+    assert progress==['opened','create_requested','created','persistent_requested','persistent','alias_requested']
+    assert proof['link']['ifindex']==12001 and proof['alias']=='dnlab-vm:original'
+    assert state['fds']=={} and proof['uid']==1001 and proof['gid']==1002

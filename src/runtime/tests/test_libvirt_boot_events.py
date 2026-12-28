@@ -310,3 +310,24 @@ def test_ordinary_native_resumed_before_started_is_bound_to_original_incarnation
         assert result['boot']['phase']=='running' and e.state['starts']==1 and e.state['resumes']==0
         source=e.source.read(result['boot']['source_id'])
         assert source['initial']==dict(resumed=1,started=2,paused=None)
+
+
+@pytest.mark.parametrize('changed',[False,True])
+def test_source_physical_observation_is_outside_shared_reduction_and_rechecks_source(event_boot,monkeypatch,changed):
+    from concurrent.futures import ThreadPoolExecutor
+    e=event_boot;value=e.driver.apply(e.operation);observe=e.source._observe_birth
+    def shared():
+        with e.source.journal.execution_lock:return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def physical(birth):
+            assert pool.submit(shared).result(timeout=2)
+            result=observe(birth)
+            if changed:
+                current=e.source.read(value['boot']['source_id']);current['reason']='synthetic concurrent source change'
+                e.source._save(current)
+            return result
+        monkeypatch.setattr(e.source,'_observe_birth',physical)
+        if changed:
+            with pytest.raises(RuntimeErrorBase,match='source changed'):e.source.verify(value['boot']['activation_ack'])
+        else:assert e.source.verify(value['boot']['activation_ack']) is True
+    assert e.state['starts']==e.state['resumes']==1
