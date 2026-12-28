@@ -247,7 +247,13 @@ class SessionWriterCensus:
             # Connection/socket/event guards and both process inventories stay
             # live; the existing scope forbids SDK mutation and expires here.
             from .vm_managed_save import host_restore_binding
-            with self.definitions.session.readonly_observation(host_restore_binding(values[operation])) as session_proof:
+            binding=host_restore_binding(values[operation])
+            if values[operation]['phase']=='retired':
+                # A completed historical retirement can be observed through
+                # an explicitly qualified current session. Authenticate that
+                # authority, never rewrite its old boot/process receipts.
+                binding=fingerprint(self.definitions._session(values[operation]))
+            with self.definitions.session.readonly_observation(binding) as session_proof:
                 self.definitions._session(values[operation])
                 return self._observe(values,operation,session_proof)
 
@@ -274,7 +280,9 @@ class SessionWriterCensus:
             self.definitions._fence(value)
             return []
         from .vm_managed_save import host_restore_binding
-        with self.definitions.session.readonly_observation(host_restore_binding(value)) as proof:
+        binding=host_restore_binding(value)
+        if value['phase']=='retired':binding=fingerprint(self.definitions._session(value))
+        with self.definitions.session.readonly_observation(binding) as proof:
             self.definitions._session(value)
             boot=value['boot']
             if boot.get('process_record') is None:

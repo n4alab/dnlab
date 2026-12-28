@@ -1,0 +1,14 @@
+id: 20261228-202013-keep-historical-vm-retirement-distinct-f
+type: bugfix
+title: Keep historical VM retirement distinct from current session admission
+description: Use the explicitly verified current session binding when observing a
+  completed historical retirement, preserving original boot/process receipts and rejection
+  of an unqualified current session.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -181,7 +181,7 @@ def test_unrelated_terminal_history_does_not_repeat_domain_absence(stopped,templ
     assert e.control['calls']==e.control['undefines']==1
 
 
-@pytest.mark.parametrize('fault',[None,'uuid','name','shutdown','retirement','foreign-process','reappears-at-end'])
+@pytest.mark.parametrize('fault',[None,'uuid','name','shutdown','retirement','foreign-process','reappears-at-end','unqualified-current-session'])
 def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkeypatch,fault):
     e=stopped;definitions=e.driver.definitions;journal=definitions.journal
     domain=e.p.events.state['domains'][e.running['birth']['uuid']]
@@ -198,6 +198,9 @@ def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkey
     from dnlab_runtime.vm_writer_census import SessionWriterCensus
     census=SessionWriterCensus(definitions,inventory=census.inventory,services=services,
         observe_services=lambda:deepcopy(services),observer=census.observer)
+    if fault=='unqualified-current-session':
+        unqualified=deepcopy(session);unqualified['daemon']['boot_id']='unqualified-boot'
+        monkeypatch.setattr(definitions,'_session',lambda value:deepcopy(unqualified))
     if fault=='uuid':e.p.events.state['domains'][current['birth']['uuid']]=domain
     if fault=='name':monkeypatch.setattr(definitions.connection,'lookupByName',lambda name:domain)
     if fault=='shutdown':
@@ -221,7 +224,8 @@ def test_current_census_reuses_completed_previous_boot_retirement(stopped,monkey
         reason={'uuid':'UUID or name is occupied','name':'UUID or name is occupied',
             'shutdown':'unexpected early VM shutdown completion',
             'retirement':'unexpected early definition absence receipt',
-            'foreign-process':'unqualified process','reappears-at-end':'UUID or name is occupied'}
+            'foreign-process':'unqualified process','reappears-at-end':'UUID or name is occupied',
+                'unqualified-current-session':'original libvirt session generation changed'}
         with pytest.raises(RuntimeErrorBase,match=reason[fault]):census(source)
     else:assert census(source)==[]
     assert journal.db.total_changes==before and definitions.read(e.p.events.operation)==current
@@ -252,7 +256,15 @@ def test_external_resource_change_does_not_block_metadata_or_authorize_disk_clea
     result=e.retire.apply('retire-stopped')
     assert result['phase']=='retired' and result['proof']['domain_absent_verified']
     assert e.files['files']==files and e.control['undefines']==1
-    with pytest.raises(RuntimeErrorBase):e.storage.observe(e.p.events.operation)
+    if fault=='overlay':
+        with pytest.raises(RuntimeErrorBase):e.storage.observe(e.p.events.operation)
+    else:
+        # An unrelated process is not this reserved disk's writer. Readonly
+        # observation grants no disk deletion capability; the distinct storage
+        # retirement still owns inode checks and native image exclusion.
+        before=e.storage.journal.db.total_changes
+        assert e.storage.observe(e.p.events.operation)['phase']=='ready'
+        assert e.storage.journal.db.total_changes==before and e.files['files']==files
 
 
 def test_resource_change_after_undefine_does_not_authorize_storage_cleanup(stopped,monkeypatch):
