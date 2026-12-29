@@ -1,0 +1,15 @@
+id: 20261229-001941-reduce-repeated-admission-during-native
+type: change
+title: Reduce repeated admission during native VM TAP allocation
+description: Authenticate new kernel ifindex claims against their original owner and
+  colliding claims, and check only the affected reserved TAP at each fenced native
+  effect. Preserve complete set checks at durable allocation boundaries, original
+  identities and uncertain-outcome handling.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

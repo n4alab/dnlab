@@ -52,8 +52,12 @@ def _initialize_indices(journal):
 
 
 def _claim_index(journal, index, operation, name, scope):
-    verify_vm_tap_claims(journal)
-    for row in journal.db.execute('SELECT operation_id FROM vm_tap_ifindices WHERE ifindex=?',(index,)):
+    # Linux assigned this index to the original exclusive creator. Admit its
+    # owner and any numerical collision, not every unrelated historical TAP.
+    # The scoped reader still rejects unattributable orphan reservations.
+    collisions=journal.db.execute('SELECT operation_id FROM vm_tap_ifindices WHERE ifindex=?',(index,)).fetchall()
+    verify_vm_tap_claims(journal,operations=tuple(sorted({operation,*[row['operation_id'] for row in collisions]})))
+    for row in collisions:
         owner=journal.db.execute('SELECT payload FROM vm_tap_intents WHERE id=?',(row['operation_id'],)).fetchone()
         if namespace(json.loads(owner['payload'])['context'])==namespace(scope):
             raise Conflict('VM TAP ifindex already reserved in original boot and namespace')
@@ -622,13 +626,36 @@ class PersistentVMTaps(VMTaps):
                         item['progress']=progress['phase'];self._save(value)
                 @contextmanager
                 def mutation():
-                    # Only the actual kernel effect shares the lab-fence gate.
-                    # This VD already owns its names and creator; inventories
-                    # and original-FD captures do not allocate another VD.
+                    # The per-VD gate owns the admitted set, and every durable
+                    # progress checkpoint checks that complete set. An ioctl
+                    # needs its original owner and affected claim, not another
+                    # admission of all disks, siblings and historical births.
+                    expected=dict(id=value['id'],domain_uuid=value['birth']['uuid'],
+                                  payload=canonical(value),fingerprint=fingerprint(value))
+                    birth=value['birth'];name=item['spec']['tap']['name']
                     with self.journal.execution_lock:
-                        current=self._local(value)
-                        require(self._allocation_allowed(current),
-                                'persistent TAP allocation no longer allowed at kernel effect')
+                        require(self.kernel is self._kernel and self.endpoints is self.kernel,
+                                'original persistent TAP kernel capability changed')
+                        row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',
+                                                    (value['id'],)).fetchone()
+                        require(row is not None and dict(row)==expected,
+                                'original persistent TAP intent changed at kernel effect')
+                        require(self.definitions.unchanged(definition),
+                                'original TAP definition changed at kernel effect')
+                        self.definitions._fence(definition)
+                        claim=self.journal.db.execute('SELECT * FROM resources WHERE key=?',
+                                                      ('interface:'+name,)).fetchone()
+                        require(claim is not None and dict(claim)==dict(key='interface:'+name,
+                                lab=birth['lab_id'],node=birth['node_id'],operation_id=value['id']),
+                                'original persistent TAP name claim changed at kernel effect')
+                        if item['birth'] is not None:
+                            index=item['birth']['kernel']['link']['ifindex']
+                            claim=self.journal.db.execute('SELECT interface_name FROM vm_tap_ifindices '
+                                'WHERE ifindex=? AND operation_id=?',(index,value['id'])).fetchone()
+                            require(claim is not None and claim['interface_name']==name,
+                                    'original persistent TAP index claim changed at kernel effect')
+                        require(self.read_context()==value['context'],
+                                'original persistent TAP namespace changed at kernel effect')
                         yield
                 proof=self.kernel.create(item['spec']['tap'],value['context'],uid=item['spec']['uid'],
                     gid=item['spec']['gid'],alias=self._alias(value,item),record=record,mutation=mutation)

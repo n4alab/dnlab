@@ -419,6 +419,52 @@ def test_fence_changed_after_tap_metadata_blocks_first_kernel_effect(persistent,
     assert e.taps.read(e.operation)['phase']=='creating'
 
 
+def test_tap_effect_checks_its_claim_without_readmitting_complete_set(persistent,monkeypatch):
+    from dnlab_runtime import vm_taps
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests)
+    gate=e.taps.journal.execution_lock
+    for owner,name in ((e.definitions,'read'),(vm_taps,'verify_tap_reservations')):
+        original=getattr(owner,name)
+        def guarded(*args,_original=original,**kwargs):
+            assert not getattr(gate.local,'depth',0),'kernel effect readmitted complete resource set'
+            return _original(*args,**kwargs)
+        monkeypatch.setattr(owner,name,guarded)
+    assert e.taps.apply(e.operation)['phase']=='retained'
+    assert e.state['creates']==len(e.requests)
+
+
+@pytest.mark.parametrize('fault',['definition','payload','tap-owner','name-claim','index-claim',
+                                 'namespace','closed','kernel'])
+def test_tap_effect_rejects_changed_original_after_durable_progress(persistent,monkeypatch,fault):
+    from test_vm_definition_fences import install_fence
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);create=e.kernel.create
+    def intercepted(*args,**kwargs):
+        record=kwargs['record']
+        def after_progress(progress):
+            record(progress)
+            if progress['phase']!='alias_requested':return
+            journal=e.taps.journal;name=e.requests[0]['name']
+            with journal.transaction():
+                if fault=='definition':
+                    journal.db.execute("UPDATE vm_definition_intents SET fingerprint='changed' WHERE id=?",(e.operation,))
+                elif fault=='payload':
+                    journal.db.execute("UPDATE vm_tap_intents SET payload='{}' WHERE id=?",(e.operation,))
+                elif fault=='tap-owner':
+                    journal.db.execute("UPDATE vm_tap_intents SET domain_uuid='foreign' WHERE id=?",(e.operation,))
+                elif fault=='name-claim':
+                    journal.db.execute("UPDATE resources SET operation_id='foreign' WHERE key=?",('interface:'+name,))
+                elif fault=='index-claim':
+                    journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(e.operation,))
+                elif fault=='namespace':e.state['scope']['inode']+=1
+                elif fault=='closed':install_fence(journal,'closed')
+                else:e.taps.kernel=object()
+        kwargs['record']=after_progress
+        return create(*args,**kwargs)
+    monkeypatch.setattr(e.kernel,'create',intercepted)
+    with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)
+    assert e.state['creates']==1 and not e.state['links']
+
+
 @pytest.fixture
 def partial(persistent):
     from dnlab_runtime.vm_definition_retirement import UnstartedDefinitionRetirement

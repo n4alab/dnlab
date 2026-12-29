@@ -65,8 +65,31 @@ def test_new_index_allocation_still_authenticates_foreign_namespace_claims(persi
     db.execute('UPDATE vm_tap_intents SET payload=?,fingerprint=? WHERE id=?',(canonical(value),fingerprint(value),foreign.operation))
     before=db.total_changes
     with pytest.raises(Conflict):verify_vm_tap_claims(e.definitions.journal)
-    with pytest.raises(Conflict):_claim_index(e.definitions.journal,99999,'new-owner','unused-tap',e.scope)
+    # Collision admission authenticates every owner of this actual index;
+    # unrelated numerical indices are not prerequisites for a new claim.
+    index=value['items'][0]['proof']['link']['ifindex']
+    with pytest.raises(Conflict):_claim_index(e.definitions.journal,index,'new-owner','unused-tap',e.scope)
     assert db.total_changes==before
+
+
+def test_new_index_claim_does_not_decode_unrelated_tap_history(persistent,template,instance,monkeypatch):
+    from dnlab_runtime import backend_reservations as ownership
+    from dnlab_runtime.vm_taps import _claim_index
+    e=persistent;foreign=retained_tap_owners(e,template,instance)
+    decoded=ownership.json.loads;reads=[]
+    def own(payload):
+        value=decoded(payload);reads.append(value['id'])
+        assert value['id']!=foreign.operation,'new kernel index readmitted unrelated history'
+        return value
+    monkeypatch.setattr(ownership.json,'loads',own)
+    class Rollback(Exception):pass
+    before=[tuple(row) for row in e.definitions.journal.db.execute('SELECT * FROM vm_tap_ifindices')]
+    with pytest.raises(Rollback):
+        with e.definitions.journal.transaction():
+            _claim_index(e.definitions.journal,99999,e.operation,'unused-tap',e.scope)
+            assert reads==[e.operation]
+            raise Rollback
+    assert [tuple(row) for row in e.definitions.journal.db.execute('SELECT * FROM vm_tap_ifindices')]==before
 
 
 def unrelated_vm(driver, template, instance):
