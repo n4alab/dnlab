@@ -121,6 +121,53 @@ def test_paused_boot_persists_original_process_and_events_before_resume(boot):
     assert state['calls'].count(('define',)) == 1
 
 
+def test_ordinary_boot_metadata_is_transactional_without_global_execution_gate(boot,monkeypatch):
+    driver,operation,state,_,_=boot;driver._new_boot=VMBootDriver._new_boot
+    save=driver.definitions._save;seen=[];gate=driver.journal.execution_lock
+    def metadata(key,value):
+        phase=value.get('boot',{}).get('phase')
+        if phase and phase!='prepared':
+            assert driver.journal.db.in_transaction
+            assert not getattr(gate.local,'depth',0),'ordinary metadata retained the common effect gate'
+            seen.append(phase)
+        return save(key,value)
+    monkeypatch.setattr(driver.definitions,'_save',metadata)
+    assert driver.apply(operation)['boot']['phase']=='running'
+    assert seen==['arming_requested','armed','start_requested','started','activation_requested','running']
+    assert state['starts']==1 and state['resumes']==0
+
+
+def test_start_uses_fresh_native_fields_without_duplicate_session_readmission_under_gate(boot,monkeypatch):
+    driver,operation,state,_,_=boot;driver._new_boot=VMBootDriver._new_boot
+    session=driver.definitions.session;observation=session.readonly_observation;gate=driver.journal.execution_lock
+    @contextmanager
+    def admitted(binding):
+        if driver.definitions.read(operation).get('boot',{}).get('phase')=='start_requested':
+            assert not getattr(gate.local,'depth',0),'native effect repeated full session readmission'
+        with observation(binding) as proof:yield proof
+    monkeypatch.setattr(session,'readonly_observation',admitted)
+    assert driver.apply(operation)['boot']['phase']=='running'
+    assert state['starts']==1 and state['resumes']==0
+
+
+@pytest.mark.parametrize('fault',['active','saved-ram','xml'])
+def test_native_start_rechecks_original_domain_after_admission(boot,monkeypatch,fault):
+    driver,operation,state,_,original=boot;driver._new_boot=VMBootDriver._new_boot
+    verify=driver.source.verify;domain=state['domains'][original['birth']['uuid']]
+    def changed(ack):
+        result=verify(ack)
+        if driver.definitions.read(operation).get('boot',{}).get('phase')=='start_requested':
+            if fault=='active':domain.active=1
+            elif fault=='saved-ram':state['managed_save']=1
+            else:domain.xml=domain.xml.replace("managed='no'","managed='yes'").replace('managed="no"','managed="yes"')
+        return result
+    monkeypatch.setattr(driver.source,'verify',changed)
+    with pytest.raises((Conflict,TemplateError)):driver.apply(operation)
+    assert state['starts']==state['resumes']==0
+    saved=driver.definitions.read(operation)
+    assert saved['boot']['phase']=='start_requested' and saved['boot']['recovery_required']
+
+
 @pytest.mark.parametrize('running',[False,True])
 def test_domain_admission_reuses_session_for_nested_reads_but_not_next_mutation(boot,monkeypatch,running):
     driver,operation,state,_,_=boot
@@ -333,11 +380,11 @@ def test_lost_ordinary_start_is_never_reinterpreted_as_paused_or_reissued(boot):
 
 def test_ordinary_start_checks_inactive_domain_at_effect_not_each_metadata_stage(boot,monkeypatch):
     driver,operation,state,_,_=boot;driver._new_boot=VMBootDriver._new_boot
-    original=driver._inactive;seen=[]
+    original=driver._inactive_domain;seen=[]
     def observe(value):
         seen.append(value.get('boot',{}).get('phase'))
         return original(value)
-    monkeypatch.setattr(driver,'_inactive',observe)
+    monkeypatch.setattr(driver,'_inactive_domain',observe)
     assert driver.apply(operation)['boot']['phase']=='running'
     assert seen==[None,'arming_requested','start_requested']
     assert state['starts']==1 and state['resumes']==0

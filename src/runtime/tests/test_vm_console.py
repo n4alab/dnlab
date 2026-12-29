@@ -86,6 +86,19 @@ def test_console_availability_connection_never_reads_or_writes_guest_data(consol
     assert state['starts']==state['resumes']==1
 
 
+def test_original_console_observation_does_not_hold_unrelated_execution_gate(console,monkeypatch):
+    value,observed,_,_,_=console;gate=value.boot.journal.execution_lock;calls=[]
+    for name in ('_instance','_console_check'):
+        original=getattr(value.boot,name)
+        def own(*args,_original=original,_name=name,**kwargs):
+            assert not getattr(gate.local,'depth',0),'readonly peer observation retained shared gate'
+            calls.append(_name);return _original(*args,**kwargs)
+        monkeypatch.setattr(value.boot,name,own)
+    with value.connect() as stream:assert stream.recv()==b'guest prompt'
+    assert '_instance' in calls and '_console_check' in calls
+    assert observed['closed']==1 and observed['sends']==[]
+
+
 def test_console_checks_its_endpoint_and_process_without_disk_or_network_admission(console,monkeypatch):
     value,observed,_,_,_=console
     resources=value.boot.definitions.preflight;calls=[]

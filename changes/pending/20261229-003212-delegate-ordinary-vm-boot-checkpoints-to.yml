@@ -1,0 +1,17 @@
+id: 20261229-003212-delegate-ordinary-vm-boot-checkpoints-to
+type: change
+title: Delegate ordinary VM boot checkpoints to journal transactions
+description: Keep ordinary boot metadata atomic in existing transactions and per-VD
+  exclusion, without retaining the shared execution gate. Preserve recovery callback
+  locking and fresh native domain, saved-memory, reservation and fence checks at start
+  while removing duplicate session readmission from that gate.
+  Observe original console peers outside the unrelated execution gate, retaining
+  event-cursor synchronization, endpoint publication and live peer checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

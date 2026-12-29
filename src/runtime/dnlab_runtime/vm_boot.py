@@ -5,6 +5,7 @@ QEMU incarnation. No defaults open libvirt or discover/adopt a running domain.
 Start, source registration and CPU resume are never blindly repeated after an
 uncertain response. Retirement and ordinary shutdown are separate operations.
 """
+from contextlib import nullcontext
 from copy import deepcopy
 import re
 import uuid
@@ -133,22 +134,31 @@ class VMBootDriver:
         # censuses for UUID, XML and saved-RAM reads. The returned handle is
         # outside the scope: createWithFlags retains its fresh mutation guard.
         with self.definitions.session.readonly_observation(host_restore_binding(value)):
-            self.definitions._fence(value)
-            verify_tap_reservations(self.journal,value['birth'],value['xml'])
-            domain = self._domain(value)
-            if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
-            boot = value.get('boot', {})
-            saved = boot.get('managed_save') if boot.get('phase') in (
-                'prepared', 'arming_requested', 'armed', 'start_requested') else None
-            if saved is None:
-                if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
-            else:
-                require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
-                        and self.managed_save_observer(deepcopy(value)) == saved,
-                        'original qualified managed-save missing or changed before restore')
-            self.definitions._fence(value)
-            verify_tap_reservations(self.journal,value['birth'],value['xml'])
-            return domain
+            return self._inactive_domain(value)
+
+    def _inactive_domain(self, value):
+        """Fresh native fields for an admitted owner, not session readmission.
+
+        The start path has just admitted resources/session outside the common
+        gate. Its SDK mutation still authenticates the native session itself.
+        Keep the actual inactive XML, saved-RAM and fence checks at the effect.
+        """
+        self.definitions._fence(value)
+        verify_tap_reservations(self.journal,value['birth'],value['xml'])
+        domain = self._domain(value)
+        if self.definitions._ack(value, domain) != value['ack']:raise Conflict('original boot definition differs')
+        boot = value.get('boot', {})
+        saved = boot.get('managed_save') if boot.get('phase') in (
+            'prepared', 'arming_requested', 'armed', 'start_requested') else None
+        if saved is None:
+            if domain.hasManagedSaveImage(0) != 0:raise Conflict('managed save requires explicit handling before boot')
+        else:
+            require(domain.hasManagedSaveImage(0) == 1 and callable(self.managed_save_observer)
+                    and self.managed_save_observer(deepcopy(value)) == saved,
+                    'original qualified managed-save missing or changed before restore')
+        self.definitions._fence(value)
+        verify_tap_reservations(self.journal,value['birth'],value['xml'])
+        return domain
 
     def _restored(self, value, domain):
         if 'managed_save' in self._boot(value):
@@ -255,7 +265,10 @@ class VMBootDriver:
             return self.definitions.read(operation_id)
 
     def _advance(self, operation_id, before, after, *, validate=None, **updates):
-        with self.journal.execution_lock, self.journal.transaction():
+        # Ordinary metadata is already atomic under the SQL transaction and
+        # per-VD gate. Only recovery's external validation callback retains
+        # the execution gate (and its existing lock order).
+        with (self.journal.execution_lock if validate is not None else nullcontext()), self.journal.transaction():
             value = self.definitions.read(operation_id); boot = self._boot(value)
             self.definitions._fence(value)
             if boot['phase'] != before:raise Conflict('VM boot checkpoint changed')
@@ -443,7 +456,7 @@ class VMBootDriver:
                         # waiting or the rest of this VD's lifecycle.
                         with self.journal.execution_lock:
                             self._source_ack(value)
-                            domain=self._inactive(value)
+                            domain=self._inactive_domain(value)
                             require(domain.createWithFlags(flags) == 0, 'VM start did not complete')
                         require(domain.state(0)[0] == state, 'new VM creation state differs')
                         self._restored(value, domain)
