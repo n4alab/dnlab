@@ -433,6 +433,21 @@ def test_tap_effect_checks_its_claim_without_readmitting_complete_set(persistent
     assert e.state['creates']==len(e.requests)
 
 
+def test_tap_progress_does_not_readmit_sibling_resources(persistent,monkeypatch):
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests)
+    create=e.kernel.create;local=e.taps._local;inside=[]
+    def kernel(*args,**kwargs):
+        inside.append(True)
+        try:return create(*args,**kwargs)
+        finally:inside.pop()
+    def complete(*args,**kwargs):
+        assert not inside,'durable child progress re-admitted complete sibling set'
+        return local(*args,**kwargs)
+    monkeypatch.setattr(e.kernel,'create',kernel);monkeypatch.setattr(e.taps,'_local',complete)
+    assert e.taps.apply(e.operation)['phase']=='retained'
+    assert e.state['creates']==len(e.requests)
+
+
 @pytest.mark.parametrize('fault',['definition','payload','tap-owner','name-claim','index-claim',
                                  'namespace','closed','kernel'])
 def test_tap_effect_rejects_changed_original_after_durable_progress(persistent,monkeypatch,fault):

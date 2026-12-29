@@ -147,6 +147,17 @@ def test_console_event_check_keeps_original_feed_without_recapturing_domain(even
         e.source.verify_console(value['boot']['activation_ack'])
 
 
+def test_original_source_observation_does_not_inherit_shared_feed_gate(event_boot,monkeypatch):
+    e=event_boot;value=e.driver.apply(e.operation)
+    original=e.source._definition;gate=e.driver.journal.execution_lock;seen=[]
+    def own(source):
+        assert not getattr(gate.local,'depth',0),'readonly source inherited the shared cursor gate'
+        seen.append(source['id']);return original(source)
+    monkeypatch.setattr(e.source,'_definition',own)
+    assert e.source.verify(value['boot']['activation_ack']) is True
+    assert seen and set(seen)=={value['boot']['source_id']}
+
+
 def test_lost_queue_ack_resumes_committed_batch_without_duplicate_reboot(event_boot):
     e=event_boot;result=e.driver.apply(e.operation)
     e.feed.emit(kind='reboot');e.control['fail_ack']=True

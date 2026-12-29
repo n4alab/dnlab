@@ -546,6 +546,23 @@ class PersistentVMTaps(VMTaps):
         require(self.read_context()==value['context'], 'original persistent TAP namespace changed')
         return definition
 
+    def _checkpoint(self, value, definition, *, expected=None):
+        """Current original rows and fence, not sibling/native readmission.
+
+        The per-VD gate owns this admitted set. Durable progress changes its
+        SQL row; each kernel effect separately checks the affected claim and
+        namespace, and interface/completion boundaries admit the complete set.
+        """
+        require(self.kernel is self._kernel and self.endpoints is self.kernel,
+                'original persistent TAP kernel capability changed')
+        if expected is None:
+            expected=dict(id=value['id'],domain_uuid=value['birth']['uuid'],
+                          payload=canonical(value),fingerprint=fingerprint(value))
+        row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',(value['id'],)).fetchone()
+        require(row is not None and dict(row)==expected, 'original persistent TAP intent changed at checkpoint')
+        require(self.definitions.unchanged(definition), 'original TAP definition changed at checkpoint')
+        self.definitions._fence(definition)
+
     def _host(self, value, *, mutating, held=True):
         definition=self._local(value,held=held)
         result=self.preflight(deepcopy(value))
@@ -609,10 +626,10 @@ class PersistentVMTaps(VMTaps):
                 if item['phase']=='retained':continue
                 require(item['phase']=='prepared', 'uncertain persistent TAP creation; preserve original intent')
                 with self.journal.transaction():
-                    self._local(value);value['phase']='creating';item['phase']='requested';self._save(value)
+                    self._checkpoint(value,definition);value['phase']='creating';item['phase']='requested';self._save(value)
                 def record(progress):
                     with self.journal.transaction():
-                        self._local(value)
+                        self._checkpoint(value,definition)
                         phases=('opened','create_requested','created','persistent_requested','persistent','alias_requested')
                         next_phase=phases[0] if not item['progress'] else phases[phases.index(item['progress'])+1]
                         require(progress['phase']==next_phase, 'original persistent TAP progress differs')
@@ -634,15 +651,7 @@ class PersistentVMTaps(VMTaps):
                                   payload=canonical(value),fingerprint=fingerprint(value))
                     birth=value['birth'];name=item['spec']['tap']['name']
                     with self.journal.execution_lock:
-                        require(self.kernel is self._kernel and self.endpoints is self.kernel,
-                                'original persistent TAP kernel capability changed')
-                        row=self.journal.db.execute('SELECT * FROM vm_tap_intents WHERE id=?',
-                                                    (value['id'],)).fetchone()
-                        require(row is not None and dict(row)==expected,
-                                'original persistent TAP intent changed at kernel effect')
-                        require(self.definitions.unchanged(definition),
-                                'original TAP definition changed at kernel effect')
-                        self.definitions._fence(definition)
+                        self._checkpoint(value,definition,expected=expected)
                         claim=self.journal.db.execute('SELECT * FROM resources WHERE key=?',
                                                       ('interface:'+name,)).fetchone()
                         require(claim is not None and dict(claim)==dict(key='interface:'+name,
@@ -661,7 +670,7 @@ class PersistentVMTaps(VMTaps):
                     gid=item['spec']['gid'],alias=self._alias(value,item),record=record,mutation=mutation)
                 self._ready(value,item,proof);self.kernel.observe(item['spec']['tap'],value['context'],proof)
                 with self.journal.transaction():
-                    self._local(value);item.update(phase='retained',proof=deepcopy(proof))
+                    self._checkpoint(value,definition);item.update(phase='retained',proof=deepcopy(proof))
                     if index==len(value['items'])-1:value['phase']='retained'
                     self._save(value)
             return self.observe(operation)

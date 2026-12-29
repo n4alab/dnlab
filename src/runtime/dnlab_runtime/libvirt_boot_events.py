@@ -536,23 +536,25 @@ class LibvirtBootEvents:
     def _verify(self, ack, *, observe_domain):
         # Feed/cursor reduction is shared. The physical observation belongs
         # to this original source, not to the unrelated VDs on the feed.
-        with self.journal.execution_lock:
-            source=self._drain(ack['source_id'])
-            require(ack in (self._armed_ack(source),self._active_ack(source)), 'original event acknowledgement differs')
-            self._definition(source)
-            tracked=None
-            if source['phase']=='active':
-                tracked=self.tracker.read(source['id'])
-                require(tracked['monitor_id']==self.tracker.monitor_id and tracked['phase']=='active',
-                        'original VM tracker continuity differs')
-            else:require(ack==self._armed_ack(source), 'inactive source cannot verify activation')
+        source=self._drain(ack['source_id'])
+        require(ack in (self._armed_ack(source),self._active_ack(source)), 'original event acknowledgement differs')
+        self._definition(source)
+        tracked=None
+        if source['phase']=='active':
+            tracked=self.tracker.read(source['id'])
+            require(tracked['monitor_id']==self.tracker.monitor_id and tracked['phase']=='active',
+                    'original VM tracker continuity differs')
+        else:require(ack==self._armed_ack(source), 'inactive source cannot verify activation')
         if tracked is not None and observe_domain:self._observe_birth(source['birth'])
-        with self.journal.execution_lock:
-            require(self.read(source['id'])==source,'original event source changed during observation')
-            self._definition(source)
-            if tracked is not None:
-                require(self.tracker.read(source['id'])==tracked,'original VM tracker changed during observation')
-            return True
+        # _drain owns shared cursor mutation. These original-source equality
+        # checks are readonly; they do not reserve another VM or consume feed
+        # events. Physical peer checks and the mutation caller retain their
+        # own fresh boundaries, without borrowing a global observation lock.
+        require(self.read(source['id'])==source,'original event source changed during observation')
+        self._definition(source)
+        if tracked is not None:
+            require(self.tracker.read(source['id'])==tracked,'original VM tracker changed during observation')
+        return True
 
     def recover_arm(self, value):
         """Read an existing original arm receipt; never register another one."""

@@ -1,0 +1,15 @@
+id: 20261229-004420-keep-native-vm-child-progress-local-to-i
+type: change
+title: Keep native VM child progress local to its original owner
+description: Avoid complete sibling resource admission at each TAP progress transition
+  while retaining current authenticated rows, fences and per-effect native ownership
+  checks. Keep event-source readonly validation outside the shared feed gate; shared
+  event reduction and closing lineage checks remain intact.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
