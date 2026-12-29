@@ -79,6 +79,18 @@ class ServiceUnitReader:
     def __call__(self):
         before=self.files()
         if before!=self.expected:raise Conflict('original installed unit/configuration files differ')
+        result=self.live()
+        if self.files()!=before:raise Conflict('installed service files changed during query')
+        return result
+
+    def live(self):
+        """Current systemd generations with their immutable configuration binding.
+
+        This does not observe files or admit an installation. Activation owns
+        fresh complete file/resource checks before command release and final
+        availability. Repeated process/socket observations must not recursively
+        read the installation through every unit-property query as well.
+        """
         profile=self.installation['profile'];names=profile['service_order']
         argv=['/usr/bin/systemctl','show','--all','--no-pager','--property='+','.join(PROPERTIES),'--',*names]
         diagnostic=dict(argv=argv,status='requested');self.diagnostics.append(diagnostic)
@@ -101,7 +113,6 @@ class ServiceUnitReader:
                 unit=dict(name=name,fragment_path=values['FragmentPath'],
                     fragment_sha256=profile['files'][path]['sha256'],dropins=[],restart=values['Restart'],
                     active=values['ActiveState'],job=values['Job'],pid=values['MainPID'],invocation_id=values['InvocationID']),
-                files=deepcopy(before))
-        if self.files()!=before:raise Conflict('installed service files changed during query')
+                files=deepcopy(self.expected))
         diagnostic.update(status='collected',observation=deepcopy(result))
         return result

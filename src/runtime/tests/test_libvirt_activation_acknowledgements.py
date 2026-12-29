@@ -66,6 +66,18 @@ def test_command_intent_already_exists_cannot_register_monitor(acknowledgements)
     assert ledger.journal.db.execute('SELECT count(*) FROM libvirt_activation_acknowledgements').fetchone()[0]==0
 
 
+def test_recorded_receipt_authenticates_history_without_claiming_live_readiness(acknowledgements,monkeypatch):
+    ledger,item,reference,state,complete,_=acknowledgements
+    assert ledger.recorded_receipt(item,'activation') is None
+    ledger.prepare(item,'activation',reference);complete();receipt=ledger.qualify(item,'activation')
+    state['reads'].clear()
+    state['witness']['service']['process']['start_ticks']+=1
+    assert ledger.recorded_receipt(item,'activation')==receipt and state['reads']==[]
+    with pytest.raises(Conflict,match='generation changed'):ledger.original_receipt(item,'activation')
+    state['command']['process_reference_sha256']='0'*64
+    with pytest.raises(Conflict,match='recorded service acknowledgement'):ledger.recorded_receipt(item,'activation')
+
+
 def test_lost_monitor_response_recovers_same_reference_without_discovery(acknowledgements):
     ledger,item,reference,state,complete,_=acknowledgements
     ledger.prepare(item,'activation',reference);complete();state['lost']=True

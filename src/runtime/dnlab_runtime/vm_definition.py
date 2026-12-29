@@ -215,7 +215,11 @@ class VMDefinitionDriver:
             request_fingerprint=value['request_fingerprint'],session_sha256=value['session_sha256'])
 
     def apply(self, operation_id):
-        with self.journal.execution_lock:
+        # UUID/name/storage/TAP identities are already atomically reserved.
+        # Libvirt serializes operations on the same domain; the original VD
+        # gate also excludes a second dNLab caller. Share only the global
+        # fence lock so unrelated domain definitions can enter libvirt.
+        with self.journal.vm_execution_lock(self.read(operation_id)['birth']), self.journal.execution_lock.shared():
             value = self.read(operation_id)
             self._fence(value)
             from .backend_reservations import available,verify_tap_reservations

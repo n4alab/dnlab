@@ -134,7 +134,7 @@ class ActivationController:
                     command=self.commands.original_completion(item,self.operation)
                     if command is not None:proof=dict(activation_id=self.operation,nonce=item['nonce'],spec_sha256=fingerprint(item['spec']),
                         identity=dict(command=command,configuration_sha256=fingerprint(self.source['profile']['files'])))
-                else:proof=self.acknowledgements.original_receipt(item,self.operation)
+                else:proof=self.acknowledgements.recorded_receipt(item,self.operation)
             result[item['spec']['key']]=proof
         return result
 
@@ -158,7 +158,16 @@ class ActivationController:
         self._source();return expected
 
     def observe(self,value):
-        self._bound(value);receipts=self._receipts(value);self._full(value,receipts)
+        # A journal observation is not another host installation admission.
+        # Confirm current original service generations here; full static and
+        # resource checks remain at command release and final publication.
+        self._bound(value);receipts=self._receipts(value)
+        if all(item['phase']=='prepared' for item in value['items']):
+            # Initial admission must reject foreign persistent state before
+            # subscriptions or any native command, including prepare-only.
+            self._full(value,receipts)
+        else:self.services.validate(value,self.inventory(),receipts)
+        self._source()
         return dict(context=deepcopy(self.source['context']),installation_sha256=fingerprint(self.source),steps=receipts)
 
     def _command_preflight(self,command):

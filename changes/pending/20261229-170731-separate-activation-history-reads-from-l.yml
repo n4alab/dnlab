@@ -1,0 +1,14 @@
+id: 20261229-170731-separate-activation-history-reads-from-l
+type: change
+title: Separate activation history reads from live backend admission
+description: Authenticate completed service receipts without duplicating live qualification
+  during metadata reads; retain original generation checks and full resource admission
+  at command release and final backend publication.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

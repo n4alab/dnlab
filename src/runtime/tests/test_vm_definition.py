@@ -91,7 +91,7 @@ def definition(template,instance,tmp_path,request):
         'session_sha256':value['session_sha256'],'assets_verified':True,'overlays_verified':True,'endpoints_verified':True}
     journal=Journal(tmp_path/'journal')
     driver=VMDefinitionDriver(journal,Connection(),session,preflight,no_domain_code=42)
-    driver.prepare('first-define',birth,xml)
+    driver.prepare(getattr(request,'request_id','first-define'),birth,xml)
     yield driver,birth,xml,state,proof,Domain
     journal.close()
 

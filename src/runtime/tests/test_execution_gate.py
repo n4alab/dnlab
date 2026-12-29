@@ -7,6 +7,58 @@ import threading
 import pytest
 
 from dnlab_runtime.execution import execution_gate,ExecutionBusy
+from dnlab_runtime.manifest import Conflict
+
+
+def test_shared_owned_effects_overlap_but_exclude_fence_writers(tmp_path):
+    gate=execution_gate(tmp_path);entered=threading.Barrier(3);leave=threading.Event();failures=[]
+    def effect():
+        try:
+            with gate.shared():
+                entered.wait(timeout=3)
+                assert leave.wait(timeout=3)
+        except BaseException as error:failures.append(error)
+    threads=[threading.Thread(target=effect) for _ in range(2)]
+    for thread in threads:thread.start()
+    writer_entered=threading.Event()
+    def writer():
+        with gate:writer_entered.set()
+    writer_thread=threading.Thread(target=writer)
+    try:
+        entered.wait(timeout=3)
+        writer_thread.start()
+        assert not writer_entered.wait(timeout=0.05),'fence writer crossed an original native effect'
+    finally:
+        leave.set()
+        for thread in threads:thread.join(timeout=3)
+        writer_thread.join(timeout=3)
+    assert not failures and all(not thread.is_alive() for thread in threads)
+    assert writer_entered.is_set() and not writer_thread.is_alive()
+    assert not gate.shared_fds
+    with gate:pass
+
+
+def test_shared_gate_refuses_implicit_upgrade_and_releases_after_failure(tmp_path):
+    gate=execution_gate(tmp_path)
+    with pytest.raises(ValueError):
+        with gate.shared(),gate.shared():
+            with pytest.raises(Conflict,match='cannot upgrade'):
+                with gate:pytest.fail('shared gate silently upgraded')
+            raise ValueError('synthetic native failure')
+    assert not gate.shared_fds
+    with gate,gate.shared(),gate:pass
+
+
+def test_shared_gate_uses_the_same_cross_process_flock(tmp_path):
+    gate=execution_gate(tmp_path)
+    code="import fcntl,sys; f=open(sys.argv[1],'r+'); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)"
+    with gate.shared():
+        result=subprocess.run([sys.executable,'-B','-I','-S','-c',code,str(gate.path)],
+            capture_output=True,timeout=3,check=False)
+        assert result.returncode!=0 and b'BlockingIOError' in result.stderr
+    result=subprocess.run([sys.executable,'-B','-I','-S','-c',code,str(gate.path)],
+        capture_output=True,timeout=3,check=False)
+    assert result.returncode==0
 
 
 def test_concurrent_native_forks_do_not_invalidate_same_process_gate(tmp_path):

@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 import threading
 import time
+from contextlib import contextmanager
 
 from .manifest import Conflict
 
@@ -17,30 +18,60 @@ _REGISTRY_LOCK=threading.Lock()
 
 
 class Gate:
-    def __init__(self,path):self.path=path;self.mutex=threading.RLock();self.local=threading.local();self.fd=None
+    def __init__(self,path):
+        self.path=path;self.mutex=threading.RLock();self.local=threading.local();self.fd=None
+        self.shared_fds=set()
+        self.condition=threading.Condition(self.mutex)
+
+    def _open(self,mode):
+        fd=os.open(self.path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
+                raise Conflict('runtime execution lock ownership differs')
+            deadline=time.monotonic()+0.1
+            while True:
+                try:fcntl.flock(fd,mode|fcntl.LOCK_NB);return fd
+                except BlockingIOError:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:raise ExecutionBusy('another runtime process is executing an operation') from None
+                    time.sleep(min(0.001,remaining))
+        except BaseException:os.close(fd);raise
+
+    @contextmanager
+    def shared(self):
+        """Independent owned effects may overlap; global fence writers may not.
+
+        Use the same inode and native flock as the exclusive gate. The caller
+        must also hold its original per-VD gate. This is not permission to
+        mutate shared allocations or reduce the common event stream.
+        """
+        nested=getattr(self.local,'depth',0) or getattr(self.local,'shared_depth',0)
+        fd=None
+        if not nested:
+            with self.mutex:
+                fd=self._open(fcntl.LOCK_SH)
+                self.shared_fds.add(fd)
+        self.local.shared_depth=getattr(self.local,'shared_depth',0)+1
+        try:yield self
+        finally:
+            self.local.shared_depth-=1
+            if fd is not None:
+                with self.mutex:
+                    self.shared_fds.remove(fd);os.close(fd);self.condition.notify_all()
+
     def __enter__(self):
+        if getattr(self.local,'shared_depth',0) and not getattr(self.local,'depth',0):
+            raise Conflict('shared execution observation cannot upgrade to exclusive mutation')
         self.mutex.acquire()
         try:
             depth=getattr(self.local,'depth',0)
             if not depth:
-                fd=os.open(self.path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-                try:
-                    info=os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
-                        raise Conflict('runtime execution lock ownership differs')
-                    # A concurrent native fork can temporarily inherit another
-                    # thread's previous open-file description until close/exec.
-                    # Wait only for lock availability, never infer ownership or
-                    # authorize an effect without acquiring the native flock.
-                    deadline=time.monotonic()+0.1
-                    while True:
-                        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
-                        except BlockingIOError:
-                            remaining=deadline-time.monotonic()
-                            if remaining<=0:
-                                raise ExecutionBusy('another runtime process is executing an operation') from None
-                            time.sleep(min(0.001,remaining))
-                except BaseException:os.close(fd);raise
+                # Local owners wait as they already do on the RLock. The
+                # bounded native flock retry is for other processes, not a
+                # spurious busy error while our own native RPC is in flight.
+                while self.shared_fds:self.condition.wait()
+                fd=self._open(fcntl.LOCK_EX)
                 self.local.fd=fd;self.fd=fd
             self.local.depth=depth+1
             return self
@@ -63,9 +94,12 @@ def _after_fork():
     global _REGISTRY_LOCK
     _REGISTRY_LOCK=threading.Lock()
     for gate in _REGISTRY.values():
+        for fd in gate.shared_fds:os.close(fd)
+        gate.shared_fds=set()
         if gate.fd is not None:
             os.close(gate.fd);gate.fd=None
         gate.mutex=threading.RLock();gate.local=threading.local()
+        gate.condition=threading.Condition(gate.mutex)
 
 
 os.register_at_fork(after_in_child=_after_fork)

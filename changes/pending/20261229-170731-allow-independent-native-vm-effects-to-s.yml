@@ -1,0 +1,14 @@
+id: 20261229-170731-allow-independent-native-vm-effects-to-s
+type: change
+title: Allow independent native VM effects to share the execution fence
+description: Keep original per-VD exclusion and exclusive shared-state mutation while
+  permitting disjoint native definition and start calls to overlap through the existing
+  kernel execution gate.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

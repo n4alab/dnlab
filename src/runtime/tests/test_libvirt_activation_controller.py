@@ -91,6 +91,24 @@ def test_complete_monitor_binding_required_before_first_command(controller):
     assert state['calls']==[]
 
 
+def test_metadata_observation_uses_live_generations_without_host_readmission(controller,monkeypatch):
+    driver,reference,references,state,_=controller;driver.bind_monitors(references)
+    value=driver.driver.read('activation')
+    value['items'][0]['phase']='requested'
+    with driver.journal.transaction():driver.driver._save(value)
+    monkeypatch.setattr(driver,'resources',lambda *a:pytest.fail('metadata reauthenticated complete installation'))
+    assert driver.observe(value)['steps']=={item['spec']['key']:None for item in value['items']}
+    assert state['calls']==[]
+
+
+def test_completed_observation_still_refuses_original_process_replacement(controller,monkeypatch):
+    driver,reference,references,state,_=controller;driver.bind_monitors(references)
+    result=driver.apply_original(reference)
+    original=state['events'][driver.source['profile']['service_order'][0]]
+    original['process']['start_ticks']+=1
+    with pytest.raises(Conflict):driver.observe(result)
+
+
 def test_acknowledgement_binding_does_not_repeat_host_admission(controller,monkeypatch):
     driver,reference,references,state,_=controller;driver.bind_monitors(references)
     item=driver.driver.read('activation')['items'][1]

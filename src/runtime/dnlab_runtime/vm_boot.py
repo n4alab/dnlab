@@ -451,11 +451,13 @@ class VMBootDriver:
                         # Keep CPUs paused; never discard the save or reset NVRAM.
                         state=creation_state(value)
                         flags = (1 if state==3 else 0) | (4 if 'managed_save' in boot else 0)
-                        # The common gate covers the shared lab fence and the
-                        # native start request, not process correlation, event
-                        # waiting or the rest of this VD's lifecycle.
-                        with self.journal.execution_lock:
-                            self._source_ack(value)
+                        # Reduce the shared event stream before taking its
+                        # fence read lock. The original per-VD gate excludes
+                        # competing actions on this domain; native starts for
+                        # disjoint owners may overlap. Fence writers and event
+                        # reduction remain exclusive on the same lock inode.
+                        self._source_ack(value)
+                        with self.journal.execution_lock.shared():
                             domain=self._inactive_domain(value)
                             require(domain.createWithFlags(flags) == 0, 'VM start did not complete')
                         require(domain.state(0)[0] == state, 'new VM creation state differs')

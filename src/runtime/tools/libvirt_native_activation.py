@@ -184,14 +184,14 @@ def open_native_activation(journal, installation, *, root, operation, window, bi
                 command_intent=controller.commands.inspect_intent,
                 command_reader=controller.commands.inspect_completion,
                 stream=stream, processes=processes, correlate=correlate,
-                observe=NativeServiceObserver(installation, unit_reader=unit_reader,
+                observe=NativeServiceObserver(installation, unit_reader=unit_reader.live,
                                               processes=processes, socket_reader=socket_reader),
                 command_builder=planner)
             monitor.monitor = event_monitor
             lifetime.callback(setattr, monitor, 'monitor', None)
             references={}
             if resumed is not None:
-                observer=NativeServiceObserver(installation,unit_reader=unit_reader,processes=processes,socket_reader=socket_reader)
+                observer=NativeServiceObserver(installation,unit_reader=unit_reader.live,processes=processes,socket_reader=socket_reader)
                 monitor.resume=resumed;monitor.resume_journal=journal;monitor.resume_observe=observer
                 monitor.resume_verify=lambda record:processes.verify(record['invocation']['process_reference'],
                     record['request'],record['subscription'])

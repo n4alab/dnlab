@@ -61,3 +61,13 @@ def test_file_conflict_blocks_before_query_and_changes_during_query_are_refused(
     state['hook']=lambda:state['files'].update({first:{'foreign':'preserve'}})
     with pytest.raises(Conflict,match='changed during query'):observer()
     assert state['files'][first]=={'foreign':'preserve'}
+
+
+def test_live_generation_query_does_not_readmit_installation(reader,monkeypatch):
+    observer,state,names=reader
+    expected=observer()  # Separate initial static admission.
+    state['calls'].clear()
+    monkeypatch.setattr(observer,'files',lambda:pytest.fail('generation query repeated file admission'))
+    assert observer.live()==expected and len(state['calls'])==1
+    state['rows'][0]['DropInPaths']='/run/foreign.conf'
+    with pytest.raises(Conflict,match='unqualified drop-ins'):observer.live()

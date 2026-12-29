@@ -135,6 +135,33 @@ class ActivationAcknowledgements:
             if witness!=value['witness'] or receipt!=value['proof']:raise Conflict('original acknowledged generation changed')
             return receipt
 
+    def recorded_receipt(self,item,operation):
+        """Authenticated completed evidence, not a current readiness proof.
+
+        ActivationServices separately observes the original process/socket and
+        event continuity at the observation boundary. Reading its input must
+        not recursively perform that same live observation first.
+        """
+        with self.journal.execution_lock:
+            value,source=self._read(item,operation)
+            if value is None or value['phase']!='confirmed':return None
+            request=value['request'];witness=value['witness'];receipt=value['proof']
+            if (not isinstance(witness,dict) or set(witness)!={'request_sha256','monitor_sha256','service'}
+                    or witness['request_sha256']!=fingerprint(request)
+                    or witness['monitor_sha256']!=fingerprint(value['monitor_reference'])):
+                raise Conflict('original recorded service witness differs')
+            command=self.command_reader(deepcopy(item),operation)
+            qualified=qualify_service(source,request['spec']['unit'],witness['service']['socket']['path'],witness['service'])
+            expected=dict(activation_id=operation,nonce=request['nonce'],spec_sha256=fingerprint(request['spec']),
+                identity=dict(command=command,service=qualified))
+            if (not isinstance(command,dict) or set(command)!={'sha256','exit_code','process_reference_sha256'}
+                    or command['sha256']!=request['command_sha256']
+                    or type(command['exit_code']) is not int or command['exit_code']!=0
+                    or not isinstance(command['process_reference_sha256'],str)
+                    or re.fullmatch('[0-9a-f]{64}',command['process_reference_sha256']) is None or receipt!=expected):
+                raise Conflict('original recorded service acknowledgement differs')
+            return deepcopy(receipt)
+
     def _confirm(self,item,operation,*,recover):
         with self.journal.execution_lock:
             value,source=self._read(item,operation)
