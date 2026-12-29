@@ -60,8 +60,13 @@ class PostBootEmptyState(InitialSessionState):
                 raise Conflict('private postboot directory required: ' + path + '/' + relative)
             result[relative] = dict(metadata=list(metadata(before)))
             names = sorted(os.listdir(fd))
-            if len(names) > 128:raise Conflict('postboot directory inventory exceeds bound')
-            if path==self.log_cache and relative=='libvirt/qemu/log':
+            diagnostic = path==self.log_cache and relative=='libvirt/qemu/log'
+            # Retired guest logs legitimately outnumber active definitions.
+            # Keep their own bounded, metadata-only admission; configuration
+            # and execution-state directories retain the smaller limit.
+            if len(names) > (4096 if diagnostic else 128):
+                raise Conflict('postboot directory inventory exceeds bound')
+            if diagnostic:
                 # Logs (including retired guests) are diagnostics, not domain
                 # definitions or saved execution state. Never read or execute
                 # their contents, nor bind readiness to append timestamps.

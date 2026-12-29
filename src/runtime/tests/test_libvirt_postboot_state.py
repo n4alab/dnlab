@@ -214,6 +214,21 @@ def test_old_guest_logs_are_diagnostic_and_appends_do_not_invalidate_admission(t
     assert observer().capture()==approved
 
 
+@pytest.mark.parametrize('fault',[None,'symlink','mode','name'])
+def test_retired_log_history_exceeds_domain_limit_without_adopting_foreign_entries(tree,fault):
+    observer,_,cache,_,_=tree;logs=cache.parents[2]/'log';logs.mkdir(mode=0o700)
+    for i in range(141):
+        path=logs/('dnlab-retired-'+str(i)+'.log');path.touch(mode=0o600)
+    if fault=='symlink':(logs/'z-foreign.log').symlink_to('/foreign/unrelated')
+    elif fault=='mode':(logs/'dnlab-retired-140.log').chmod(0o644)
+    elif fault=='name':(logs/'z-execution.xml').touch(mode=0o600)
+    if fault:
+        with pytest.raises(Conflict,match='diagnostic log'):observer().capture()
+    else:
+        captured=observer().capture()
+        assert any(value.get('diagnostic_only') is True for tree in captured['trees'].values() for value in tree.values())
+
+
 def test_diagnostic_log_directory_does_not_follow_foreign_symlinks(tree):
     observer,_,cache,_,_=tree
     logs=cache.parents[2]/'log';logs.mkdir(mode=0o700)

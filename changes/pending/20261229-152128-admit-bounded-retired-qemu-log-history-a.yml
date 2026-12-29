@@ -1,0 +1,15 @@
+id: 20261229-152128-admit-bounded-retired-qemu-log-history-a
+type: bugfix
+title: Admit bounded retired QEMU log history after host reboot
+description: Allow a separate bounded metadata-only inventory for private diagnostic
+  logs while retaining strict configuration/state limits and rejecting foreign names,
+  permissions and symlinks. Completed VM history no longer blocks dedicated backend
+  activation after 128 log entries.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []
