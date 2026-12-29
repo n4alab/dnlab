@@ -1,0 +1,15 @@
+id: 20261228-235613-retire-incomplete-original-tap-allocatio
+type: internal
+title: Retire incomplete original TAP allocations without completion receipts
+description: Extend existing persistent TAP retirement to authenticated partial births
+  and independently verified absence under original per-VD exclusion. Preserve allocation
+  history and missing acknowledgements, require native queue exclusion and current
+  namespace/inode/ifindex/ownership, and never resend uncertain deletion.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

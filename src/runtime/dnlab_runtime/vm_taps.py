@@ -379,7 +379,9 @@ class PersistentVMTaps(VMTaps):
         require(row is not None, 'original persistent TAP intent missing')
         value=json.loads(row['payload']);definition=self.definitions.read(operation)
         keys=('id','birth','definition_sha256','context','protocol','phase','items')
-        fields(value,(*keys,'host_ended') if 'host_ended' in value else keys,'persistent VM TAP set')
+        extra=tuple(key for key in ('host_ended','allocation_retirement') if key in value)
+        require(len(extra)<=1,'distinct original TAP retirement paths required')
+        fields(value,(*keys,*extra),'persistent VM TAP set')
         require(value['protocol']==self.PROTOCOL and value['id']==operation
                 and value['birth']==definition['birth'] and row['domain_uuid']==value['birth']['uuid']
                 and value['definition_sha256']==definition['request_fingerprint']
@@ -399,12 +401,14 @@ class PersistentVMTaps(VMTaps):
                         and type(birth['kernel']['link']['ifindex']) is int
                         and birth['kernel']['link']['ifindex']>0, 'original persistent TAP birth differs')
             if item['proof'] is not None:self._ready(value,item,item['proof'])
-            require((item['phase'] in ('retained','remove_requested','removed'))==(item['proof'] is not None),
+            require(('allocation_retirement' in value and item['phase'] in ('remove_requested','removed'))
+                    or (item['phase'] in ('retained','remove_requested','removed'))==(item['proof'] is not None),
                     'persistent TAP completion evidence missing')
         require((value['phase']=='retained')==all(item['phase']=='retained' for item in value['items'])
                 or value['phase'] in ('removing','removed'), 'persistent TAP set phase differs')
         require(value['phase']!='removed' or all(item['phase']=='removed' for item in value['items']),
                 'persistent TAP removal incomplete')
+        if 'allocation_retirement' in value:self._allocation_retirement(value)
         if 'host_ended' in value:
             ended=value['host_ended']
             fields(ended,('retirement_id','retirement_sha256'),'host-ended TAP retirement')
@@ -728,17 +732,131 @@ class PersistentVMTaps(VMTaps):
             source()
         return self.read(operation)
 
+    def _allocation_retirement(self,value):
+        """Authenticate the original allocation separately from its removal."""
+        from .vm_definition_retirement import UnstartedDefinitionRetirement
+        saved=value['allocation_retirement']
+        fields(saved,('retirement_id','retirement_sha256','original_phase','original_items','source_sha256','items'),
+               'partial TAP retirement')
+        reader=UnstartedDefinitionRetirement.__new__(UnstartedDefinitionRetirement);reader.journal=self.journal
+        receipt=reader.read(saved['retirement_id'])
+        require(fingerprint(receipt)==saved['retirement_sha256'] and receipt['phase']=='retired'
+                and receipt['birth']==value['birth'] and receipt['proof'].get('never_defined') is True,
+                'partial TAP retirement requires original never-defined reservation retirement')
+        original=deepcopy(value);original.pop('allocation_retirement')
+        original.update(phase=saved['original_phase'],items=deepcopy(saved['original_items']))
+        require(original['phase'] in ('prepared','creating') and fingerprint(original)==saved['source_sha256']
+                and len(saved['items'])==len(original['items'])==len(value['items']),
+                'partial TAP allocation history differs')
+        for item,prior,step in zip(value['items'],original['items'],saved['items']):
+            fields(prior,('spec','phase','progress','birth','proof'),'original partial allocation item')
+            fields(step,('nonce','state','observation'),'partial TAP retirement child')
+            require(prior['phase'] in ('prepared','requested','retained')
+                    and (prior['phase']=='retained')==(prior['proof'] is not None)
+                    and all(item[key]==prior[key] for key in ('spec','progress','birth','proof'))
+                    and step['nonce']==item['spec']['tap']['nonce']
+                    and step['state'] in ('prepared','requested','absent')
+                    and item['phase']==(prior['phase'] if step['state']=='prepared' else
+                                        'remove_requested' if step['state']=='requested' else 'removed'),
+                    'partial TAP retirement changed original allocation evidence')
+            if step['observation'] is not None:
+                observation=step['observation']
+                fields(observation,('context','spec_sha256','kernel_identity','link'),'TAP removal observation')
+                require(prior['birth'] is not None and observation['context']==value['context']
+                        and observation['spec_sha256']==fingerprint(prior['spec']['tap'])
+                        and observation['kernel_identity']==prior['birth']['kernel_identity']
+                        and observation['link']['ifname']==prior['spec']['tap']['name']
+                        and observation['link']['ifindex']==prior['birth']['kernel']['link']['ifindex'],
+                        'TAP removal observation differs from original birth')
+            require(step['state']!='prepared' or step['observation'] is None,
+                    'unrequested TAP removal observation differs')
+            require(step['state']!='requested' or step['observation'] is not None,
+                    'requested TAP removal lacks original native observation')
+        require(value['phase'] in ('removing','removed')
+                and (value['phase']!='removed' or all(step['state']=='absent' for step in saved['items'])),
+                'partial TAP retirement completion differs')
+        return receipt
+
+    def _retire_allocation(self,value,retirement,receipt):
+        operation=value['id']
+        definition=deepcopy(receipt['definition'])
+        definition.update(phase='retired',retirement=dict(id=receipt['id'],definition_sha256=receipt['definition_sha256']))
+        def source():
+            require(self.kernel is self._kernel and self.endpoints is self.kernel
+                    and self.read(operation)==value and self.definitions.unchanged(definition)
+                    and retirement.read(receipt['id'])==receipt,'original partial TAP retirement source changed')
+            self.definitions._fence(definition)
+            require(self.read_context()==value['context'],'original partial TAP namespace changed')
+            expected=set() if value['phase']=='removed' else {
+                (item['birth']['kernel']['link']['ifindex'],item['spec']['tap']['name'])
+                for item in value['items'] if item['birth'] is not None}
+            claims={tuple(row) for row in self.journal.db.execute(
+                'SELECT ifindex,interface_name FROM vm_tap_ifindices WHERE operation_id=?',(operation,))}
+            require(claims==expected,'partial TAP original index claims changed')
+            verify_tap_reservations(self.journal,value['birth'],definition['xml'])
+        def observe(item):
+            spec=item['spec'];proof=item['proof']
+            if proof is not None:
+                if self.kernel.absent(spec['tap'],value['context'],proof):return None
+                current=self.kernel.observe(spec['tap'],value['context'],proof)
+                return {key:deepcopy(current[key]) for key in ('context','spec_sha256','kernel_identity','link')}
+            capability=getattr(self.kernel,'observe_birth',None)
+            require(callable(capability),'original partial TAP birth observer required')
+            return capability(spec['tap'],value['context'],item['birth'],uid=spec['uid'],gid=spec['gid'],
+                              alias=self._alias(value,item),progress=item['progress'])
+        source()
+        require(receipt['proof'].get('never_defined') is True,'partial allocation retirement requires never-defined owner')
+        require(retirement._domain(receipt,absence=True) is None,'retired partial allocation domain reappeared')
+        if 'allocation_retirement' not in value:
+            require(value['phase'] in ('prepared','creating'),'original incomplete TAP allocation required')
+            # Reject an unowned final child before deleting an earlier one.
+            for item in value['items']:observe(item)
+            original=deepcopy(value)
+            with self.journal.transaction():
+                source();value['allocation_retirement']=dict(retirement_id=receipt['id'],
+                    retirement_sha256=fingerprint(receipt),original_phase=original['phase'],
+                    original_items=original['items'],source_sha256=fingerprint(original),
+                    items=[dict(nonce=item['spec']['tap']['nonce'],state='prepared',observation=None)
+                           for item in original['items']])
+                value['phase']='removing';self._save(value)
+        for item,step in zip(value['items'],value['allocation_retirement']['items']):
+            source()
+            if step['state']=='requested':
+                require(observe(item) is None,'uncertain partial TAP deletion; no automatic resend')
+            elif step['state']=='absent':
+                require(observe(item) is None,'retired partial TAP reappeared');continue
+            else:
+                current=observe(item)
+                if current is not None:
+                    with self.journal.transaction():
+                        source();step.update(state='requested',observation=current)
+                        item['phase']='remove_requested';self._save(value)
+                    source();self.kernel.delete(item['spec']['tap'],value['context'],current)
+            require(observe(item) is None,'original partial TAP absence required')
+            with self.journal.transaction():
+                source();step['state']='absent';item['phase']='removed';self._save(value)
+        require(retirement._domain(receipt,absence=True) is None,'partial allocation domain appeared during retirement')
+        if value['phase']=='removed':return self.read(operation)
+        with self.journal.transaction():
+            source();expected=sum(item['birth'] is not None for item in value['items'])
+            deleted=self.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(operation,))
+            require(deleted.rowcount==expected,'partial TAP original index claims changed')
+            value['phase']='removed';self._save(value)
+        return self.read(operation)
+
     def retire(self, operation, retirement, retirement_id):
         """Remove owned TAPs only after the existing domain retirement finished."""
         from .vm_definition_retirement import UnstartedDefinitionRetirement
         require(isinstance(retirement,UnstartedDefinitionRetirement)
                 and retirement.definitions is self.definitions, 'original domain retirement required')
-        with self.journal.execution_lock:
+        with self.journal.vm_execution_lock(self.definitions.read(operation)['birth']), self.journal.execution_lock:
             value=self.read(operation);receipt=retirement.read(retirement_id)
             require(receipt['phase']=='retired' and receipt['birth']==value['birth'],
                     'completed original domain retirement required before TAP removal')
             if 'host_ended' in receipt:
                 return self._retire_ended_boot(value,retirement,receipt)
+            if value['phase'] in ('prepared','creating') or 'allocation_retirement' in value:
+                return self._retire_allocation(value,retirement,receipt)
             definition=deepcopy(receipt['definition'])
             definition.update(phase='retired',retirement=dict(id=receipt['id'],
                 definition_sha256=receipt['definition_sha256']))

@@ -115,8 +115,20 @@ def persistent_case(definition):
             if state['lost']:raise OSError('lost persistent creation reply')
             return proof
         def observe(self,spec,context,proof):
-            if state['links'].get(spec['name'])!=proof:raise Conflict('original kernel TAP changed')
+            actual=state['links'].get(spec['name'])
+            if actual is None or any(actual.get(key)!=value for key,value in proof.items()):
+                raise Conflict('original kernel TAP changed')
             return deepcopy(proof)
+        def observe_birth(self,spec,context,birth,**authority):
+            actual=state['links'].get(spec['name'])
+            index=None if birth is None else birth['kernel']['link']['ifindex']
+            if actual is None:
+                if any(row['link']['ifindex']==index for row in state['links'].values()):
+                    raise Conflict('original TAP index belongs to foreign name')
+                return None
+            if birth is None or actual['kernel_identity']!=birth['kernel_identity']:
+                raise Conflict('partial TAP original birth differs')
+            return {key:deepcopy(actual[key]) for key in ('context','spec_sha256','kernel_identity','link')}
         @contextmanager
         def pin(self,*args,**kwargs):yield
         def delete(self,spec,context,proof):
@@ -405,3 +417,64 @@ def test_fence_changed_after_tap_metadata_blocks_first_kernel_effect(persistent,
     with pytest.raises(RuntimeErrorBase):e.taps.apply(e.operation)
     assert e.state['creates']==0 and not e.state['links']
     assert e.taps.read(e.operation)['phase']=='creating'
+
+
+@pytest.fixture
+def partial(persistent):
+    from dnlab_runtime.vm_definition_retirement import UnstartedDefinitionRetirement
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests);e.state['lost']=True
+    with pytest.raises(OSError):e.taps.apply(e.operation)
+    original=e.taps.read(e.operation);assert original['items'][0]['birth'] is not None
+    retire=UnstartedDefinitionRetirement(e.definitions)
+    retire.prepare('partial-retire',e.operation);retire.apply('partial-retire')
+    return e,retire,original
+
+
+def test_partial_allocation_retirement_preserves_missing_completion_and_history(partial):
+    e,retire,original=partial
+    result=e.taps.retire(e.operation,retire,'partial-retire')
+    assert result['phase']=='removed' and e.state['deletes']==1 and not e.state['links']
+    assert result['items'][0]['proof'] is None
+    assert result['items'][0]['birth']==original['items'][0]['birth']
+    assert result['allocation_retirement']['original_items']==original['items']
+    assert retire.read('partial-retire')['proof']['never_defined'] is True
+    assert e.definitions.journal.db.execute('SELECT count(*) FROM vm_tap_ifindices').fetchone()[0]==0
+    assert e.taps.retire(e.operation,retire,'partial-retire')==result and e.state['deletes']==1
+
+
+def test_entirely_unallocated_taps_retire_by_absence_without_creation(persistent):
+    from dnlab_runtime.vm_definition_retirement import UnstartedDefinitionRetirement
+    e=persistent;original=e.taps.prepare(e.operation,e.scope,e.requests)
+    retire=UnstartedDefinitionRetirement(e.definitions);retire.prepare('partial-retire',e.operation);retire.apply('partial-retire')
+    result=e.taps.retire(e.operation,retire,'partial-retire')
+    assert result['phase']=='removed' and e.state['creates']==e.state['deletes']==0
+    assert all(item['birth'] is None and item['proof'] is None for item in result['items'])
+    assert result['allocation_retirement']['original_phase']=='prepared'
+
+
+@pytest.mark.parametrize('fault',['foreign-name','inode','namespace','index-claim','domain','queue-busy'])
+def test_partial_retirement_conflicts_preserve_original_resources(partial,monkeypatch,fault):
+    import errno
+    from types import SimpleNamespace
+    e,retire,original=partial
+    if fault=='foreign-name':e.state['links'][e.requests[-1]['name']]=deepcopy(next(iter(e.state['links'].values())))
+    elif fault=='inode':next(iter(e.state['links'].values()))['kernel_identity']['inode']+=1
+    elif fault=='namespace':e.state['scope']['inode']+=1
+    elif fault=='index-claim':e.definitions.journal.db.execute('DELETE FROM vm_tap_ifindices WHERE operation_id=?',(e.operation,))
+    elif fault=='domain':e.original_definition[3]['domains'][original['birth']['uuid']]=SimpleNamespace()
+    else:
+        monkeypatch.setattr(e.kernel,'delete',lambda *args:(_ for _ in ()).throw(OSError(errno.EBUSY,'queue attached')))
+    links=deepcopy(e.state['links'])
+    with pytest.raises((RuntimeErrorBase,OSError)):e.taps.retire(e.operation,retire,'partial-retire')
+    assert e.state['links']==links and e.state['deletes']==0
+    if fault=='queue-busy':
+        with pytest.raises(RuntimeErrorBase,match='no automatic resend'):e.taps.retire(e.operation,retire,'partial-retire')
+
+
+def test_partial_retirement_lost_delete_response_recovers_absence_without_resend(partial):
+    e,retire,original=partial;e.state['lost_delete']=True
+    with pytest.raises(OSError,match='lost delete'):e.taps.retire(e.operation,retire,'partial-retire')
+    value=e.taps.read(e.operation)
+    assert value['items'][0]['proof'] is None and value['items'][0]['phase']=='remove_requested'
+    assert e.taps.retire(e.operation,retire,'partial-retire')['phase']=='removed'
+    assert e.state['deletes']==1

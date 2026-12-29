@@ -181,6 +181,42 @@ class PersistentTapKernel:
                     'original persistent TAP configuration changed')
         return deepcopy(proof)
 
+    def observe_birth(self, spec, scope, birth, *, uid, gid, alias, progress):
+        """Observe an incomplete original birth, never certify allocation."""
+        self._scope(scope)
+        index=None if birth is None else birth['kernel']['link']['ifindex']
+        matches=[row for row in self.inventory()
+                 if row['ifname']==spec['name'] or index is not None and row['ifindex']==index]
+        if not matches:
+            self._scope(scope);return None
+        require(birth is not None and len(matches)==1 and matches[0]['ifname']==spec['name']
+                and matches[0]['ifindex']==index,'partial TAP lacks an exclusive original birth')
+        original=birth['kernel']
+        require(original['context']==scope and original['request_sha256']==fingerprint(spec),
+                'partial TAP birth namespace or request differs')
+        with self.pin(spec,scope,birth['kernel_identity']):
+            link=self._link(spec,scope);observed=self.projection(link);before=self.projection(original['link'])
+            require(all(observed[key]==before[key] for key in ('ifname','ifindex','address','mtu','kind'))
+                    and observed['kind']=='tun' and observed['master'] in (None,0)
+                    and 'UP' not in link.get('flags',[]) and observed['tun']['multi_queue'] is False
+                    and all(observed['tun'][key]==before['tun'][key] for key in ('type','pi','vnet_hdr')),
+                    'partial TAP original configuration changed')
+            tun=observed['tun'];owner=tun['user'];group=tun['group'];persist=tun['persist']
+            require(type(persist) is bool and owner in (None,uid) and group in (None,gid)
+                    and (group is None or owner==uid) and (not persist or (owner,group)==(uid,gid)),
+                    'partial TAP ownership is not an authorized mutation prefix')
+            require(progress in ('created','persistent_requested','persistent','alias_requested'),
+                    'partial TAP has no original ownership mutation intent')
+            if progress=='created':require((owner,group,persist)==(None,None,False),'unrequested TAP ownership effect')
+            if progress in ('persistent','alias_requested'):
+                require((owner,group,persist)==(uid,gid,True),'acknowledged TAP persistence changed')
+            require(observed['alias'] in ('',alias) if progress=='alias_requested' else observed['alias']=='',
+                    'partial TAP alias is not authorized by its original intent')
+            # This observation intentionally omits the allocation completion
+            # fields (birth_sha256/uid/gid/alias). It only permits retirement.
+            return dict(context=deepcopy(scope),spec_sha256=fingerprint(spec),
+                        kernel_identity=deepcopy(birth['kernel_identity']),link=observed)
+
     def delete(self, spec, scope, proof):
         from .kernel_endpoint import delete_packet
         from .vm_tap_device import IFREQ,TUNSETIFF,TUNGETIFF,IFF_TAP,IFF_NO_PI,IFF_VNET_HDR

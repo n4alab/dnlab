@@ -76,3 +76,44 @@ def test_delete_holds_original_single_queue_until_original_link_removed(monkeypa
     for fd in state['fds']:
         with pytest.raises(OSError) as error:fstat(fd)
         assert error.value.errno==errno.EBADF
+
+
+@pytest.mark.parametrize('progress,owner,group,persist,alias,valid',[
+    ('created',None,None,False,'',True),
+    ('persistent_requested',1001,None,False,'',True),
+    ('persistent_requested',1001,1002,False,'',True),
+    ('persistent_requested',1001,1002,True,'',True),
+    ('persistent',1001,1002,True,'',True),
+    ('alias_requested',1001,1002,True,'dnlab-vm:original',True),
+    ('created',1001,None,False,'',False),
+    ('persistent_requested',None,1002,False,'',False),
+    ('persistent_requested',1001,None,True,'',False),
+    ('persistent_requested',1003,1002,True,'',False),
+    ('persistent_requested',1001,1002,True,'dnlab-vm:original',False),
+    ('persistent',1001,1002,False,'',False),
+    ('alias_requested',1001,1002,True,'foreign',False),
+])
+def test_partial_birth_observation_checks_authorized_mutation_prefix(monkeypatch,progress,owner,group,persist,alias,valid):
+    spec=dict(name='dtp-partial',nonce='a'*32,ifindex=None,vnet_header=True)
+    scope=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=12345)
+    identity=dict(device=53,inode=800)
+    original=dict(ifname=spec['name'],ifindex=17,address='02:00:00:00:00:01',mtu=1500,flags=[],
+        linkinfo=dict(info_kind='tun',info_data=dict(type='tap',pi=False,vnet_hdr=True,multi_queue=False,persist=False)))
+    birth=dict(kernel_identity=identity,kernel=dict(context=scope,request_sha256=fingerprint(spec),link=original))
+    current=deepcopy(original);current['ifalias']=alias
+    current['linkinfo']['info_data'].update(persist=persist)
+    if owner is not None:current['linkinfo']['info_data']['user']=owner
+    if group is not None:current['linkinfo']['info_data']['group']=group
+    kernel=PersistentTapKernel(inventory=lambda:[deepcopy(current)],read_context=lambda:scope)
+    monkeypatch.setattr(kernel,'_scope',lambda expected:None)
+    @contextmanager
+    def pin(request,context,expected=None,**kwargs):
+        assert expected==identity;yield identity
+    monkeypatch.setattr(kernel,'pin',pin)
+    if valid:
+        value=kernel.observe_birth(spec,scope,birth,uid=1001,gid=1002,alias='dnlab-vm:original',progress=progress)
+        assert set(value)=={'context','spec_sha256','kernel_identity','link'}
+        assert 'birth_sha256' not in value
+    else:
+        with pytest.raises(RuntimeErrorBase):
+            kernel.observe_birth(spec,scope,birth,uid=1001,gid=1002,alias='dnlab-vm:original',progress=progress)
