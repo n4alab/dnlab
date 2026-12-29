@@ -137,6 +137,67 @@ def test_real_boot_contract_consumes_durable_feed_before_cpu_resume(event_boot):
     assert e.state['starts']==e.state['resumes']==1
 
 
+def test_empty_aligned_drain_needs_no_exclusive_gate_or_journal_write(event_boot,monkeypatch):
+    e=event_boot;value=e.driver.apply(e.operation);source_id=value['boot']['source_id']
+    original=e.source.read(source_id);changes=e.source.journal.db.total_changes
+    gate=e.source.journal.execution_lock;enter=type(gate).__enter__
+    def exclusive(self):
+        if self is gate:pytest.fail('empty observation took the exclusive mutation gate')
+        return enter(self)
+    monkeypatch.setattr(type(gate),'__enter__',exclusive)
+    monkeypatch.setattr(e.source,'pump',lambda:pytest.fail('empty observation repeated exclusive pump'))
+    assert e.source._drain(source_id)==original
+    assert e.source.journal.db.total_changes==changes
+    assert e.feed.acknowledged==original['cursor']
+
+
+@pytest.mark.parametrize('persisted_before_drain',[False,True])
+def test_new_or_already_persisted_events_still_reduce_exclusively(event_boot,monkeypatch,persisted_before_drain):
+    e=event_boot;value=e.driver.apply(e.operation);source_id=value['boot']['source_id']
+    old=e.source.read(source_id);e.feed.emit(kind='reboot')
+    if persisted_before_drain:
+        e.source.pump()
+        assert not e.feed.queue and e.source.read(source_id)==old
+    gate=e.source.journal.execution_lock;enter=type(gate).__enter__;calls=[]
+    def exclusive(self):
+        if self is gate:calls.append(True)
+        return enter(self)
+    monkeypatch.setattr(type(gate),'__enter__',exclusive)
+    current=e.source._drain(source_id)
+    assert calls and current['cursor']==old['cursor']+1==e.feed.acknowledged
+    assert e.source.tracker.read(source_id)['reboot_count']==1
+    calls.clear()
+    assert e.source._drain(source_id)==current and not calls
+
+
+@pytest.mark.parametrize('fault',['feed_id','loop_sha256','extra'])
+def test_malformed_empty_feed_cannot_bypass_original_validation(event_boot,monkeypatch,fault):
+    e=event_boot;value=e.driver.apply(e.operation);source_id=value['boot']['source_id']
+    original=e.source.read(source_id);read=e.feed.read
+    def malformed(cursor):
+        batch=read(cursor)
+        batch[fault]='foreign'
+        return batch
+    monkeypatch.setattr(e.feed,'read',malformed)
+    with pytest.raises(RuntimeErrorBase):e.source._drain(source_id)
+    assert e.source.read(source_id)==original
+
+
+def test_event_arriving_after_empty_observation_is_not_skipped(event_boot,monkeypatch):
+    e=event_boot;value=e.driver.apply(e.operation);source_id=value['boot']['source_id']
+    original=e.source.read(source_id);read=e.feed.read;late=[True]
+    def arriving(cursor):
+        batch=read(cursor)
+        if late[0]:
+            late[0]=False;e.feed.emit(kind='reboot')
+        return batch
+    monkeypatch.setattr(e.feed,'read',arriving)
+    assert e.source._drain(source_id)==original and e.feed.queue
+    current=e.source._drain(source_id)
+    assert current['cursor']==original['cursor']+1==e.feed.acknowledged
+    assert not e.feed.queue and e.source.tracker.read(source_id)['reboot_count']==1
+
+
 def test_console_event_check_keeps_original_feed_without_recapturing_domain(event_boot,monkeypatch):
     e=event_boot;value=e.driver.apply(e.operation)
     def forbidden(*args):raise AssertionError('serial polling must use its held original process')

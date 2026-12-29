@@ -43,8 +43,9 @@ class Gate:
         """Independent owned effects may overlap; global fence writers may not.
 
         Use the same inode and native flock as the exclusive gate. The caller
-        must also hold its original per-VD gate. This is not permission to
-        mutate shared allocations or reduce the common event stream.
+        must also hold its original per-VD gate when performing an owned
+        effect. Pure cursor observations perform no SQL mutation. This is not
+        permission to mutate shared allocations or reduce the common stream.
         """
         nested=getattr(self.local,'depth',0) or getattr(self.local,'shared_depth',0)
         fd=None

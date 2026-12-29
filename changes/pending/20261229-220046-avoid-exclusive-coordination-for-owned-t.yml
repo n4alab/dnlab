@@ -1,0 +1,14 @@
+id: 20261229-220046-avoid-exclusive-coordination-for-owned-t
+type: change
+title: Avoid exclusive coordination for owned TAP effects and empty event reads
+description: Reuse the existing shared execution fence for per-VD persistent TAP effects
+  and aligned empty native event observations; retain exclusive event reduction, durable
+  cursor acknowledgement, resource reservations and ownership checks.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -159,6 +159,22 @@ class LibvirtBootEvents:
         return self.observer(deepcopy(boot['reference']),deepcopy(boot['process_record']))(deepcopy(birth))
 
     def _drain(self, source_id):
+        # A live feed with no new input and an already reduced source needs
+        # no global mutation. Fence writers and cursor reducers still exclude
+        # this bounded observation through the existing shared kernel gate.
+        # Leave it before entering the exclusive path: never upgrade a flock
+        # or reuse the speculative batch after another reducer may have run.
+        with self.journal.execution_lock.shared():
+            value=self._feed();batch=self.feed.read(value['cursor'])
+            source=self.read(source_id)
+            if (source['cursor']==value['cursor'] and type(batch) is dict and batch==dict(
+                    feed_id=value['id'],loop_sha256=value['loop_sha256'],events=[])):
+                require(source['phase']!='recovery_required',
+                        'boot event source requires qualified recovery: '+source['reason'])
+                # This cursor was committed before this observation. A prior
+                # lost ACK may release retained queue memory, never skip data.
+                self.feed.acknowledge(value['cursor'])
+                return source
         with self.journal.execution_lock:
             cursor=self.pump();source=self.read(source_id)
             require(source['phase']!='recovery_required', 'boot event source requires qualified recovery: '+source['reason'])

@@ -433,6 +433,29 @@ def test_tap_effect_checks_its_claim_without_readmitting_complete_set(persistent
     assert e.state['creates']==len(e.requests)
 
 
+def test_owned_tap_effects_share_the_fence_without_serializing_other_readers(persistent,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    e=persistent;e.taps.prepare(e.operation,e.scope,e.requests)
+    gate=e.taps.journal.execution_lock;create=e.kernel.create;effects=[]
+    def independent():
+        with gate.shared():return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def kernel(*args,**kwargs):
+            original=kwargs['mutation']
+            @contextmanager
+            def effect():
+                with original():
+                    assert not getattr(gate.local,'depth',0)
+                    assert getattr(gate.local,'shared_depth',0)==1
+                    assert pool.submit(independent).result(timeout=3)
+                    effects.append(True)
+                    yield
+            return create(*args,**dict(kwargs,mutation=effect))
+        monkeypatch.setattr(e.kernel,'create',kernel)
+        assert e.taps.apply(e.operation)['phase']=='retained'
+    assert len(effects)==2*len(e.requests)
+
+
 def test_tap_progress_does_not_readmit_sibling_resources(persistent,monkeypatch):
     e=persistent;e.taps.prepare(e.operation,e.scope,e.requests)
     create=e.kernel.create;local=e.taps._local;inside=[]

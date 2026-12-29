@@ -650,7 +650,11 @@ class PersistentVMTaps(VMTaps):
                     expected=dict(id=value['id'],domain_uuid=value['birth']['uuid'],
                                   payload=canonical(value),fingerprint=fingerprint(value))
                     birth=value['birth'];name=item['spec']['tap']['name']
-                    with self.journal.execution_lock:
+                    # The original FD/name belongs to this per-VD operation.
+                    # Kernel EXCL and the SQL reservations exclude another
+                    # allocator; a fence reader protects the effect without
+                    # serializing unrelated TAP owner/persistence changes.
+                    with self.journal.execution_lock.shared():
                         self._checkpoint(value,definition,expected=expected)
                         claim=self.journal.db.execute('SELECT * FROM resources WHERE key=?',
                                                       ('interface:'+name,)).fetchone()
