@@ -1,0 +1,15 @@
+id: 20261230-152201-preserve-native-sdk-provenance-across-ap
+type: bugfix
+title: Preserve native SDK provenance across application service restarts
+description: Disable implicit libvirt client autostart and bind one-shot SDK import
+  records to the existing authenticated runtime process epoch. A fresh service process
+  can reuse the application journal without deleting previous import evidence; a second
+  import within the original process remains forbidden.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

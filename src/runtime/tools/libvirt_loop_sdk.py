@@ -58,7 +58,7 @@ class LoopSDK:
     APIS = ('virEventRegisterDefaultImpl', 'virEventAddTimeout', 'virEventRunDefaultImpl')
 
     def __init__(self,journal,profile,*,preflight,isolated=isolated_interpreter,
-                 opener=open_resource,load_extension=extension_from_fd):
+                 opener=open_resource,load_extension=extension_from_fd,runtime=None):
         fields(profile,('source','extension'),'loop SDK profile')
         for asset in profile.values():
             fields(asset,('path','sha256'),'loop SDK asset')
@@ -71,6 +71,12 @@ class LoopSDK:
         self.journal,self.profile=journal,deepcopy(profile)
         self.preflight,self.isolated,self.opener,self.load_extension=preflight,isolated,opener,load_extension
         self.attempted=False;self.sdk=None;self.native=None;self.receipt=None
+        self.runtime,self.runtime_epoch=runtime,None
+        if runtime is not None:
+            from dnlab_runtime.vm_runtime_process import RuntimeProcess
+            require(isinstance(runtime,RuntimeProcess) and runtime.journal is journal,
+                    'original application runtime required for SDK import')
+            self.runtime_epoch=runtime.check()
         with journal.transaction():
             journal.db.execute(f'CREATE TABLE IF NOT EXISTS {self.TABLE} '
                 '(id TEXT PRIMARY KEY,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
@@ -78,6 +84,14 @@ class LoopSDK:
     def _guard(self):
         require(self.isolated() is True and self.preflight()==fingerprint(self.profile),
                 'original isolated interpreter/SDK scope differs')
+        if self.runtime is not None:
+            self.runtime._alive()
+            row=self.journal.db.execute('SELECT payload,fingerprint FROM vm_runtime_epochs WHERE id=?',
+                                        (self.runtime_epoch['id'],)).fetchone()
+            require(self.runtime.epoch==self.runtime_epoch and row is not None
+                    and row['payload']==canonical(self.runtime_epoch)
+                    and row['fingerprint']==fingerprint(self.runtime_epoch),
+                    'original SDK runtime epoch differs')
 
     def _save(self,value):
         with self.journal.transaction():
@@ -111,11 +125,15 @@ class LoopSDK:
             self.attempted=True;self._guard()
             require(self.SOURCE_MODULE not in sys.modules and self.NATIVE_MODULE not in sys.modules,
                     'fresh child required; existing SDK modules cannot be adopted')
-            value=dict(id=uuid.uuid4().hex,profile=deepcopy(self.profile),phase='import_requested',
+            identity=self.runtime_epoch['id'] if self.runtime_epoch is not None else uuid.uuid4().hex
+            value=dict(id=identity,profile=deepcopy(self.profile),phase='import_requested',
                        assets=None,error=None)
+            if self.runtime_epoch is not None:
+                value['runtime_epoch_sha256']=fingerprint(self.runtime_epoch)
             with self.journal.transaction():
-                require(self.journal.db.execute(f'SELECT 1 FROM {self.TABLE}').fetchone() is None,
-                        'SDK journal is one-shot; no replacement import')
+                prior=(self.journal.db.execute(f'SELECT 1 FROM {self.TABLE} WHERE id=?',(identity,))
+                       if self.runtime_epoch is not None else self.journal.db.execute(f'SELECT 1 FROM {self.TABLE}'))
+                require(prior.fetchone() is None,'SDK import is one-shot for its original runtime; no replacement import')
                 self.journal.db.execute(f'INSERT INTO {self.TABLE} VALUES(?,?,?)',
                     (value['id'],canonical(value),fingerprint(value)))
             try:
@@ -181,12 +199,13 @@ class QEMUSDK(LoopSDK):
     APIS = ('qemuMonitorCommand',)
 
     def __init__(self, journal, profile, *, base, preflight, isolated=isolated_interpreter,
-                 opener=open_resource, load_extension=None):
+                 opener=open_resource, load_extension=None, runtime=None):
         require(isinstance(base,LoopSDK) and base.SOURCE_MODULE == 'libvirt',
                 'original main libvirt SDK loader required')
         self.base = base
+        require(runtime is base.runtime,'QEMU SDK requires the original main SDK runtime')
         super().__init__(journal, profile, preflight=preflight, isolated=isolated, opener=opener,
-            load_extension=load_extension or (lambda fd:extension_from_fd(fd,name='libvirtmod_qemu')))
+            load_extension=load_extension or (lambda fd:extension_from_fd(fd,name='libvirtmod_qemu')),runtime=runtime)
 
     def _guard(self):
         self.base.check()

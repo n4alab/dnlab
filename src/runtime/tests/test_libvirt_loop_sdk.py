@@ -14,6 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from libvirt_loop_sdk import LoopSDK
 from dnlab_runtime.journal import Journal
 from dnlab_runtime.manifest import RuntimeErrorBase, fingerprint
+from test_vm_runtime_process import runtime_process
 
 SOURCE=b'''import libvirtmod
 def virEventRegisterDefaultImpl(): return 0
@@ -141,3 +142,37 @@ def test_foreign_native_registration_is_rejected_without_replacing_it(sdk_files)
     with pytest.raises(RuntimeErrorBase,match='freshly loaded native'):loader.load()
     assert sys.modules['libvirtmod'].__name__=='foreign'
     assert 'libvirt' not in sys.modules and e.state['loads']==1
+
+
+def test_new_runtime_can_import_without_erasing_previous_process_receipts(sdk_files,runtime_process):
+    e=sdk_files;runtime,epoch,_,state,make=runtime_process
+    providers=e.create()
+    def create(owner):
+        return LoopSDK(owner.journal,e.profile,preflight=providers.preflight,
+            isolated=providers.isolated,opener=providers.opener,
+            load_extension=providers.load_extension,runtime=owner)
+    first=create(runtime);first.load()
+    assert first.receipt['id']==epoch['id']
+    before=deepcopy(first.receipt)
+    # Only the synthetic loader is reset to model another OS process. The
+    # production loader never unloads modules or reuses native extension pins.
+    for module in ('libvirt','libvirtmod'):sys.modules.pop(module,None)
+    with pytest.raises(RuntimeErrorBase,match='one-shot'):
+        create(runtime).load()
+    successor=make();next_epoch=successor.start()
+    second=create(successor);second.load()
+    assert second.receipt['id']==next_epoch['id']!=epoch['id']
+    rows=runtime.journal.db.execute('SELECT payload FROM libvirt_loop_sdk_imports').fetchall()
+    assert len(rows)==2 and before in [json.loads(row[0]) for row in rows]
+    assert e.state['loads']==2
+
+
+def test_sdk_scoped_import_refuses_a_lost_runtime_witness(sdk_files,runtime_process):
+    import select
+    e=sdk_files;runtime,_,_,state,_=runtime_process;providers=e.create()
+    loader=LoopSDK(runtime.journal,e.profile,preflight=providers.preflight,
+        isolated=providers.isolated,opener=providers.opener,
+        load_extension=providers.load_extension,runtime=runtime)
+    state['events']=[select.POLLNVAL]
+    with pytest.raises(RuntimeErrorBase,match='pidfd'):loader.load()
+    assert e.state['loads']==0

@@ -21,6 +21,9 @@ from tools.libvirt_loop_sdk import LoopSDK, QEMUSDK
 def open_runtime(*, journal, native, platform, sources_sha256, verify_sources,
           read_context, owner_stack, save, machine, retain, sdk_journal, expected_domains):
     context=platform['context'];assets=platform['assets']
+    # Service availability belongs to the supervised dedicated daemons. A
+    # client connection must never spawn a replacement libvirt instance.
+    os.environ['LIBVIRT_AUTOSTART']='0'
     require(read_context()==context and verify_sources()==sources_sha256,
             'original native runtime source/context required')
     reader=AccountWorkerObserver(journal)
@@ -44,9 +47,9 @@ def open_runtime(*, journal, native, platform, sources_sha256, verify_sources,
         require(read_context()==context and verify_sources()==sources_sha256,
                 'original SDK runtime source/context changed')
         return fingerprint(profile)
-    loader=LoopSDK(sdk_journal,main_profile,preflight=lambda:sdk_check(main_profile))
+    loader=LoopSDK(sdk_journal,main_profile,preflight=lambda:sdk_check(main_profile),runtime=runtime)
     sdk=loader.load()
-    qemu_loader=QEMUSDK(sdk_journal,qemu_profile,base=loader,preflight=lambda:sdk_check(qemu_profile))
+    qemu_loader=QEMUSDK(sdk_journal,qemu_profile,base=loader,preflight=lambda:sdk_check(qemu_profile),runtime=runtime)
     qemu_sdk=qemu_loader.load()
     loop=LibvirtEventLoop(runtime,sdk);current.loop=loop
     loop.start();save('event-loop.json',loop.receipt)
