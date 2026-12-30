@@ -28,7 +28,7 @@ def parser():
     serve = commands.add_parser("serve")
     serve.add_argument("--state-dir", type=Path, default=Path("/var/lib/dnlab-runtime"))
     serve.add_argument("--docker-socket", default="/var/run/docker.sock")
-    serve.add_argument('--native-config', type=Path,
+    serve.add_argument('--native-config', type=Path, default=Path('/etc/dnlab/runtime/native.json'),
                        help='qualified native VM host configuration; no daemon activation or workload fallback')
     commands.add_parser("capabilities")
     commands.add_parser("templates")
@@ -93,7 +93,8 @@ def interactive_console(stream):
 def serve(args):
     if os.geteuid() != 0:
         raise RuntimeErrorBase("daemon must run as root for host namespace operations")
-    if args.native_config is not None and not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
+    if args.native_config is None:raise RuntimeErrorBase('native VM service configuration required; no workload fallback')
+    if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         # Exec the same process before opening state, SDKs or native resources.
         # The client CLI remains ordinary; only the native service needs the
         # already qualified isolated loader and original interpreter identity.
@@ -104,10 +105,8 @@ def serve(args):
         journal = Journal(args.state_dir)
         try:
             with ExitStack() as stack:
-                vm = None
-                if args.native_config is not None:
-                    from tools.vm_application_entry import configured_application
-                    vm=stack.enter_context(configured_application(journal,args.native_config))
+                from tools.vm_application_entry import configured_application
+                vm=stack.enter_context(configured_application(journal,args.native_config))
                 engine = Engine(journal, Backend(Docker(args.docker_socket)), vm_application=vm)
                 with Server(args.socket, engine) as server:
                     def stop(signum, frame):

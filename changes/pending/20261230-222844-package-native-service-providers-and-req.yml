@@ -1,0 +1,15 @@
+id: 20261230-222844-package-native-service-providers-and-req
+type: change
+title: Package native service providers and require VM service configuration
+description: Include only the existing production host provider closure in runtime
+  package and image sources, and make the normal service require native VM configuration
+  rather than silently opening the historical container workload path.
+components:
+- runtime
+audience:
+- developer
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

@@ -14,8 +14,9 @@ or vrnetlab. Existing installations and their resources remain untouched.
 Immutable filesystem template bundles, independent writable overlays and native
 TAP links reuse the existing runtime implementation. Development proceeds through
 real OpenWrt lifecycle, two-VM connectivity and three-VM forwarding before broader
-device qualification and application/distributed integration. No complete VM
-lifecycle has been operationally qualified yet. A running domain alone does not
+device qualification and application/distributed integration. Native lifecycle,
+local connectivity and forwarding have been operationally demonstrated; normal
+application/GUI deployment and distributed integration remain incomplete. A running domain alone does not
 prove guest readiness, shutdown, restart or disk persistence.
 
 The component notes below preserve earlier implementation and qualification
@@ -27,6 +28,43 @@ libvirt service. The chosen host target is a supervised session under a dedicate
 non-root dNLab account, with private socket/state and the runtime as its only
 ordinary writer. KVM/TAP/storage access and packaging still need qualification.
 This is an implementation target, not an operational claim.
+
+## Native application service integration
+
+The normal `dnlab-runtime serve` entry requires the operator's native host
+configuration, by default `/etc/dnlab/runtime/native.json`. Missing or invalid
+configuration fails closed; it does not select a container VD implementation.
+The package and image sources include the twenty existing host providers needed
+by that entry, excluding standalone qualification runners. Package-layout tests
+do not establish an installed, supervised service or an operational runtime image.
+
+The native API has exercised initial start, status, ordinary stop and complete
+removal. The template catalog, VM topology compiler, existing FFD placement,
+GUI palette and console integration are implemented; their complete normal GUI
+laboratory workflow still requires operational qualification. In particular,
+management attachment and public deployment/state integration remain incomplete.
+The public deploy controller rejects VM execution before the historical pipeline
+until those connections are available. No Containerlab fallback is provided.
+
+`GET /v1/templates` exposes immutable template references, hardware, ordered
+guest ports and eligible management ports. It omits bundle paths, asset contents
+and bootstrap input. `GET /v1/nodes/{lab}/{node}/interfaces` publishes original
+TAP names, kernel indices and namespace identity alongside the original VM
+binding. Coordinators must use those bindings, never infer TAP names. Both reads
+require `X-Dnlab-Journal` matching the original runtime journal.
+
+The normal CLI exposes `templates`, `interfaces LAB NODE` and `console LAB NODE`.
+Use the common `--socket` and `--expected-journal-id` options before the command.
+Console access uses the original QEMU peer through `VMConsole`, with a bounded
+connection handshake and raw serial transport; it sends no guest command and
+waits for no NOS prompt. `Ctrl+]` disconnects without shutting down the VM.
+An explicit `--original-binding JSON` pins a previously published VM generation;
+otherwise the console command inspects the currently selected committed VM.
+Interactive input/output is neither recorded nor hashed by this path. Close the
+interactive console before requesting serial-based ordinary guest shutdown.
+
+The following sections retain earlier component contracts and experimental
+history; they do not enable container virtual devices in the normal VM service.
 
 Offline VM preparation now consists of `vm_template.py`, `vm_bundle.py` and
 `libvirt_xml.py`. The first contract describes one x86_64 VM with an explicitly
