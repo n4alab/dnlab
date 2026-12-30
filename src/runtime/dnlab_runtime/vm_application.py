@@ -166,6 +166,17 @@ class VMApplication:
         if not self.local_bridges:raise Conflict('original VM bridge capability is unavailable')
         return self.prepare_start.tap_authority(operation)
 
+    def console(self,lab,node,binding):
+        from .vm_request import validate_binding
+        validate_binding(binding)
+        current,value=self._committed(lab,node)
+        original=self.journal.get(value['id'],private=True)
+        provider=getattr(self.prepare_start,'console',None)
+        if (current['state']!='running' or binding!=completed_binding(self.journal,value['id'],original['payload'])
+                or not callable(provider)):
+            raise Conflict('original running VM console capability required')
+        return provider(value['id'],deepcopy(value['receipt']))
+
     @property
     def actions(self):
         return ['start']+(['stop'] if self.stop is not None else [])+(['remove'] if self.remove is not None else [])
@@ -325,5 +336,6 @@ class VMApplication:
                 'workload_type': 'vm', 'committed_state': current['state'],
                 'observed_state': observed['state'], 'domain_uuid': value['birth']['uuid'],
                 'generation': value['birth']['generation'],
+                'vm_binding':self.journal.get(value['id'])['vm_binding'],
                 'template_sha256': value['birth']['template_sha256'],
                 'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}

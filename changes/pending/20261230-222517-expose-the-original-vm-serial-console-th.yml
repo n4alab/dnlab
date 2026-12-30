@@ -1,0 +1,18 @@
+id: 20261230-222517-expose-the-original-vm-serial-console-th
+type: feature
+title: Expose the original VM serial console through the application path
+description: Bridge the existing VMConsole capability through the journal-bound local
+  transport and normal CLI, resolve its original VM publication for the GUI, and reuse
+  the SSH/PTY terminal without Docker VD identity, guest readiness probes, transcript
+  storage or automatic guest commands.
+components:
+- gui
+- multinode
+- runtime
+audience:
+- operator
+- user
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

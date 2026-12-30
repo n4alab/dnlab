@@ -37,6 +37,10 @@ class ConsoleController:
         node_name: str,
     ) -> None:
         kind = self._lookup_kind(lab, node_name)
+        if kind=='vm':
+            descriptor=await multinode.resolve_runtime_relay(lab,node_name)
+            await self._console.attach_native(websocket,descriptor)
+            return
         container_name, mgmt_ipv4 = await self._resolve_runtime_info(lab, node_name)
         container = ContainerInfo(
             name=container_name,

@@ -5,7 +5,7 @@ This composition performs no native resource mutation and introduces no alternat
 boot implementation, scheduler or ownership ledger.
 """
 from copy import deepcopy
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import PurePosixPath
@@ -146,6 +146,26 @@ class NativeVMStartFactory:
         require(isinstance(taps,PersistentVMTaps) and taps.definitions is self.definitions
                 and taps.journal is self.journal,'original VM TAP authority required')
         return taps
+
+    @contextmanager
+    def console(self, operation, receipt):
+        """Use the original console capability, with one interactive writer."""
+        from .vm_console import VMConsole
+        require(operation in self.controllers,'original application console capability is unavailable')
+        controller=self.controllers[operation]
+        saved=controller.initial.read(operation)
+        require(saved['phase']=='running' and saved['receipt']==receipt,'original VM console owner differs')
+        with ExitStack() as stack:
+            with self.journal.vm_execution_lock(saved['birth']):
+                require(not getattr(controller,'user_console_active',False),'original VM console is already in use')
+                boot=controller.boot(operation);storage=controller.storage(operation)
+                console=VMConsole(boot,controller.directories,operation,pin_directory=storage.files._root)
+                stream=stack.enter_context(console.connect(timeout=1))
+                controller.user_console_active=True
+            try:yield stream
+            finally:
+                with self.journal.vm_execution_lock(saved['birth']):
+                    stack.close();controller.user_console_active=False
 
     def _shutdown_policy(self, original):
         from .vm_shutdown import _capability
@@ -329,6 +349,8 @@ class NativeVMStartFactory:
         from .vm_shutdown import VMShutdownDriver
         from tools.openwrt_vm_probe import OpenWrtSerialShutdown
         creator,instance=self._lifecycle_instance(request)
+        require(not getattr(instance,'user_console_active',False),
+                'close the original interactive console before ordinary guest shutdown')
         original=self.definitions.read(creator)
         require(fingerprint(original['boot']['process_record'])==request['binding']['process_record_sha256'],
                 'original application stop process differs')

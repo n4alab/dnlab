@@ -8,6 +8,43 @@ from .ssh import create_clients
 CAPABILITY='qualified-container-id-v1'
 
 
+def _vm_console(state,node,directory,hosts_file):
+    """Resolve the existing SSH console path from the original VM receipt."""
+    from .custom_runtime import validate_vm_binding
+    runtime=state.node_runtime[node];binding=runtime.runtime_binding
+    if (state.runtime_mode!='custom' or runtime.container
+            or not isinstance(binding,dict) or set(binding)!={'workload_type','journal_id','birth_request_id','revision','vm_binding'}
+            or binding['workload_type']!='vm' or type(binding['revision']) is not int or binding['revision']<1):
+        raise RuntimeError('original VM public binding required for console')
+    validate_vm_binding(binding['vm_binding'],journal_id=binding['journal_id'])
+    store=native.store_for(directory);clients={}
+    try:
+        original=store.get(state.lab_name,binding['birth_request_id'],private=True)
+        request=original['request'];target=original['target']
+        if (original['phase']!='completed' or request.get('schema_version')!=2 or request.get('action')!='start'
+                or original['node']!=node or original['operation_id']!=binding['vm_binding']['creator_operation_id']
+                or original['journal_id']!=binding['journal_id'] or original['receipt'].get('vm_binding')!=binding['vm_binding']
+                or target['host']!=runtime.host or request['spec'].get('kind')!='vm'
+                or 'sha256:'+request['spec']['template_sha256']!=runtime.image):
+            raise RuntimeError('original VM console application owner differs')
+        validate_vm_binding(binding['vm_binding'],journal_id=original['journal_id'],
+                            operation_id=original['operation_id'],template_sha256=request['spec']['template_sha256'])
+        hosts=load_hosts_config(hosts_file).all_hosts
+        if runtime.host not in hosts:raise RuntimeError('original VM console host is unavailable')
+        clients=create_clients({runtime.host:hosts[runtime.host]});ssh=clients[runtime.host];ssh.connect()
+        view=native.client_for(ssh,original).inspect_vm(state.lab_name,node,original_binding=binding['vm_binding'])
+        if (view['observed_state']!='running' or view['committed_state']!='running'
+                or view['revision']!=binding['revision']):
+            raise RuntimeError('original VM console generation is not running and committed')
+        host=hosts[runtime.host]
+        return dict(workload_type='vm',relay_host=runtime.host,ssh_host=host.host,ssh_user=host.ssh_user,
+                    target=target,journal_id=binding['journal_id'],lab_id=state.lab_name,node_id=node,
+                    vm_binding=binding['vm_binding'])
+    finally:
+        for client in clients.values():client.close()
+        store.close()
+
+
 def qualify_relay(ssh,state,host,relay):
     current=relays._guard(ssh,state.lab_name,host,'preflight')
     config=current.get('config',{})
@@ -28,6 +65,7 @@ def qualify_relay(ssh,state,host,relay):
 
 def resolve(state,node,directory,hosts_file=None):
     runtime=state.node_runtime[node]
+    if runtime.kind=='vm':return _vm_console(state,node,directory,hosts_file)
     relay=(state.runtime_relays or {}).get(runtime.host)
     if relay is None:raise RuntimeError('runtime relay missing for node host')
     if runtime.container not in set(relay.allowed or []):

@@ -40,6 +40,10 @@ class ConsoleStream:
         self._expected_exit = expected_exit
         self._final_input = False
 
+    def fileno(self):
+        require(self._active,'original VM console session closed')
+        return self._stream.fileno()
+
     def _check(self):
         require(self._active, 'original VM console session closed')
         try:self._verify()

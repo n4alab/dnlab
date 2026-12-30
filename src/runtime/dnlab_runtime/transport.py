@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import fcntl
 import http.client
 import json
 import os
+import select
 import socket
 import socketserver
 import stat
@@ -13,7 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from .execution import ExecutionBusy
 from .backend import UnixConnection
@@ -32,6 +35,43 @@ class Client:
     def __init__(self, socket_path: str, *, expected_journal_id=None):
         self.socket_path = socket_path
         self.expected_journal_id=expected_journal_id
+
+    @contextmanager
+    def console(self,lab,node,binding):
+        from .vm_request import validate_binding
+        validate_binding(binding)
+        if self.expected_journal_id!=binding['journal_id']:
+            raise Conflict('VM console requires original journal binding')
+        path='/v1/nodes/'+quote(lab,safe='')+'/'+quote(node,safe='')+'/console'
+        body=json.dumps(dict(vm_binding=binding),separators=(',',':')).encode()
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as stream:
+            stream.settimeout(5);stream.connect(self.socket_path)
+            header=(f'CONNECT {path} HTTP/1.0\r\nHost: localhost\r\nX-Dnlab-Journal: {self.expected_journal_id}\r\n'
+                    f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n').encode()
+            stream.sendall(header+body)
+            raw=bytearray()
+            while not raw.endswith(b'\r\n\r\n'):
+                data=stream.recv(1)  # Do not consume the first serial bytes.
+                if not data or len(raw)>=8192:raise RuntimeErrorBase('incomplete console handshake')
+                raw.extend(data)
+            lines=bytes(raw).decode('ascii').split('\r\n')
+            status=lines[0].split(' ',2)
+            if len(status)<2 or status[0] not in ('HTTP/1.0','HTTP/1.1') or not status[1].isdigit():
+                raise RuntimeErrorBase('invalid console handshake')
+            if status[1]!='200':
+                headers=dict(line.lower().split(':',1) for line in lines[1:] if ':' in line)
+                length=headers.get('content-length','').strip()
+                if not length.isdecimal() or not 0<int(length)<=MAX_BODY:
+                    raise RuntimeErrorBase('unqualified console refusal')
+                data=bytearray()
+                while len(data)<int(length):
+                    part=stream.recv(int(length)-len(data))
+                    if not part:raise RuntimeErrorBase('incomplete console refusal')
+                    data.extend(part)
+                value=json.loads(data)
+                raise RuntimeErrorBase(value.get('error','VM console unavailable'))
+            stream.settimeout(None)
+            yield stream
 
     def request(self, method: str, path: str, payload=None):
         connection = UnixConnection(self.socket_path)
@@ -133,6 +173,36 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_CONNECT(self):
+        """Raw console tunnel; authenticate before sending any guest bytes."""
+        upgraded=False
+        try:
+            parts=[unquote(p) for p in urlsplit(self.path).path.strip('/').split('/')]
+            if len(parts)!=5 or parts[:2]!=['v1','nodes'] or parts[4]!='console':
+                raise Conflict('unsupported console endpoint')
+            if self.headers.get('X-Dnlab-Journal')!=self.server.engine.journal.identity:
+                raise Conflict('VM console requires original journal binding')
+            payload=self._body();vm=getattr(self.server.engine,'vm_application',None)
+            if vm is None or not isinstance(payload,dict) or set(payload)!={'vm_binding'}:
+                raise Conflict('original VM console binding required')
+            with vm.console(identifier(parts[2],'lab'),identifier(parts[3],'node'),payload['vm_binding']) as stream:
+                descriptor=stream.fileno()
+                self.send_response(200,'Connection established');self.send_header('Connection','close')
+                self.end_headers();self.wfile.flush();upgraded=True;self.close_connection=True
+                while True:
+                    ready,_,_=select.select([self.connection,descriptor],[],[])
+                    if self.connection in ready:
+                        data=self.connection.recv(65536)
+                        if not data:break
+                        if stream.send(data)!=len(data):raise Conflict('console input delivery incomplete; no replay')
+                    if descriptor in ready:
+                        data=stream.recv(65536)
+                        if not data:break
+                        self.connection.sendall(data)
+        except (RuntimeErrorBase,OSError,ValueError) as error:
+            if not upgraded:self._reply(error.status if isinstance(error,RuntimeErrorBase) else 409,{'error':str(error)})
+        finally:self.close_connection=True
+
     def _dispatch(self, method):
         try:
             path = urlsplit(self.path).path
@@ -149,6 +219,7 @@ class Handler(BaseHTTPRequestHandler):
                         'vm_request_schema':2,'vm_actions':vm.actions,
                         'template_catalog':vm.templates is not None,
                         'vm_interfaces':vm.interface_bindings is not None,
+                        'vm_console':callable(getattr(vm.prepare_start,'console',None)),
                         'link_actions':['create','delete','recover'] if vm.local_bridges else [],
                         'link_kinds':['bridge'] if vm.local_bridges else [],
                         'link_endpoint_ownership':'original VM UUID, generation and retained TAP kernel identity',

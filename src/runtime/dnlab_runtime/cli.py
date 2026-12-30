@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import signal
+import select
 import sys
 import threading
 from contextlib import ExitStack
@@ -59,7 +60,34 @@ def parser():
     inspect.add_argument("node_id")
     interfaces=commands.add_parser('interfaces')
     interfaces.add_argument('lab_id');interfaces.add_argument('node_id')
+    console=commands.add_parser('console')
+    console.add_argument('lab_id');console.add_argument('node_id')
+    console.add_argument('--original-binding',help='original VM publication JSON; otherwise inspect the selected current VM')
     return result
+
+
+def interactive_console(stream):
+    """Terminal bytes only; no transcript, command injection or reconnect."""
+    import termios
+    import tty
+    descriptor=sys.stdin.fileno();original=None
+    try:
+        if os.isatty(descriptor):
+            original=termios.tcgetattr(descriptor);tty.setraw(descriptor)
+        while True:
+            ready,_,_=select.select([descriptor,stream],[],[])
+            if descriptor in ready:
+                data=os.read(descriptor,65536)
+                if not data:return
+                prefix,escape,*_=data.partition(b'\x1d')
+                if prefix:stream.sendall(prefix)
+                if escape:return
+            if stream in ready:
+                data=stream.recv(65536)
+                if not data:return
+                while data:data=data[os.write(sys.stdout.fileno(),data):]
+    finally:
+        if original is not None:termios.tcsetattr(descriptor,termios.TCSADRAIN,original)
 
 
 def serve(args):
@@ -101,6 +129,14 @@ def main():
             serve(args)
             return
         client = Client(args.socket,expected_journal_id=args.expected_journal_id)
+        if args.command == 'console':
+            caps=client.request('GET','/v1/capabilities')
+            if caps.get('vm_console') is not True:raise RuntimeErrorBase('native VM console is not configured')
+            if args.expected_journal_id is None:client=Client(args.socket,expected_journal_id=caps['journal_id'])
+            binding=json.loads(args.original_binding) if args.original_binding else client.request(
+                'GET','/v1/nodes/'+quote(args.lab_id,safe='')+'/'+quote(args.node_id,safe=''))['vm_binding']
+            with client.console(args.lab_id,args.node_id,binding) as stream:interactive_console(stream)
+            return
         if args.command == "capabilities":
             result = client.request("GET", "/v1/capabilities")
         elif args.command == 'templates':

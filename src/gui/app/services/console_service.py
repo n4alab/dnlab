@@ -17,6 +17,10 @@ import signal
 import struct
 import fcntl
 import termios
+import json
+import re
+import shlex
+import uuid
 
 from fastapi import WebSocket
 
@@ -38,6 +42,43 @@ _CONSOLE_PORTS = set(range(5000, 5008))
 
 class ConsoleService:
     """Manages interactive PTY sessions over WebSockets."""
+
+    async def attach_native(self,websocket: WebSocket,relay: dict) -> None:
+        """Use the existing SSH/PTY bridge to the journal-bound VM console."""
+        binding=relay.get('vm_binding',{});target=relay.get('target',{})
+        if (not isinstance(binding,dict) or not isinstance(target,dict)
+                or relay.get('workload_type')!='vm' or binding.get('workload_type')!='vm'
+                or set(binding)!={'workload_type','journal_id','creator_operation_id','domain_uuid','generation',
+                                 'template_sha256','process_record_sha256','console_endpoint_sha256'}
+                or binding['journal_id']!=relay.get('journal_id')
+                or any(not isinstance(binding[k],str) or not re.fullmatch('[0-9a-f]{32}',binding[k])
+                       for k in ('journal_id','creator_operation_id'))
+                or any(not isinstance(binding[k],str) or not re.fullmatch('[0-9a-f]{64}',binding[k])
+                       for k in ('template_sha256','process_record_sha256','console_endpoint_sha256'))
+                or type(binding['generation']) is not int or binding['generation']<1
+                or any(not isinstance(relay.get(k),str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,62}',relay[k])
+                       for k in ('lab_id','node_id'))
+                or target.get('host')!=relay.get('relay_host') or not isinstance(target.get('socket_path'),str)
+                or not target['socket_path'].startswith('/') or '\0' in target['socket_path']
+                or not isinstance(relay.get('ssh_user'),str) or not re.fullmatch('[A-Za-z_][A-Za-z0-9_-]*',relay['ssh_user'])
+                or not isinstance(relay.get('ssh_host'),str) or not relay['ssh_host'] or relay['ssh_host'].startswith('-')
+                or any(c.isspace() or ord(c)<32 for c in relay['ssh_host'])):
+            raise ValueError('original native VM console descriptor required')
+        try:
+            domain=uuid.UUID(binding['domain_uuid'])
+            if not domain.int or str(domain)!=binding['domain_uuid']:raise ValueError()
+        except (ValueError,TypeError,AttributeError):raise ValueError('original VM UUID required') from None
+        remote=['dnlab-runtime','--socket',target['socket_path'],'--expected-journal-id',binding['journal_id'],
+                'console',relay['lab_id'],relay['node_id'],'--original-binding',json.dumps(binding,separators=(',',':'))]
+        container=target.get('container_name')
+        if container is not None:
+            if not isinstance(container,str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',container):
+                raise ValueError('original runtime service target required')
+            remote=['docker','exec','-it',container,*remote]  # runtime service, never a VD
+        cmd=['ssh','-tt','-o','BatchMode=yes','-o','StrictHostKeyChecking=accept-new',
+             '-o','ServerAliveInterval=30','-i',settings.GUI_SSH_KEY,
+             relay['ssh_user']+'@'+relay['ssh_host'],shlex.join(remote)]
+        await self._run_session(websocket,cmd)
 
     async def attach_relay(
         self,
