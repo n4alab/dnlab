@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 from .journal import TERMINAL
 from .libvirt_xml import OWNER_NS
-from .manifest import Conflict, RuntimeErrorBase, fingerprint
+from .manifest import Conflict, RuntimeErrorBase, canonical, fingerprint
 from .vm_initial_start import VMInitialStart
 from .vm_request import validate_request
 from .vm_template import template_digest, validate_template
@@ -18,6 +18,7 @@ from .vm_template import template_digest, validate_template
 
 def completed_binding(journal, operation, request):
     """Publish the original VM identity from its authenticated completion only."""
+    if request['action']!='start':return original_binding(journal,request)
     row = journal.db.execute('SELECT * FROM vm_initial_starts WHERE id=?', (operation,)).fetchone()
     if row is None:
         raise Conflict('original completed VM owner missing')
@@ -36,15 +37,81 @@ def completed_binding(journal, operation, request):
             'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}
 
 
+def original_binding(journal, request):
+    """Established ownership, without reopening allocation admission."""
+    binding=request['binding']
+    row=journal.db.execute('SELECT * FROM operations WHERE id=?',(binding['creator_operation_id'],)).fetchone()
+    if row is None:raise Conflict('original VM application start owner missing')
+    original=validate_request(json.loads(row['payload']))
+    if (row['phase']!='completed' or original['action']!='start'
+            or fingerprint(original)!=row['hash'] or row['lab']!=request['lab_id']
+            or row['node']!=request['node_id'] or original['spec']!=request['spec']
+            or original['lab_generation']!=request['lab_generation']
+            or binding!=completed_binding(journal,row['id'],original)):
+        raise Conflict('original VM application binding differs')
+    return deepcopy(binding)
+
+
+def lifecycle_owner(journal,request):
+    binding=original_binding(journal,request)
+    node=journal.node(request['lab_id'],request['node_id'])
+    expected='running' if request['action']=='stop' else 'stopped'
+    if (node is None or node['revision']!=request['expected_revision']
+            or node['spec']!=request['spec'] or node['state']!=expected):
+        raise Conflict('VM lifecycle requires the original node revision and '+expected+' state')
+    return binding
+
+
+def verify_lifecycle_completion(journal,operation,request,value,state):
+    """Authenticate the exact native completion already verified by its owner."""
+    binding=original_binding(journal,request)
+    if request['action']=='stop':
+        from .vm_shutdown import _read
+        original=_read(journal,operation)
+        valid=state=='stopped' and value==original and value['phase']=='completed'
+    else:
+        from .vm_shutdown import _read
+        from .vm_directory_retirement import VMDirectoryRetirement
+        row=journal.db.execute('SELECT payload,fingerprint FROM vm_directory_retirements WHERE id=?',(operation,)).fetchone()
+        valid=(state=='removed' and isinstance(value,dict) and row is not None and row['payload']==canonical(value)
+               and row['fingerprint']==fingerprint(value) and value['phase']=='removed'
+               and value['proof']==VMDirectoryRetirement._proof(value)
+               and value['retirement']['proof'].get('never_started') is False
+               and value['retirement'].get('shutdown',{}).get('phase')=='completed'
+               and _read(journal,value['retirement']['shutdown']['id'])==value['retirement']['shutdown'])
+    if (not valid or value['id']!=operation or value['birth']['uuid']!=binding['domain_uuid']
+            or value['birth']['creator_operation_id']!=binding['creator_operation_id']
+            or value['birth']['generation']!=binding['generation']
+            or value['birth']['template_sha256']!=binding['template_sha256']
+            or value['birth']['lab_id']!=request['lab_id'] or value['birth']['node_id']!=request['node_id']):
+        raise Conflict('original native VM lifecycle completion required')
+
+
 class VMApplication:
-    def __init__(self, journal, *, resolve_template, prepare_start, observe):
+    def __init__(self, journal, *, resolve_template, prepare_start, observe, stop=None, remove=None):
         if not all(callable(fn) for fn in (resolve_template, prepare_start, observe)):
             raise Conflict('original VM application capabilities required')
         self.journal = journal
         self.resolve_template, self.prepare_start, self.observe = resolve_template, prepare_start, observe
+        if any(value is not None and not callable(value) for value in (stop,remove)):
+            raise Conflict('original VM lifecycle callbacks required')
+        self.stop,self.remove=stop,remove
+
+    @property
+    def actions(self):
+        return ['start']+(['stop'] if self.stop is not None else [])+(['remove'] if self.remove is not None else [])
 
     def plan(self, raw):
         request = validate_request(raw)
+        if request['action'] not in self.actions:raise Conflict('VM lifecycle action is not configured')
+        if request['action']!='start':
+            from .lab_closure import check
+            check(self.journal,request)
+            prior=self.journal.find_matching_request(request)
+            binding=original_binding(self.journal,request) if prior is not None and prior['phase']=='completed' else lifecycle_owner(self.journal,request)
+            return dict(schema_version=2,workload_type='vm',request_fingerprint=fingerprint(request),
+                mutations_performed=False,affected_nodes=[request['node_id']],expected_revision=request['expected_revision'],
+                template_sha256=request['spec']['template_sha256'],binding=binding,operation=prior)
         template = validate_template(self.resolve_template(request['spec']['template_sha256']))
         spec = request['spec']
         if (template_digest(template) != spec['template_sha256']
@@ -112,6 +179,12 @@ class VMApplication:
                     self.journal.phase(operation, 'cancelled')
                     return self.journal.get(operation)
                 self.journal.phase(operation, 'applying')
+                if request['action']!='start':
+                    completion=getattr(self,request['action'])(operation,deepcopy(request))
+                    self.journal.finish(operation,request['spec'],
+                        'stopped' if request['action']=='stop' else 'removed',
+                        stop_finished=request['action']=='stop',vm_completion=completion)
+                    return self.journal.get(operation)
                 initial = self.prepare_start(operation, deepcopy(request))
                 self._bound(initial, operation, request)
                 if self.journal.get(operation)['cancel_requested']:

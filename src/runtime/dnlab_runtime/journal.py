@@ -180,7 +180,7 @@ class Journal:
             busy = self.db.execute("SELECT 1 FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed') LIMIT 1", (lab, node)).fetchone()
             if busy:
                 raise Conflict("node has an active operation or requires recovery")
-            if request["action"] == "stop" and current is None:
+            if request["action"] in ("stop","remove") and current is None:
                 raise NotFound("node has no committed spec")
             if request["action"] == "start" and current and current["state"] == "running" and fingerprint(current["spec"]) != fingerprint(request["spec"]):
                 raise Conflict("running node cannot be implicitly reconfigured")
@@ -195,9 +195,13 @@ class Journal:
             from .manifest import check_management_identity
             check_management_identity(request,current)
             if request['schema_version'] == 2:
-                from .backend_reservations import vm_reservations
-                if current is not None or vm_reservations(self,lab,node):
-                    raise Conflict('initial VM start requires an unallocated node')
+                if request['action']=='start':
+                    from .backend_reservations import vm_reservations
+                    if current is not None or vm_reservations(self,lab,node):
+                        raise Conflict('initial VM start requires an unallocated node')
+                else:
+                    from .vm_application import lifecycle_owner
+                    lifecycle_owner(self,request)
                 # The operation is the logical reservation. Native child
                 # controllers atomically reserve their original TAP/disks.
                 keys = []
@@ -267,6 +271,8 @@ class Journal:
             raise Conflict("recovery force must be boolean")
         with self.transaction():
             operation = self.get(operation_id)
+            if force and self.get(operation_id,private=True)['payload'].get('schema_version')==2:
+                raise Conflict('VM reconciliation cannot authorize forced termination or replacement')
             from .lab_closure import check
             check(self,self.get(operation_id,private=True)["payload"])
             if operation["phase"] != "recovery_required":
@@ -284,7 +290,12 @@ class Journal:
             revision = current["revision"] if current else 0
             if revision != request["expected_revision"]:
                 raise Conflict("revision changed before commit")
-            if request['schema_version'] == 2:
+            if request['schema_version'] == 2 and request['action']!='start':
+                from .vm_application import lifecycle_owner,verify_lifecycle_completion
+                lifecycle_owner(self,request)
+                if spec!=request['spec']:raise Conflict('original VM lifecycle spec differs')
+                verify_lifecycle_completion(self,operation_id,request,vm_completion,state)
+            elif request['schema_version'] == 2:
                 if (not isinstance(vm_completion,dict) or vm_completion.get('id')!=operation_id
                         or vm_completion.get('phase')!='running' or state!='running'
                         or vm_completion.get('birth',{}).get('creator_operation_id')!=operation_id
@@ -319,7 +330,7 @@ class Journal:
                 management['revision']=revision+1
                 if state=='stopped':management['phase']='stopped'
                 put(self,operation['lab'],operation['node'],management)
-            if state == "stopped":
+            if state == "stopped" and request['schema_version']!=2:
                 self.db.execute("DELETE FROM resources WHERE lab=? AND node=?", (operation["lab"], operation["node"]))
                 session = self.db.execute('SELECT payload FROM stop_sessions WHERE operation_id=?', (operation_id,)).fetchone()
                 if session:

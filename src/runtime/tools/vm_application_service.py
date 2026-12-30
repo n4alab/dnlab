@@ -31,7 +31,7 @@ def pin_formatter_asset(stack, selected, *, source=False):
 @contextmanager
 def application(journal, profile, *, sources_sha256, verify_sources, worker):
     fields(profile, ('schema_version','host_id','session_inputs','systemctl_sha256',
-                     'platform','storage','templates'), 'native application configuration')
+                     'platform','storage','templates','shutdown_policies'), 'native application configuration')
     require(type(profile['schema_version']) is int and profile['schema_version']==1
             and isinstance(profile['templates'],list) and profile['templates'],
             'explicit native application configuration required')
@@ -99,7 +99,8 @@ def application(journal, profile, *, sources_sha256, verify_sources, worker):
             context=context,read_context=lambda:host_context(profile['host_id']),proc_identity=platform['proc_identity'],
             storage_root=root.root,storage_operation=storage['reference']['operation_id'],templates=templates,
             scope_sha256=sources_sha256,verify_scope=verify_sources,formatter=formatter,image_binary=image,
-            verify_formatter=formatter_check,qemu=qemu,verify_qemu=lambda selected:binary(selected,'qemu'))
+            verify_formatter=formatter_check,qemu=qemu,verify_qemu=lambda selected:binary(selected,'qemu'),
+            shutdown_policies=profile['shutdown_policies'])
         stack.callback(factory.close)
         yield VMApplication(journal,resolve_template=factory.resolve_template,
-                            prepare_start=factory,observe=factory.observe)
+                            prepare_start=factory,observe=factory.observe,stop=factory.stop,remove=factory.remove)

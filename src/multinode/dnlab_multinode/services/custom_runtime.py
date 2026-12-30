@@ -173,11 +173,14 @@ class RuntimeClient:
             raise CustomRuntimeError('runtime lacks consistent node inspection')
         return value
 
-    def qualify_vm(self):
+    def qualify_vm(self,action='start'):
         value=self.invoke('capabilities')
+        actions=value.get('vm_actions')
         if (type(value.get('schema_version')) is not int or value['schema_version']!=2
                 or type(value.get('vm_request_schema')) is not int or value['vm_request_schema']!=2
-                or value.get('vm_actions')!=['start'] or value.get('persistent_operations') is not True
+                or not isinstance(actions,list) or any(type(a) is not str for a in actions)
+                or len(set(actions))!=len(actions) or not set(actions)<={'start','stop','remove'}
+                or 'start' not in actions or action not in actions or value.get('persistent_operations') is not True
                 or not isinstance(value.get('journal_id'),str)
                 or not re.fullmatch('[0-9a-f]{32}',value['journal_id'])
                 or self.expected_journal_id is not None and value['journal_id']!=self.expected_journal_id):
@@ -185,13 +188,17 @@ class RuntimeClient:
         return value
 
     def plan_node(self, request):
+        if request.get('schema_version')==2:
+            self.qualify_vm(request.get('action'))
+            return self.invoke('plan',payload=request)
         self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start',management_mac=bool((request.get('spec',{}).get('management') or {}).get('mac')))
         return self.invoke('plan',payload=request)
 
     def submit_node(self, request):
         if request.get('schema_version')==2 and self.expected_journal_id is None:
             raise CustomRuntimeError('VM submission requires the original runtime journal binding')
-        self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start',management_mac=bool((request.get('spec',{}).get('management') or {}).get('mac')))
+        if request.get('schema_version')==2:self.qualify_vm(request.get('action'))
+        else:self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start',management_mac=bool((request.get('spec',{}).get('management') or {}).get('mac')))
         value=self.invoke('submit',payload=request)
         if any(value.get(field)!=request.get(key) for field,key in (('lab','lab_id'),('node','node_id'),('request_id','request_id'))):
             raise CustomRuntimeError('runtime accepted operation context differs')
@@ -229,7 +236,7 @@ class RuntimeClient:
         if (value.get('lab_id')!=lab or value.get('node_id')!=node or value.get('workload_type')!='vm'
                 or value.get('journal_id')!=self.expected_journal_id
                 or type(value.get('revision')) is not int or value['revision']<1
-                or value.get('committed_state')!='running'
+                or value.get('committed_state') not in ('running','stopped','removed')
                 or value.get('observed_state') not in ('running','paused','stopped','absent')
                 or value.get('guest_readiness')!='unknown' or 'container_id' in value
                 or any(value.get(key)!=original_binding[key]

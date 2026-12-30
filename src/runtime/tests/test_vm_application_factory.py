@@ -47,7 +47,8 @@ def test_native_factory_persists_original_definition_before_assembly_and_reuses_
         storage_operation='storage-root',templates={assets.publication['template_sha256']:assets},
         scope_sha256='a'*64,verify_scope=lambda:'a'*64,formatter={},image_binary={},
         verify_formatter=lambda *args:None,qemu=dict(path='/usr/bin/qemu-system-x86_64'),
-        verify_qemu=lambda *args:None)
+        verify_qemu=lambda *args:None,shutdown_policies={assets.publication['template_sha256']:
+            dict(method='acpi',template_sha256=assets.publication['template_sha256'],qualification_sha256='e'*64,qualified=True)})
     raw=vm_request(assets.publication['bundle']['template'])
     raw['node_id']='new-device'
     accepted=journal.submit(raw);operation=accepted['id']

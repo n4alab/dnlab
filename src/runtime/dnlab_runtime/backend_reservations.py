@@ -239,13 +239,15 @@ def available(journal, lab, node, backend, *, vm_birth=None):
         if vm_birth is None or any(row['birth'] != vm_birth for row in reservations):
             raise BackendOwnershipConflict('node is reserved by another VM generation')
         current = journal.node(lab, node)
-        if current and current['state'] != 'stopped':
+        from .vm_request import established_matches,parent_matches,lifecycle_matches
+        established=established_matches(journal,vm_birth,current)
+        if current and current['state'] != 'stopped' and not established:
             raise BackendOwnershipConflict('node is owned by a container workload')
         pending = journal.db.execute("SELECT id FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed')", (lab,node)).fetchall()
         if pending:
-            from .vm_request import parent_matches
-            pending = [row for row in pending if row['id'] != vm_birth['creator_operation_id']
-                       or not parent_matches(journal, vm_birth)]
+            pending = [row for row in pending if not (
+                row['id']==vm_birth['creator_operation_id'] and parent_matches(journal,vm_birth)
+                or established and lifecycle_matches(journal,vm_birth,row['id']))]
         birth = journal.db.execute('SELECT phase FROM workload_generations WHERE lab=? AND node=? ORDER BY generation DESC LIMIT 1', (lab,node)).fetchone()
         resources = journal.db.execute('SELECT 1 FROM resources WHERE lab=? AND node=? LIMIT 1', (lab,node)).fetchone()
         definitions = [row for row in reservations if row['table'] == 'vm_definition_intents']
@@ -255,6 +257,6 @@ def available(journal, lab, node, backend, *, vm_birth=None):
             verify_tap_reservations(journal, vm_birth, json.loads(original['payload'])['xml'])
             resources = None
         stop = journal.db.execute('SELECT 1 FROM stop_reservations WHERE lab=? AND node=? LIMIT 1', (lab,node)).fetchone()
-        if pending or resources or stop or birth and birth['phase'] != 'cleaned' or current and birth is None:
+        if pending or resources or stop or birth and birth['phase'] != 'cleaned' or current and birth is None and not established:
             raise BackendOwnershipConflict('node container operation or qualified cleanup is still pending')
         return reservations

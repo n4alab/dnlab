@@ -208,8 +208,11 @@ class OperationStore:
             if current['request'].get('schema_version')==2 and receipt['phase']=='completed':
                 from .custom_runtime import validate_vm_binding,CustomRuntimeError
                 try:validate_vm_binding(receipt.get('vm_binding'),journal_id=current['journal_id'],
-                    operation_id=receipt['id'],template_sha256=current['request']['spec']['template_sha256'])
+                    operation_id=receipt['id'] if current['request']['action']=='start' else current['request']['binding']['creator_operation_id'],
+                    template_sha256=current['request']['spec']['template_sha256'])
                 except CustomRuntimeError as error:raise RuntimeOperationError(str(error)) from error
+                if current['request']['action']!='start' and receipt['vm_binding']!=current['request']['binding']:
+                    raise RuntimeOperationError('VM lifecycle completion differs from the original publication')
             receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified','vm_binding') if field in receipt}
             self.db.execute('UPDATE operations SET operation_id=?,receipt=?,phase=?,error=? WHERE lab=? AND request_id=?',
                 (receipt['id'],encoded(receipt),receipt['phase'],receipt.get('error',''),lab,key))

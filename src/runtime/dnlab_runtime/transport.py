@@ -145,8 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                 vm = getattr(self.server.engine,'vm_application',None)
                 if vm is not None:
                     return self._reply(200, {'schema_version':2,'experimental':True,'kinds':['vm'],
-                        'actions':['start'],'persistent_operations':True,'request_content_check':True,
-                        'vm_request_schema':2,'vm_actions':['start'],
+                        'actions':vm.actions,'persistent_operations':True,'request_content_check':True,
+                        'vm_request_schema':2,'vm_actions':vm.actions,
                         'journal_id':self.server.engine.journal.identity,
                         'workload_generation':'original VM UUID, nonce and process binding',
                         'guest_readiness':'separate from infrastructure and console availability'})
@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                         if expected is None:
                             raise Conflict('VM operations require the original runtime journal binding')
                         self.server.engine.plan(payload)
-                    if payload.get("action") == "stop":
+                    if payload.get("action") == "stop" and payload.get('schema_version')!=2:
                         try:context=tuple(identifier(payload.get(key),key) for key in ('lab_id','node_id','request_id'))
                         except RuntimeErrorBase:context=None
                         prior=self.server.engine.journal.find_request(*context) if context else None

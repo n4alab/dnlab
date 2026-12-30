@@ -1,0 +1,16 @@
+id: 20261230-152729-connect-application-vm-stop-and-removal
+type: feature
+title: Connect application VM stop and removal to native lifecycle receipts
+description: Expose ordinary VM stop and qualified removal using the existing native
+  controllers and original generation binding. Preserve disks and TAP reservations
+  at stop, require completed shutdown and child retirement receipts for removal, reject
+  forced reconciliation and avoid container fallback. Publish the exact original VM
+  binding through coordinator completions.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -5,9 +5,12 @@ This composition performs no native resource mutation and introduces no alternat
 boot implementation, scheduler or ownership ledger.
 """
 from copy import deepcopy
+from contextlib import ExitStack
 import hashlib
+import os
 from pathlib import PurePosixPath
 import threading
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -63,7 +66,7 @@ class NativeVMStartFactory:
     def __init__(self, *, definitions, native, current, context, read_context,
                  proc_identity, storage_root, storage_operation, templates,
                  scope_sha256, verify_scope, formatter, image_binary,
-                 verify_formatter, qemu, verify_qemu):
+                 verify_formatter, qemu, verify_qemu, shutdown_policies):
         require(current.runtime.journal is definitions.journal
                 and current.connection is definitions.connection
                 and native.session is definitions.session
@@ -83,6 +86,13 @@ class NativeVMStartFactory:
         self.formatter, self.image_binary = deepcopy(formatter), deepcopy(image_binary)
         self.verify_formatter, self.qemu, self.verify_qemu = verify_formatter, deepcopy(qemu), verify_qemu
         self.controllers, self.processes, self.observers = {}, {}, {}
+        self.shutdown_policies=deepcopy(shutdown_policies)
+        self.shutdown_sha256=fingerprint(self.shutdown_policies)
+        require(isinstance(self.shutdown_policies,dict) and set(self.shutdown_policies)==set(self.templates),
+                'every application template requires its original ordinary shutdown capability')
+        for digest in self.templates:self._shutdown_policy(dict(birth=dict(template_sha256=digest)))
+        self.stops,self.removals={},{}
+        self.witnesses=ExitStack()
         self.lock = threading.RLock()
         self.events = LibvirtBootEvents(definitions, current.feed,
                                        runtime=current.runtime, observer=self._observer)
@@ -92,6 +102,16 @@ class NativeVMStartFactory:
                 'original application host context or source changed')
         require(digest in self.templates, 'template is not published on the assigned host')
         return deepcopy(self.templates[digest]._observe()['bundle']['template'])
+
+    def _shutdown_policy(self, original):
+        from .vm_shutdown import _capability
+        require(fingerprint(self.shutdown_policies)==self.shutdown_sha256,
+                'original application shutdown policies changed')
+        policy=self.shutdown_policies.get(original['birth']['template_sha256'])
+        require(isinstance(policy,dict) and policy.get('method') in ('acpi','openwrt-serial-poweroff'),
+                'qualified ordinary shutdown path required before application start')
+        _capability(policy,original,policy['method'])
+        return deepcopy(policy)
 
     def _process(self, record):
         record = validate_process_record(record)
@@ -150,6 +170,7 @@ class NativeVMStartFactory:
                              host_id=self.context['host_id'], generation=1, creator_operation_id=operation,
                              nonce=uuid.uuid4().hex, template_sha256=request['spec']['template_sha256'])
             assets = self.templates[birth['template_sha256']]
+            self._shutdown_policy(dict(birth=birth))
             root = self.storage_root.read(self.storage_operation)['spec']['path']
             instance, taps, xml = plan_instance(template, birth, request['spec'], root=root,
                 bundle_root=assets.publication['directory'], emulator=self.qemu['path'])
@@ -187,15 +208,85 @@ class NativeVMStartFactory:
         record = boot['process_record']
         require(fingerprint(record) == receipt['process_record_sha256'],
                 'original application QEMU process receipt changed')
+        if original['phase']=='retired':
+            removal=next((value for value in self.removals.values() if value.creator==operation),None)
+            require(removal is not None and removal.directory.read(removal.operation)['phase']=='removed',
+                    'original completed application removal required')
+            self.definitions._absent(self.definitions.connection.lookupByUUIDString,original['birth']['uuid'])
+            path=removal.instance.directories.read(operation)['spec']['path']
+            try:os.stat(path,follow_symlinks=False)
+            except FileNotFoundError:pass
+            else:require(False,'retired application directory reappeared')
+            return dict(domain_uuid=original['birth']['uuid'],state='absent',
+                        process_record_sha256=fingerprint(record))
         domain = self.definitions.connection.lookupByUUIDString(original['birth']['uuid'])
         state = domain.state()[0]
-        require(state in (1, 3), 'VM is not running or paused; inspect original lifecycle outcome')
+        if state==5:
+            from .vm_shutdown import stopped_proof
+            stopped_proof(self.definitions,original)
+            return dict(domain_uuid=original['birth']['uuid'],state='stopped',
+                        process_record_sha256=fingerprint(record))
+        require(state in (1, 3), 'VM state requires original-controller reconciliation')
         self._observer(boot['reference'], record)(deepcopy(original['birth']))
         return dict(domain_uuid=original['birth']['uuid'], state='running' if state == 1 else 'paused',
                     process_record_sha256=fingerprint(record))
 
+    def _lifecycle_instance(self, request):
+        from .vm_application import lifecycle_owner
+        binding=lifecycle_owner(self.journal,request)
+        creator=binding['creator_operation_id']
+        require(creator in self.controllers,'original application VM capabilities unavailable; explicit recovery required')
+        return creator,self.controllers[creator]
+
+    def stop(self, operation, request):
+        from .vm_console import VMConsole
+        from .vm_shutdown import VMShutdownDriver
+        from tools.openwrt_vm_probe import OpenWrtSerialShutdown
+        creator,instance=self._lifecycle_instance(request)
+        original=self.definitions.read(creator)
+        require(fingerprint(original['boot']['process_record'])==request['binding']['process_record_sha256'],
+                'original application stop process differs')
+        attempt=self.stops.get(operation)
+        if attempt is None:
+            boot=instance.boot(creator);storage=instance.storage(creator)
+            policy=self._shutdown_policy(original)
+            def capability(value):
+                require(value['birth']==original['birth'] and value['boot']['source_id']==original['boot']['source_id'],
+                        'original application shutdown generation changed')
+                return self._shutdown_policy(value)
+            if policy['method']=='openwrt-serial-poweroff':
+                console=VMConsole(boot,instance.directories,creator,pin_directory=storage.files._root)
+                driver=OpenWrtSerialShutdown(boot,capability=capability,console=console)
+            else:driver=VMShutdownDriver(boot,capability=capability)
+            witness=self.witnesses.enter_context(boot._observer(original).process.exit_witness(original['birth']))
+            attempt=SimpleNamespace(driver=driver,witness=witness,creator=creator)
+            self.stops[operation]=attempt
+            driver.prepare(operation,creator,witness)
+        require(attempt.creator==creator,'original application shutdown attempt differs')
+        deadline=time.monotonic()+90
+        while True:
+            value=attempt.driver.apply(operation,attempt.witness)
+            if value['phase']=='completed':return value
+            require(time.monotonic()<deadline,'original shutdown remains pending; no resend or forced stop')
+            time.sleep(.1)
+
+    def remove(self, operation, request):
+        from .vm_application_retirement import StoppedVMRemoval
+        creator,instance=self._lifecycle_instance(request)
+        def verify():
+            require(self.read_context()==self.context and self.verify_scope()==self.scope_sha256,
+                    'original application removal context changed')
+        if operation not in self.removals:
+            self.removals[operation]=StoppedVMRemoval(instance,creator,operation,
+                                                     context=deepcopy(self.context),verify=verify)
+        original=self.removals[operation]
+        require(original.instance is instance and original.creator==creator,
+                'original application removal attempt changed')
+        return original.apply()
+
     def close(self):
         # Closing observation descriptors never signals a guest or claims exit.
+        self.witnesses.close()
         for process in self.processes.values():
             process.close()
 from .vm_writer_census import DedicatedProcessInventory, SessionWriterCensus

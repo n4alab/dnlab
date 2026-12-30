@@ -103,3 +103,29 @@ def test_coordinator_rejects_foreign_vm_completion_without_adoption(tmp_path, ch
         assert store.get('lab', 'vm-start')['phase'] == 'prepared'
     finally:
         store.close()
+
+
+def test_vm_lifecycle_client_qualifies_the_requested_action_and_original_state():
+    request={**deepcopy(REQUEST),'request_id':'vm-stop','action':'stop','expected_revision':1,'binding':deepcopy(BINDING)}
+    caps={**CAPS,'vm_actions':['start','stop','remove']}
+    receipt=dict(id='2'*32,lab='lab',node='vm',request_id='vm-stop',phase='queued',error='')
+    ssh=SSH([caps,receipt])
+    assert RuntimeClient(ssh).bound_to(JOURNAL).submit_node(request)==receipt
+    assert json.loads(ssh.calls[-1][1])['binding']==BINDING
+    with pytest.raises(CustomRuntimeError,match='VM application protocol'):
+        RuntimeClient(SSH([CAPS])).bound_to(JOURNAL).submit_node(request)
+
+
+@pytest.mark.parametrize('change',[{}, {'domain_uuid':'87654321-1234-4234-8234-123456789abc'},{'generation':2}])
+def test_coordinator_stop_retains_exact_original_binding_not_the_stop_operation_id(tmp_path,change):
+    store=OperationStore(tmp_path/'coordinator')
+    request={**deepcopy(REQUEST),'request_id':'vm-stop','action':'stop','expected_revision':1,'binding':deepcopy(BINDING)}
+    try:
+        store.prepare(request,TARGET,JOURNAL)
+        receipt=dict(id='2'*32,lab='lab',node='vm',request_id='vm-stop',phase='completed',error='',vm_binding={**BINDING,**change})
+        if change:
+            with pytest.raises(RuntimeOperationError):store.observe('lab','vm-stop',receipt)
+        else:
+            result=store.observe('lab','vm-stop',receipt)
+            assert result['receipt']['vm_binding']==BINDING
+    finally:store.close()
