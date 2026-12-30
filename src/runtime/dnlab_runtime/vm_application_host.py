@@ -13,6 +13,7 @@ import threading
 import time
 from types import SimpleNamespace
 import uuid
+from xml.etree import ElementTree as ET
 
 from .libvirt_boot_events import LibvirtBootEvents
 from .libvirt_observer import LibvirtDomainObserver, xml_fingerprint
@@ -115,6 +116,29 @@ class NativeVMStartFactory:
                 management=deepcopy(template['management']),
                 shutdown_method=self._shutdown_policy(dict(birth=dict(template_sha256=digest)))['method']))
         return result
+
+    def interface_bindings(self, operation, receipt):
+        """Publish the original retained kernel endpoints, never guessed names."""
+        require(operation in self.controllers,'original application VM interface capabilities unavailable')
+        controller=self.controllers[operation]
+        saved=controller.initial.read(operation)
+        require(saved['phase']=='running' and saved['receipt']==receipt,
+                'original completed VM interface owner required')
+        observed=self.observe(operation,receipt)
+        require(observed['state'] in ('running','paused','stopped'),'original retained VM required for interface publication')
+        retained=controller.taps.observe(operation)
+        require(retained['birth']==saved['birth'] and retained['context']==saved['tap_context'],
+                'original VM TAP namespace or owner differs')
+        nics=saved['template']['hardware']['nics']
+        require(len(nics)==len(retained['items']),'complete original VM port mapping required')
+        result=[]
+        for nic,item in zip(nics,retained['items']):
+            interface=ET.fromstring(item['spec']['interface_xml'])
+            proof=item['proof'];link=proof['link']
+            result.append(dict(id=nic['id'],host_interface=link['ifname'],ifindex=link['ifindex'],
+                mac=interface.find('mac').get('address'),mtu=int(interface.find('mtu').get('size')),
+                link_state=interface.find('link').get('state'),proof_sha256=fingerprint(proof)))
+        return dict(context=deepcopy(retained['context']),interfaces=result)
 
     def _shutdown_policy(self, original):
         from .vm_shutdown import _capability

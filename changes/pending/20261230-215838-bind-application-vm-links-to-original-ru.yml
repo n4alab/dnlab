@@ -1,0 +1,16 @@
+id: 20261230-215838-bind-application-vm-links-to-original-ru
+type: feature
+title: Bind application VM links to original runtime interfaces
+description: Publish journal-bound VM TAP identities and map logical application links
+  through original VM completion bindings. Extend the existing initial deployment
+  coordinator for VM admission and independent request dispatch while refusing incomplete
+  public network deployment and unqualified cancellation.
+components:
+- multinode
+- runtime
+audience:
+- developer
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

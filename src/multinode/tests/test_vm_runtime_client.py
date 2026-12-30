@@ -20,6 +20,21 @@ BINDING = {'workload_type': 'vm', 'journal_id': JOURNAL, 'creator_operation_id':
            'template_sha256': 'b'*64, 'process_record_sha256': 'c'*64, 'console_endpoint_sha256': 'd'*64}
 
 
+def test_vm_interfaces_use_original_binding_and_actual_runtime_endpoint_without_readmission():
+    value=dict(schema_version=2,journal_id=JOURNAL,lab_id='lab',node_id='vm',revision=1,vm_binding=BINDING,
+        context=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=100),
+        interfaces=[dict(id='p0',host_interface='dt-original',ifindex=42,mac='02:00:00:00:00:01',
+                         mtu=1500,link_state='up',proof_sha256='e'*64)])
+    ssh=SSH([value]);client=RuntimeClient(ssh).bound_to(JOURNAL)
+    assert client.vm_interfaces('lab','vm',original_binding=BINDING)==value
+    assert len(ssh.calls)==1 and ssh.calls[0][0].endswith('interfaces lab vm')
+    for changed in ({'vm_binding':{**BINDING,'generation':2}},
+                    {'context':{'boot_id':'unqualified','device':4,'inode':100}},
+                    {'interfaces':[{**value['interfaces'][0],'ifindex':True}]}):
+        ssh=SSH([{**value,**changed}])
+        with pytest.raises(CustomRuntimeError):RuntimeClient(ssh).bound_to(JOURNAL).vm_interfaces('lab','vm',original_binding=BINDING)
+
+
 class SSH:
     def __init__(self, replies):
         self.replies, self.calls = list(replies), []

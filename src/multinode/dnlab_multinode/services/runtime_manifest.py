@@ -121,6 +121,70 @@ def compile_vm_initial(topo,plan,*,batch_id,targets,catalogs,nic_identities,
     return {**source,'fingerprint':digest(source)}
 
 
+def bind_vm_interfaces(compilation, owners, observed):
+    """Resolve logical ports only from original completed runtime publications.
+
+    ``owners`` comes from the existing batch binding reader; ``observed`` is
+    read through its journal-bound RuntimeClient. This performs no allocation,
+    backend admission or network mutation. Native link controllers still check
+    their relevant kernel identities at the actual mutation boundary.
+    """
+    from .custom_runtime import validate_vm_binding,CustomRuntimeError
+    if (compilation.get('fingerprint')!=digest({k:v for k,v in compilation.items() if k!='fingerprint'})
+            or not isinstance(owners,dict) or not isinstance(observed,dict)):
+        raise NativeManifestError('original VM compilation and interface owners required')
+    members={m['request']['node_id']:m for m in compilation['members']}
+    if set(members)!=set(owners) or set(members)!=set(observed):
+        raise NativeManifestError('complete original VM interface publications required')
+    endpoints={};contexts={};names=set();indices=set()
+    for node,member in members.items():
+        request,target=member['request'],member['target'];host=target['host'];owner=owners[node];actual=observed[node]
+        expected=owner.get('vm_binding')
+        try:validate_vm_binding(expected,journal_id=compilation['runtime_journals'][host],
+                                template_sha256=request['spec']['template_sha256'])
+        except (CustomRuntimeError,KeyError) as error:raise NativeManifestError('original completed VM owner differs') from error
+        if (owner.get('workload_type')!='vm' or owner.get('birth_request_id')!=request['request_id']
+                or type(owner.get('revision')) is not int or owner['revision']<1
+                or type(actual.get('schema_version')) is not int or actual['schema_version']!=2
+                or owner.get('journal_id')!=expected['journal_id'] or actual.get('journal_id')!=expected['journal_id']
+                or actual.get('vm_binding')!=expected or actual.get('lab_id')!=request['lab_id']
+                or actual.get('node_id')!=node or actual.get('revision')!=owner.get('revision')
+                or host in contexts and contexts[host]!=actual.get('context')):
+            raise NativeManifestError('VM interface publication differs from original application binding')
+        contexts[host]=deepcopy(actual['context'])
+        ports=actual.get('interfaces')
+        if not isinstance(ports,list) or len(ports)!=len(request['spec']['interfaces']):
+            raise NativeManifestError('complete original VM ports required')
+        mapping={}
+        for port in ports:
+            if not isinstance(port,dict) or port.get('id') not in request['spec']['interfaces'] or port['id'] in mapping:
+                raise NativeManifestError('original VM port mapping differs')
+            nic=request['spec']['interfaces'][port['id']]
+            name=port.get('host_interface');index=port.get('ifindex')
+            if (not isinstance(name,str) or not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}',name)
+                    or type(index) is not int or index<=0 or (host,name) in names
+                    or (host,index) in indices
+                    or any(port.get(k)!=v for k,v in nic.items())):
+                raise NativeManifestError('VM kernel endpoint differs from original NIC identity')
+            names.add((host,name));indices.add((host,index));mapping[port['id']]=deepcopy(port)
+        endpoints[node]=mapping
+    def endpoint(value):
+        port=endpoints[value['node']][value['port']]
+        return dict(node_id=value['node'],port=value['port'],host_interface=port['host_interface'],
+                    ifindex=port['ifindex'],expected_node_revision=owners[value['node']]['revision'])
+    links=[]
+    for original in compilation['links']:
+        link=deepcopy(original);link['endpoint_a']=endpoint(original['endpoint_a'])
+        if 'endpoint_b' in original:link['endpoint_b']=endpoint(original['endpoint_b'])
+        links.append(link)
+    management=[]
+    for original in compilation['management_attachments']:
+        port=endpoints[original['node']][original['port']]
+        management.append({**deepcopy(original),'host_interface':port['host_interface'],'ifindex':port['ifindex']})
+    return dict(compilation_fingerprint=compilation['fingerprint'],owners=deepcopy(owners),
+                contexts=contexts,links=links,management_attachments=management)
+
+
 def _placement(topo,plan,targets):
     nodes=set(topo.nodes)
     placement={}

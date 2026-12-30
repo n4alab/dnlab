@@ -68,6 +68,11 @@ class DeployController:
         )
         plan = planner.run()
         topo = planner.topo
+        if any(node.kind=='vm' for node in topo.nodes.values()):
+            # The normal VM integration must complete authenticated network
+            # attachment/publication before this entry can start a lab. Never
+            # pass a VM topology into the historical Containerlab pipeline.
+            raise DeployError('Native VM network and application publication integration is not yet available; Containerlab fallback refused')
         self._progress.emit(
             "plan", "ok",
             detail=f"{len(topo.nodes)} VDs on {len(topo.all_hosts)} hosts, "

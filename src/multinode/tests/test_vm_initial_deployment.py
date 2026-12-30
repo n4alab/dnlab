@@ -1,0 +1,109 @@
+"""Existing batch journal dispatches VM starts without serializing native boot."""
+from copy import deepcopy
+import hashlib
+
+import pytest
+
+from dnlab_multinode.controllers.runtime_deploy import RuntimeInitialDeployment
+from dnlab_multinode.services.runtime_operations import OperationStore, RuntimeOperationError, digest
+from .test_vm_runtime_client import REQUEST, JOURNAL
+
+
+class VMClient:
+    def __init__(self):self.remote={};self.calls=[];self.actions=['start','stop','remove'];self.journal=JOURNAL;self.lose_ack=False
+    def bound_to(self,journal_id):assert journal_id==self.journal;return self
+    def qualify_node(self,**options):
+        assert options['kind']=='vm'
+        return dict(journal_id=self.journal,vm_actions=list(self.actions))
+    def plan_node(self,request):
+        return dict(schema_version=2,workload_type='vm',mutations_performed=False,
+                    affected_nodes=[request['node_id']],expected_revision=0,operation=None,
+                    template_sha256=request['spec']['template_sha256'],request_fingerprint=digest(request))
+    def find_node_request(self,request,**kwargs):return deepcopy(self.remote.get(request['request_id']))
+    def submit_node(self,request):
+        self.calls.append(request['request_id'])
+        receipt=dict(id=hashlib.sha256(request['node_id'].encode()).hexdigest()[:32],lab=request['lab_id'],
+                     node=request['node_id'],request_id=request['request_id'],phase='queued',error='',cancel_requested=False)
+        self.remote[request['request_id']]=receipt
+        if self.lose_ack:self.lose_ack=False;raise OSError('synthetic lost acceptance')
+        return deepcopy(receipt)
+    def node_operation(self,operation):return deepcopy(next(v for v in self.remote.values() if v['id']==operation))
+    def inspect_vm(self,lab,node,*,original_binding):
+        return dict(lab_id=lab,node_id=node,revision=1,committed_state='running',observed_state='running')
+    def complete(self):
+        for i,value in enumerate(self.remote.values()):
+            value.update(phase='completed',vm_binding=dict(workload_type='vm',journal_id=self.journal,
+                creator_operation_id=value['id'],domain_uuid=f'12345678-1234-4234-8234-{i+1:012x}',generation=1,
+                template_sha256='b'*64,process_record_sha256='c'*64,console_endpoint_sha256='d'*64))
+
+
+@pytest.fixture
+def batch(tmp_path):
+    store=OperationStore(tmp_path/'coordinator');client=VMClient()
+    driver=RuntimeInitialDeployment(store,lambda target:client)
+    members=[]
+    for i,name in enumerate(('R1','R2')):
+        request=deepcopy(REQUEST);request.update(node_id=name,request_id='start-'+name)
+        request['spec']['interfaces']['p0']['mac']='02:00:00:00:00:'+format(i+1,'02x')
+        members.append(dict(request=request,target=dict(host='master',socket_path='/run/native.sock',container_name=None)))
+    yield driver,client,store,members
+    store.close()
+
+
+def test_vm_batch_admits_all_before_dispatch_and_submits_independent_vds_before_boot_completion(batch):
+    driver,client,store,members=batch
+    assert driver.prepare('lab','deploy',members)['phase']=='prepared'
+    assert not client.remote and store.db.execute('SELECT count(*) FROM operations').fetchone()[0]==2
+    assert driver.advance('lab','deploy')['phase']=='applying'
+    assert client.calls==['start-R1','start-R2']
+    assert all(value['phase']=='queued' for value in client.remote.values())
+    client.complete()
+    assert driver.advance('lab','deploy')['phase']=='completed'
+    bindings=driver.bindings('lab','deploy')
+    assert set(bindings)=={'R1','R2'}
+    assert all(binding['workload_type']=='vm' and 'container_id' not in binding for binding in bindings.values())
+    assert client.calls==['start-R1','start-R2']
+
+
+def test_vm_batch_requires_shutdown_and_removal_before_any_start(batch):
+    driver,client,store,members=batch;client.actions.remove('remove')
+    with pytest.raises(RuntimeOperationError,match='shutdown/removal paths'):driver.prepare('lab','deploy',members)
+    assert not client.calls and store.db.execute('SELECT count(*) FROM operations').fetchone()[0]==0
+
+
+def test_vm_batch_refuses_shared_mac_and_mixed_workload_schemas(batch):
+    driver,client,store,members=batch
+    members[1]['request']['spec']['interfaces']=deepcopy(members[0]['request']['spec']['interfaces'])
+    with pytest.raises(RuntimeOperationError,match='conflicting resources'):driver.prepare('lab','deploy',members)
+    assert store.db.execute('SELECT count(*) FROM operations').fetchone()[0]==0 and not client.calls
+    members[1]['request']['schema_version']=1
+    with pytest.raises(RuntimeOperationError,match='consistent workload schema'):driver.prepare('lab','deploy',members)
+
+
+def test_vm_batch_preserves_original_lost_acceptance_without_resubmitting(batch):
+    driver,client,store,members=batch;driver.prepare('lab','deploy',members);client.lose_ack=True
+    with pytest.raises(OSError):driver.advance('lab','deploy')
+    assert driver.get('lab','deploy')['phase']=='recovery_required'
+    driver.recover('lab','deploy');driver.advance('lab','deploy')
+    assert client.calls==['start-R1','start-R2']
+    assert all(v['operation_id'] for v in driver.members('lab','deploy'))
+
+
+def test_vm_batch_cannot_use_unqualified_container_cancellation(batch):
+    driver,client,store,members=batch;driver.prepare('lab','deploy',members)
+    before=[dict(row) for row in store.db.execute('SELECT * FROM operations')]
+    with pytest.raises(RuntimeOperationError,match='original node shutdown/removal'):driver.cancel('lab','deploy')
+    assert before==[dict(row) for row in store.db.execute('SELECT * FROM operations')]
+    assert not driver.get('lab','deploy')['cancel_requested']
+
+
+def test_public_deploy_refuses_vm_before_containerlab_pipeline(monkeypatch,topo_factory):
+    from types import SimpleNamespace
+    from dnlab_multinode.controllers import deploy as module
+    from dnlab_multinode.models.topology import VDNode
+    topo=topo_factory(nodes={'R1':VDNode('R1','vm','sha256:'+'b'*64)},links=[],num_workers=0)
+    planner=SimpleNamespace(topo=topo,run=lambda:object())
+    monkeypatch.setattr(module,'PlanController',lambda *a,**k:planner)
+    monkeypatch.setattr(module,'create_clients',lambda *a:(_ for _ in ()).throw(AssertionError('legacy SSH mutation')))
+    with pytest.raises(module.DeployError,match='Containerlab fallback refused'):
+        module.DeployController('/synthetic/lab.yml').run()

@@ -57,6 +57,8 @@ def parser():
     inspect = commands.add_parser("inspect")
     inspect.add_argument("lab_id")
     inspect.add_argument("node_id")
+    interfaces=commands.add_parser('interfaces')
+    interfaces.add_argument('lab_id');interfaces.add_argument('node_id')
     return result
 
 
@@ -128,6 +130,8 @@ def main():
             result=client.request('POST','/v1/labs/'+quote(args.lab_id,safe='')+'/management-barrier/'+args.command.removeprefix('management-'),json.load(sys.stdin))
         elif args.command == "inspect":
             result = client.request("GET", f"/v1/nodes/{args.lab_id}/{args.node_id}")
+        elif args.command == 'interfaces':
+            result = client.request('GET','/v1/nodes/'+quote(args.lab_id,safe='')+'/'+quote(args.node_id,safe='')+'/interfaces')
         elif args.command == "status":
             result = client.request("GET", f"/v1/operations/{args.operation_id}")
         else:

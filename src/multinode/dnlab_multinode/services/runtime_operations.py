@@ -252,7 +252,11 @@ class OperationDriver:
                         or 'management_preflight' in request and encoded(request['management_preflight'])!=encoded(proof)):
                     raise RuntimeOperationError('runtime management preflight does not match original request')
                 request={**request,'management_preflight':proof}
-        return {'request':json.loads(encoded(request)),'target':json.loads(encoded(target)),'journal_id':caps.get('journal_id'),'node_preflight':plan.get('node_preflight') if plan else None}
+        value={'request':json.loads(encoded(request)),'target':json.loads(encoded(target)),
+               'journal_id':caps.get('journal_id'),
+               'node_preflight':(plan if request.get('schema_version')==2 else plan.get('node_preflight')) if plan else None}
+        if request.get('schema_version')==2:value['vm_actions']=caps.get('vm_actions',[])
+        return value
 
     def advance(self,lab,key):
         with self.store.executing(lab,key):

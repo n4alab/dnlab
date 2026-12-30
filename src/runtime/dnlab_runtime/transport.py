@@ -148,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
                         'actions':vm.actions,'persistent_operations':True,'request_content_check':True,
                         'vm_request_schema':2,'vm_actions':vm.actions,
                         'template_catalog':vm.templates is not None,
+                        'vm_interfaces':vm.interface_bindings is not None,
                         'journal_id':self.server.engine.journal.identity,
                         'workload_generation':'original VM UUID, nonce and process binding',
                         'guest_readiness':'separate from infrastructure and console availability'})
@@ -171,6 +172,10 @@ class Handler(BaseHTTPRequestHandler):
                     'operation':self.server.engine.journal.find_request(lab,node,request_id)})
             if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "nodes"]:
                 return self._reply(200, self.server.engine.inspect(identifier(parts[2], "lab"), identifier(parts[3], "node")))
+            if method == 'GET' and len(parts)==5 and parts[:2]==['v1','nodes'] and parts[4]=='interfaces':
+                vm=getattr(self.server.engine,'vm_application',None)
+                if expected is None or vm is None:raise Conflict('VM interfaces require original journal binding')
+                return self._reply(200,vm.ports(identifier(parts[2],'lab'),identifier(parts[3],'node')))
             if method != "POST":
                 return self._reply(404, {"error": "route not found"})
             payload = self._body()

@@ -7,7 +7,7 @@ import pytest
 from dnlab_multinode.models.topology import VDNode, Link, RealNet, RealNetLink
 from dnlab_multinode.services.custom_runtime import RuntimeClient, CustomRuntimeError
 from dnlab_multinode.services.resources import vm_resources, ResourceError
-from dnlab_multinode.services.runtime_manifest import compile_vm_initial, NativeManifestError
+from dnlab_multinode.services.runtime_manifest import compile_vm_initial, bind_vm_interfaces, NativeManifestError
 from dnlab_multinode.services.scheduler import compute_schedule, ScheduleError
 from dnlab_multinode.services.vm_catalog import validate_catalog
 from .test_vm_runtime_client import SSH, CAPS, JOURNAL
@@ -174,3 +174,56 @@ def test_vm_topology_automatically_uses_native_management_model(tmp_path):
     path.write_text('name: demo\ntopology:\n  nodes:\n    R1:\n      kind: vm\n      image: sha256:'+ 'b'*64 +'\n      management_port: p00\n')
     topo=parse_topology(path,hosts_config=_parse_hosts_dict(_base_raw()))
     assert topo.native_management and topo.nodes['R1'].management_port=='p00'
+
+
+def test_vm_compilation_binds_management_to_original_ledger(tmp_path,catalog,host_factory):
+    from dnlab_multinode.services.config import parse_topology
+    from dnlab_multinode.services.hosts_config import _parse_hosts_dict
+    from dnlab_multinode.services.management_segments import resolve,validate_compilation,SegmentError
+    from .test_hosts_config import _base_raw
+    path=tmp_path/'lab.yml'
+    path.write_text('name: demo\ntopology:\n  nodes:\n    R1:\n      kind: vm\n      image: sha256:'+ 'b'*64 +'\n      management_port: p00\n')
+    topo,model=resolve(parse_topology(path,hosts_config=_parse_hosts_dict(_base_raw())))
+    resources,eligible=vm_resources(topo.nodes,{'master':catalog})
+    plan=compute_schedule(topo,resources,host_factory({'master':(8,4096)}),eligible_hosts=eligible)
+    value=compile_vm_initial(topo,plan,batch_id='deploy',catalogs={'master':catalog},
+        targets={'master':dict(host='master',socket_path='/run/native.sock',container_name=None)},
+        nic_identities=identities(topo),management_plan=model)
+    validate_compilation(value,'demo')
+    value['management_attachments'][0]['mac']='02:ff:ff:ff:ff:ff'
+    with pytest.raises(SegmentError,match='original ledger'):validate_compilation(value,'demo')
+
+
+def port_bindings(compilation):
+    owners={};observed={}
+    for i,member in enumerate(compilation['members']):
+        request=member['request'];node=request['node_id']
+        binding=dict(workload_type='vm',journal_id=JOURNAL,creator_operation_id=format(i+1,'032x'),
+            domain_uuid=f'12345678-1234-4234-8234-{i+1:012x}',generation=1,template_sha256='b'*64,
+            process_record_sha256='c'*64,console_endpoint_sha256='d'*64)
+        owners[node]=dict(workload_type='vm',journal_id=JOURNAL,birth_request_id=request['request_id'],revision=1,vm_binding=binding)
+        observed[node]=dict(schema_version=2,journal_id=JOURNAL,lab_id=request['lab_id'],node_id=node,
+            revision=1,vm_binding=deepcopy(binding),context=dict(boot_id='12345678-1234-4234-8234-123456789abc',device=4,inode=100),
+            interfaces=[dict(id=port,host_interface=f'rt-actual-{i}-{n}',ifindex=100+i*10+n,
+                            proof_sha256='e'*64,**nic) for n,(port,nic) in enumerate(request['spec']['interfaces'].items())])
+    return owners,observed
+
+
+def test_logical_links_use_original_runtime_names_not_coordinator_naming(vm_topology,catalog,host_factory):
+    value,_=compiled(vm_topology,catalog,host_factory);owners,observed=port_bindings(value)
+    bound=bind_vm_interfaces(value,owners,observed)
+    assert bound['links'][0]['endpoint_a']['host_interface']=='rt-actual-0-1'
+    assert bound['links'][0]['endpoint_b']['host_interface']=='rt-actual-1-1'
+    assert bound['management_attachments'][0]['host_interface']=='rt-actual-0-0'
+    assert bound['contexts']=={'master':observed['R1']['context']}
+
+
+@pytest.mark.parametrize('fault',['generation','mac','namespace','index','missing-port'])
+def test_runtime_interface_binding_refuses_foreign_or_incomplete_endpoint(vm_topology,catalog,host_factory,fault):
+    value,_=compiled(vm_topology,catalog,host_factory);owners,observed=port_bindings(value)
+    if fault=='generation':observed['R1']['vm_binding']['generation']=2
+    elif fault=='mac':observed['R1']['interfaces'][0]['mac']='02:ff:ff:ff:ff:ff'
+    elif fault=='namespace':observed['R2']['context']['inode']+=1
+    elif fault=='index':observed['R2']['interfaces'][0]['ifindex']=observed['R1']['interfaces'][0]['ifindex']
+    else:observed['R1']['interfaces'].pop()
+    with pytest.raises(NativeManifestError):bind_vm_interfaces(value,owners,observed)

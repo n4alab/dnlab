@@ -13,6 +13,9 @@ from dnlab_multinode.services.runtime_cleanup import make_binding
 
 
 def claims(request,target):
+    if request.get('schema_version')==2:
+        return [('vm-node',request['lab_id'],request['node_id'])]+[
+            ('vm-mac',request['lab_id'],nic['mac']) for nic in request['spec']['interfaces'].values()]
     spec=request['spec'];host=target['host'];result=[('name',host,'container',spec['container_name'])]
     for endpoint in spec.get('endpoints',[]):
         name=endpoint['host_interface'];stage='drp'+hashlib.sha256(name.encode()).hexdigest()[:12]
@@ -113,8 +116,10 @@ class RuntimeInitialDeployment:
         return self.prepare_topology(topo,plan,key,management_parent=parent,**options)
 
     def prepare_topology(self,topo,plan,key,*,management_parent=None,**options):
-        from dnlab_multinode.services.runtime_manifest import compile_initial
-        compiled=compile_initial(topo,plan,batch_id=key,**options)
+        from dnlab_multinode.services.runtime_manifest import compile_initial,compile_vm_initial
+        if any(node.kind=='vm' for node in topo.nodes.values()):
+            compiled=compile_vm_initial(topo,plan,batch_id=key,**options)
+        else:compiled=compile_initial(topo,plan,batch_id=key,**options)
         with self.store.lock:
             prior=self.store.db.execute('SELECT 1 FROM initial_batches WHERE lab=? AND request_id=?',(topo.name,key)).fetchone()
         if prior and 'management_services' in compiled:
@@ -130,9 +135,13 @@ class RuntimeInitialDeployment:
         if (not all(isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}',v) for v in (lab,key))
                 or not isinstance(members,list) or not members):raise RuntimeOperationError('complete initial deployment manifest required')
         original=json.loads(encoded(members));nodes=set();keys=set();epoch=None
+        vm=all(isinstance(m,dict) and isinstance(m.get('request'),dict)
+               and m['request'].get('schema_version')==2 for m in original)
         if compilation is not None:
             compilation=json.loads(encoded(compilation))
-            if (not isinstance(compilation,dict) or set(compilation) not in ({'members','links','image_resolutions','webui_wishlist','webui_allocations','fingerprint'},
+            if (not isinstance(compilation,dict) or set(compilation) not in ({'members','links','management_attachments','runtime_journals','webui_wishlist','fingerprint'},
+                        {'members','links','management_attachments','runtime_journals','webui_wishlist','management_plan','fingerprint'},
+                        {'members','links','image_resolutions','webui_wishlist','webui_allocations','fingerprint'},
                         {'members','links','image_resolutions','webui_wishlist','webui_allocations','management_plan','fingerprint'},
                         {'members','links','image_resolutions','webui_wishlist','webui_allocations','management_plan','management_services','fingerprint'})
                     or compilation['fingerprint']!=digest({k:v for k,v in compilation.items() if k!='fingerprint'})
@@ -151,8 +160,10 @@ class RuntimeInitialDeployment:
             if not isinstance(m,dict) or set(m)!={'request','target'}:raise RuntimeOperationError('invalid initial deployment member')
             r=m['request']
             if (not isinstance(r,dict) or r.get('action')!='start' or r.get('lab_id')!=lab
-                    or type(r.get('expected_revision')) is not int or r['expected_revision']<0 or r.get('spec',{}).get('kind')!='linux'):
-                raise RuntimeOperationError('initial deployment requires explicit Linux starts')
+                    or type(r.get('expected_revision')) is not int or r['expected_revision']<0
+                    or r.get('schema_version')!=(2 if vm else 1)
+                    or r.get('spec',{}).get('kind')!=('vm' if vm else 'linux')):
+                raise RuntimeOperationError('initial deployment requires one consistent workload schema')
             if r.get('node_id') in nodes or r.get('request_id') in keys:raise RuntimeOperationError('duplicate initial deployment node or request')
             nodes.add(r.get('node_id'));keys.add(r.get('request_id'));generation=r.get('lab_generation',1)
             if type(generation) is not int or generation<1 or epoch is not None and epoch!=generation:raise RuntimeOperationError('initial deployment generation differs')
@@ -170,14 +181,26 @@ class RuntimeInitialDeployment:
             for member in original:
                 r,t=member['request'],member['target']
                 if self.store.contains(lab,r['request_id']):raise RuntimeOperationError('initial deployment cannot adopt an existing intent')
-                p=self.driver.preflight(r,t);client=self.factory(t).bound_to(p['journal_id']);client.qualify_node(initial_deployment=True)
+                p=self.driver.preflight(r,t)
+                if vm:
+                    view=p.get('node_preflight') or {}
+                    if (not {'start','stop','remove'}<=set(p.get('vm_actions',[]))
+                            or view.get('operation') is not None or view.get('workload_type')!='vm'
+                            or view.get('template_sha256')!=r['spec']['template_sha256']
+                            or view.get('request_fingerprint')!=digest(r)
+                            or r['expected_revision']!=0):
+                        raise RuntimeOperationError('initial VM deployment requires original unallocated node and shutdown/removal paths')
+                    if compilation is not None and compilation.get('runtime_journals',{}).get(t['host'])!=p['journal_id']:
+                        raise RuntimeOperationError('compiled VM catalog journal differs from original runtime')
+                else:
+                    client=self.factory(t).bound_to(p['journal_id']);client.qualify_node(initial_deployment=True)
                 view=p.get('node_preflight') or {}
-                if (view.get('committed_state') not in ('absent','stopped') or view.get('container_state')!='absent'
+                if not vm and (view.get('committed_state') not in ('absent','stopped') or view.get('container_state')!='absent'
                         or view.get('revision')!=r['expected_revision'] or view.get('pending_operation_id') is not None
                         or view.get('journal_id')!=p['journal_id'] or view.get('lab_id')!=lab or view.get('node_id')!=r['node_id']
                         or view.get('request_fingerprint')!=digest({k:v for k,v in r.items() if k!='management_preflight'})):
                     raise RuntimeOperationError('initial deployment requires a verified absent or stopped node')
-                if compilation is not None and 'management_plan' in compilation:
+                if compilation is not None and 'management_plan' in compilation and not vm:
                     from dnlab_multinode.services.management_segments import validate_observed_network, SegmentError
                     try: validate_observed_network(compilation['management_plan'], r['node_id'], p['request']['management_preflight']['network'])
                     except (ValueError,KeyError,TypeError,SegmentError) as error:
@@ -206,11 +229,22 @@ class RuntimeInitialDeployment:
 
     def client(self,value):
         client=self.factory(value['target']).bound_to(value['journal_id'])
-        caps=client.qualify_node(inspection=True,request_controls=True,resource_preflight=True,management_identity=bool(value['request'].get('spec',{}).get('management')),data_endpoints=bool(value['request'].get('spec',{}).get('endpoints')))
+        caps=client.qualify_node(kind=value['request']['spec']['kind'],inspection=True,request_controls=True,resource_preflight=True,management_identity=bool(value['request'].get('spec',{}).get('management')),data_endpoints=bool(value['request'].get('spec',{}).get('endpoints')))
         if caps.get('journal_id')!=value['journal_id']:raise RuntimeOperationError('initial deployment runtime journal changed')
         return client
 
     def binding(self,value):
+        if value['request'].get('schema_version')==2:
+            from ..services.custom_runtime import validate_vm_binding
+            binding=value['receipt'].get('vm_binding')
+            validate_vm_binding(binding,journal_id=value['journal_id'],operation_id=value['operation_id'],
+                                template_sha256=value['request']['spec']['template_sha256'])
+            view=self.client(value).inspect_vm(value['lab'],value['node'],original_binding=binding)
+            if (view['committed_state']!='running' or view['observed_state']!='running'
+                    or view['revision']!=value['request']['expected_revision']+1):
+                raise RuntimeOperationError('initial VM generation is not running and committed')
+            return dict(workload_type='vm',journal_id=value['journal_id'],birth_request_id=value['request_id'],
+                        revision=view['revision'],vm_binding=binding)
         return make_binding(self.store,value['lab'],value['node'],value['request_id'],self.client(value).inspect_node(value['lab'],value['node']))
 
     def observe(self,lab,key):
@@ -243,9 +277,14 @@ class RuntimeInitialDeployment:
                 active=[v for v in values if v['phase']!='completed']
                 if not active:return self.phase(lab,key,'completed')
                 self.phase(lab,key,'applying')
-                result=self.driver.advance(lab,active[0]['request_id'])
-                if result['phase'] in ('failed','cancelled','recovery_required'):raise RuntimeOperationError('initial deployment child requires recovery or cancellation')
-                if result['phase']=='completed' and all(v['phase']=='completed' for v in self.observe(lab,key)):
+                # HTTP acceptance dispatches per-VD native execution. Submit
+                # independent VMs before waiting for any guest to finish boot;
+                # do not hold this coordinator lock across a native lifecycle.
+                selected=active if all(v['request'].get('schema_version')==2 for v in active) else active[:1]
+                for value in selected:
+                    result=self.driver.advance(lab,value['request_id'])
+                    if result['phase'] in ('failed','cancelled','recovery_required'):raise RuntimeOperationError('initial deployment child requires recovery or cancellation')
+                if all(v['phase']=='completed' for v in self.observe(lab,key)):
                     return self.phase(lab,key,'completed')
                 return self.get(lab,key)
             except Exception as error:
@@ -264,6 +303,8 @@ class RuntimeInitialDeployment:
         with self.store.executing(lab,'initial-deployment:all'):
             if self.get(lab,key)['phase']=='cancelled':return self.get(lab,key)
             values=self.members(lab,key)
+            if any(v['request'].get('schema_version')==2 for v in values):
+                raise RuntimeOperationError('VM batch cancellation requires the original node shutdown/removal operations; no implicit force or container fallback')
             with self.store.transaction():
                 self.store.db.execute("UPDATE initial_batches SET cancel_requested=1,phase='cancelling' WHERE lab=? AND request_id=?",(lab,key))
                 for v in values:self.store.db.execute('UPDATE operations SET cancel_requested=1 WHERE lab=? AND request_id=?',(lab,v['request_id']))

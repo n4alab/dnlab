@@ -185,12 +185,20 @@ def validate_compilation(compilation, lab):
         validate(model)
     for member in compilation['members']:
         request = member['request']; name = request['node_id']; assignment = model['assignments'][name]
-        if set(assignment) != {'network','port'} or assignment['port'] != 'eth0':
+        vm=request.get('schema_version')==2
+        port=request['spec'].get('management_port') if vm else 'eth0'
+        if set(assignment) != {'network','port'} or assignment['port'] != port:
             raise SegmentError('unqualified compiled management port')
         segment = assignment['network']; cfg = model['networks'][segment]; ledgers = model['ledgers']
         expected = {'network':cfg['network'], 'ipv4':ledgers['ipv4'][segment][name],
                     'ipv6':ledgers['ipv6'][segment][name], 'mac':ledgers['mac'][name]}
-        if request['spec'].get('management') != expected:
+        if vm:
+            attachments=[item for item in compilation.get('management_attachments',[]) if item.get('node')==name]
+            actual={**expected,'node':name,'host':member['target']['host'],'port':port}
+            if (attachments!=[actual] or request['spec'].get('kind')!='vm'
+                    or request['spec'].get('interfaces',{}).get(port,{}).get('mac')!=expected['mac']):
+                raise SegmentError('compiled VM management metadata differs from original ledger')
+        elif request['spec'].get('management') != expected:
             raise SegmentError('compiled management metadata differs from workload')
 
 

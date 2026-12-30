@@ -6,6 +6,7 @@ VMInitialStart. The ordinary operation ledger owns delivery and revisions.
 """
 from copy import deepcopy
 import json
+import re
 from xml.etree import ElementTree as ET
 
 from .journal import TERMINAL
@@ -139,7 +140,7 @@ def completed_removal(journal,creator):
 
 
 class VMApplication:
-    def __init__(self, journal, *, resolve_template, prepare_start, observe, stop=None, remove=None, templates=None):
+    def __init__(self, journal, *, resolve_template, prepare_start, observe, stop=None, remove=None, templates=None, interfaces=None):
         if not all(callable(fn) for fn in (resolve_template, prepare_start, observe)):
             raise Conflict('original VM application capabilities required')
         self.journal = journal
@@ -150,6 +151,8 @@ class VMApplication:
         if templates is not None and not callable(templates):
             raise Conflict('original VM template catalog required')
         self.templates=templates
+        if interfaces is not None and not callable(interfaces):raise Conflict('original VM interface publisher required')
+        self.interface_bindings=interfaces
 
     def catalog(self):
         if self.templates is None:raise Conflict('VM template catalog is not configured')
@@ -256,7 +259,7 @@ class VMApplication:
                     'VM operation requires original-controller reconciliation: ' + detail)
             return self.journal.get(operation)
 
-    def inspect(self, lab, node):
+    def _committed(self, lab, node):
         current = self.journal.node(lab, node)
         if current is None or current['spec'].get('kind') != 'vm':
             raise Conflict('committed VM application owner required')
@@ -272,6 +275,36 @@ class VMApplication:
                 or value['birth']['template_sha256'] != current['spec']['template_sha256']
                 or value['receipt']['birth'] != value['birth']):
             raise Conflict('original completed VM application receipt differs')
+        return current,value
+
+    def ports(self, lab, node):
+        from .vm_tap_device import context as namespace
+        current,value=self._committed(lab,node)
+        if self.interface_bindings is None or current['state'] not in ('running','stopped'):
+            raise Conflict('original retained VM interface publisher required')
+        result=self.interface_bindings(value['id'],deepcopy(value['receipt']))
+        if (not isinstance(result,dict) or set(result)!={'context','interfaces'}
+                or not isinstance(result['interfaces'],list) or result['context']!=value['tap_context']):
+            raise Conflict('complete original VM interface publication required')
+        namespace(result['context'])
+        ports=result['interfaces'];nics=value['template']['hardware']['nics'];names=set();indices=set()
+        if len(ports)!=len(nics):raise Conflict('complete original VM NIC mapping required')
+        for port,nic in zip(ports,nics):
+            if (not isinstance(port,dict) or set(port)!={'id','host_interface','ifindex','mac','mtu','link_state','proof_sha256'}
+                    or port['id']!=nic['id'] or not isinstance(port['host_interface'],str)
+                    or not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}',port['host_interface'])
+                    or port['host_interface'] in names or type(port['ifindex']) is not int or port['ifindex']<=0
+                    or port['ifindex'] in indices or {k:port[k] for k in ('mac','mtu','link_state')}!=current['spec']['interfaces'][nic['id']]
+                    or not isinstance(port['proof_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',port['proof_sha256'])):
+                raise Conflict('VM interface publication differs from original NIC identity')
+            names.add(port['host_interface']);indices.add(port['ifindex'])
+        original=self.journal.get(value['id'],private=True)
+        return dict(schema_version=2,journal_id=self.journal.identity,lab_id=lab,node_id=node,
+                    revision=current['revision'],vm_binding=completed_binding(self.journal,value['id'],original['payload']),
+                    **deepcopy(result))
+
+    def inspect(self, lab, node):
+        current,value=self._committed(lab,node)
         observed = self.observe(value['id'], deepcopy(value['receipt']))
         if (not isinstance(observed, dict)
                 or set(observed) != {'domain_uuid', 'state', 'process_record_sha256'}

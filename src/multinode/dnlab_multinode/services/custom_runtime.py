@@ -67,7 +67,7 @@ class RuntimeClient:
         return command
 
     def invoke(self, action, *args, payload=None):
-        if action not in ('templates','management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
+        if action not in ('interfaces','templates','management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
                           'plan','submit','status','cancel','reconcile','request-status','cancel-request','stop-stage'):
             raise CustomRuntimeError('unsupported runtime invocation')
         command = shlex.join([*self.prefix(),action,*args])
@@ -253,6 +253,36 @@ class RuntimeClient:
                 or any(value.get(key)!=original_binding[key]
                        for key in ('domain_uuid','generation','template_sha256','console_endpoint_sha256'))):
             raise CustomRuntimeError('VM inspection differs from original application publication')
+        return value
+
+    def vm_interfaces(self,lab,node,*,original_binding):
+        validate_vm_binding(original_binding,journal_id=self.expected_journal_id)
+        value=self.invoke('interfaces',lab,node)
+        if (set(value)!={'schema_version','journal_id','lab_id','node_id','revision','vm_binding','context','interfaces'}
+                or type(value['schema_version']) is not int or value['schema_version']!=2
+                or value['journal_id']!=self.expected_journal_id or value['lab_id']!=lab or value['node_id']!=node
+                or value['vm_binding']!=original_binding or type(value['revision']) is not int or value['revision']<1
+                or not isinstance(value['context'],dict) or set(value['context'])!={'boot_id','device','inode'}
+                or any(type(value['context'][k]) is not int or value['context'][k]<=0 for k in ('device','inode'))
+                or not isinstance(value['interfaces'],list) or not 1<=len(value['interfaces'])<=256):
+            raise CustomRuntimeError('original VM interface publication differs')
+        try:
+            if str(uuid.UUID(value['context']['boot_id']))!=value['context']['boot_id']:raise ValueError()
+        except (ValueError,TypeError,AttributeError):
+            raise CustomRuntimeError('original VM network namespace required') from None
+        ports=set();names=set();indices=set()
+        for port in value['interfaces']:
+            if (not isinstance(port,dict) or set(port)!={'id','host_interface','ifindex','mac','mtu','link_state','proof_sha256'}
+                    or not isinstance(port['id'],str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,62}',port['id'])
+                    or port['id'] in ports or not isinstance(port['host_interface'],str)
+                    or not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,14}',port['host_interface']) or port['host_interface'] in names
+                    or type(port['ifindex']) is not int or port['ifindex']<=0 or port['ifindex'] in indices
+                    or not isinstance(port['mac'],str) or not re.fullmatch('[0-9a-f]{2}(?::[0-9a-f]{2}){5}',port['mac'])
+                    or int(port['mac'][:2],16)&1 or port['mac']=='00:00:00:00:00:00'
+                    or type(port['mtu']) is not int or not 576<=port['mtu']<=9216 or port['link_state'] not in ('up','down')
+                    or not isinstance(port['proof_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',port['proof_sha256'])):
+                raise CustomRuntimeError('complete distinct VM endpoint identities required')
+            ports.add(port['id']);names.add(port['host_interface']);indices.add(port['ifindex'])
         return value
 
     def inspect_node(self,lab,node):
