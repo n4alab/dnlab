@@ -113,3 +113,64 @@ def test_host_eligibility_is_complete_and_cannot_be_bypassed_by_sticky_placement
     resources,eligible=vm_resources(vm_topology.nodes,{'master':catalog})
     with pytest.raises(ScheduleError,match='eligibility'):compute_schedule(vm_topology,resources,
         host_factory({'master':(8,4096)}),eligible_hosts={'R1':{'master'}})
+
+
+def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,catalog,host_factory,monkeypatch):
+    from dnlab_multinode.controllers import plan as module
+    from dnlab_multinode.services import custom_runtime
+    vm_topology.mgmt.ipv4_subnet='192.0.2.0/24';vm_topology.mgmt.ipv4_gw='192.0.2.1'
+    vm_topology.mgmt.ipv6_subnet='2001:db8:20::/64';vm_topology.mgmt.ipv6_gw='2001:db8:20::1'
+    class SSHHost:
+        def __init__(self):self.connected=False;self.closed=False
+        def connect(self):self.connected=True
+        def close(self):self.closed=True
+    clients={host:SSHHost() for host in vm_topology.all_hosts}
+    monkeypatch.setattr(module,'parse_topology',lambda *a,**k:vm_topology)
+    monkeypatch.setattr(module.state_svc,'load_state',lambda *a:None)
+    monkeypatch.setattr(module,'create_clients',lambda hosts:clients)
+    monkeypatch.setattr(module,'gather_host_resources',lambda c:host_factory({'master':(8,4096),'worker1':(8,4096)}))
+    monkeypatch.setattr(module,'load_placement_preferences',lambda *a:{})
+    def forbidden(*a,**k):raise AssertionError('Docker image fallback attempted')
+    monkeypatch.setattr(module,'extract_resources',forbidden)
+    monkeypatch.setattr(module,'check_images_on_hosts',forbidden)
+    class Runtime:
+        def __init__(self,ssh):self.ssh=ssh
+        def templates(self):
+            assert self.ssh.connected
+            return catalog if self.ssh is clients['master'] else {**catalog,'journal_id':'e'*32,'templates':[]}
+    monkeypatch.setattr(custom_runtime,'RuntimeClient',Runtime)
+    planner=module.PlanController('/synthetic/lab.yml')
+    plan=planner.run()
+    assert plan.assignments['master'].vd_names==['R1','R2']
+    assert planner.vd_resources['R1'].cpu==2 and planner.vd_resources['R1'].ram_mb==256
+    assert planner.runtime_targets['master']['container_name'] is None
+    assert all(c.closed for c in clients.values())
+
+
+def test_catalog_browsing_connects_only_requested_inventory_host(catalog,monkeypatch):
+    from types import SimpleNamespace
+    from dnlab_multinode.services import vm_catalog, ssh as ssh_module, custom_runtime
+    calls=[]
+    class SSHHost:
+        def connect(self):calls.append('connect')
+        def close(self):calls.append('close')
+    client=SSHHost()
+    def clients(hosts):
+        assert set(hosts)=={'master'};return {'master':client}
+    monkeypatch.setattr(ssh_module,'create_clients',clients)
+    monkeypatch.setattr(custom_runtime,'RuntimeClient',lambda ssh:SimpleNamespace(templates=lambda:catalog))
+    config=SimpleNamespace(master=SimpleNamespace(name='master'),workers={'worker1':object()})
+    assert vm_catalog.catalog_for_host(config)==dict(host='master',catalog=catalog)
+    assert calls==['connect','close']
+    with pytest.raises(CustomRuntimeError,match='inventory'):vm_catalog.catalog_for_host(config,'unknown')
+    assert calls==['connect','close']
+
+
+def test_vm_topology_automatically_uses_native_management_model(tmp_path):
+    from dnlab_multinode.services.config import parse_topology
+    from dnlab_multinode.services.hosts_config import _parse_hosts_dict
+    from .test_hosts_config import _base_raw
+    path=tmp_path/'lab.yml'
+    path.write_text('name: demo\ntopology:\n  nodes:\n    R1:\n      kind: vm\n      image: sha256:'+ 'b'*64 +'\n      management_port: p00\n')
+    topo=parse_topology(path,hosts_config=_parse_hosts_dict(_base_raw()))
+    assert topo.native_management and topo.nodes['R1'].management_port=='p00'

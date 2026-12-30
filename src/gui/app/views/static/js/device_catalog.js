@@ -39,6 +39,29 @@ const DeviceCatalog = (() => {
   let _cfg = FALLBACK;
   let _loadPromise = null;
 
+  function setVMTemplates(templates) {
+    _cfg.vmTemplates = Object.fromEntries(templates.map(t => ['sha256:' + t.template_sha256, t]));
+  }
+
+  function vmTemplate(image) { return (_cfg.vmTemplates || {})[image] || null; }
+
+  function vmImages() {
+    return Object.entries(_cfg.vmTemplates || {}).map(([image, t]) => ({
+      kind: 'vm', full_name: image, tag: t.id, vendor: 'generic',
+      description: `${t.hardware.vcpus} vCPU · ${t.hardware.memory_mib} MiB`,
+      management_port: t.management.mode === 'oob' ? t.management.eligible_ports[0] : '',
+    }));
+  }
+
+  function nodeMgmtIface(node) {
+    if (node.kind !== 'vm') return kindMgmtIface(node.kind);
+    const template = vmTemplate(node.image);
+    if (!template) return null;
+    const selected = (node.extra || {}).management_port ||
+      (template.management.mode === 'oob' ? template.management.eligible_ports[0] : '');
+    return template.management.eligible_ports.includes(selected) ? selected : null;
+  }
+
   function load() {
     if (_loadPromise) return _loadPromise;
     _loadPromise = fetch('config/devices.json', {
@@ -99,7 +122,7 @@ const DeviceCatalog = (() => {
   }
 
   function kindMgmtIface(kind) {
-    if (kind === '_real_net' || kind === '_mgmt') return null;
+    if (kind === 'vm' || kind === '_real_net' || kind === '_mgmt') return null;
     const e = _kindEntry(kind);
     if (!e) return _cfg.defaults.mgmt_iface || 'eth0';
     // null in config -> device without a mgmt iface (for example bridge): return null.
@@ -163,6 +186,7 @@ const DeviceCatalog = (() => {
 
   return {
     load,
+    setVMTemplates, vmTemplate, vmImages, nodeMgmtIface,
     kindLabel, kindVendor, kindType, kindIcon, kindColor, kindMgmtIface, kindWebUI, kindOverrides,
     kindNodeFeatures,
     kindDefaultEnv, vendorColor, vendorTitle, icon,

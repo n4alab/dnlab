@@ -1,6 +1,7 @@
 """Network node model."""
 
 from typing import Any
+import re
 from pydantic import BaseModel, Field
 from app.services import device_catalog
 
@@ -29,6 +30,16 @@ class Node(BaseModel):
     _DEFAULT_ENV: dict[str, str] = {"CLAB_MGMT_PASSTHROUGH": "false"}
 
     def to_clab_dict(self) -> dict[str, Any]:
+        if self.kind=='vm':
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}',self.image):
+                raise ValueError('VM nodes require an immutable template image reference')
+            extra={k:v for k,v in self.extra.items() if k not in ('webui_ports','node_overrides')}
+            if set(extra)-{'management_network','management_port','mgmt-mac','mgmt-ipv4','mgmt-ipv6'}:
+                raise ValueError('VM topology does not accept container execution attributes')
+            result={'kind':'vm','image':self.image,**extra}
+            if self.mgmt_ipv4:result['mgmt-ipv4']=self.mgmt_ipv4
+            if self.mgmt_ipv6:result['mgmt-ipv6']=self.mgmt_ipv6
+            return result
         clab_kind = device_catalog.deploy_kind(self.kind)
         d: dict[str, Any] = {"kind": clab_kind, "image": self.image}
         # Filtro chiavi GUI-private da non scrivere nel YAML clab:

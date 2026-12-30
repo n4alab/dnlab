@@ -55,6 +55,13 @@ async def list_hosts(user: Annotated[User, Depends(get_current_user)]):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@router.get('/api/runtime/templates')
+async def vm_templates(user: Annotated[User, Depends(get_current_user)], host: str = 'master'):
+    try:return await multinode.vm_templates(host)
+    except MultinodeServiceError as exc:
+        raise HTTPException(status_code=503,detail=str(exc)) from exc
+
+
 @router.get("/api/image-sync/status")
 async def image_sync_status(
     user: Annotated[User, Depends(get_current_user)],

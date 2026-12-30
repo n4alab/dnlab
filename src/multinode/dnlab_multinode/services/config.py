@@ -483,6 +483,12 @@ def parse_topology(
     if not raw_nodes:
         raise ConfigError("No nodes defined in topology")
 
+    # VM topology uses the native management ledger by construction, not a
+    # user-selectable backend. RealNet remains container infrastructure.
+    virtual_nodes=[value or {} for value in raw_nodes.values() if (value or {}).get('kind')!='_real_net']
+    if virtual_nodes and all(value.get('kind')=='vm' for value in virtual_nodes):
+        native_management=True
+
     nodes: dict[str, VDNode] = {}
     real_nets: dict[str, RealNet] = {}
     for nname, ncfg in raw_nodes.items():

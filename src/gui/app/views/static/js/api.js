@@ -204,6 +204,7 @@ const API = (() => {
 
   // ── Multinode (site-wide) ────────────────────────────────────────────
   const Multinode = {
+    vmTemplates:        (host = 'master') => request('GET', '/api/runtime/templates?host=' + encodeURIComponent(host)),
     hosts:              () => request('GET',  '/api/hosts/'),
     imageSyncStatus:    () => request('GET',  '/api/image-sync/status'),
     imageSyncReconcile: () => request('POST', '/api/image-sync/reconcile'),

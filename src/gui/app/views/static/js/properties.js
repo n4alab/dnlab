@@ -93,7 +93,7 @@ const Properties = (() => {
           <input type="text" name="mgmt_ipv6" value="${_esc(currentMgmt6)}"
                  placeholder="auto (dal pool)" class="props-input">
         </label>
-        ${_resourcesSection(effectiveEnv)}
+        ${currentKind === 'vm' ? _vmConfigurationSection(nodeData) : _resourcesSection(effectiveEnv)}
         <div id="node-override-section">
           ${_nodeOverrideSection(currentKind, nodeData)}
         </div>
@@ -143,6 +143,7 @@ const Properties = (() => {
         fd.get('node_vcpu'),
         fd.get('node_ram'),
       );
+      if (kind === 'vm') extra.management_port = (fd.get('vm_management_port') || '').toString();
       _emit('node-update', {
         name:  nodeData.id,
         kind,
@@ -150,7 +151,7 @@ const Properties = (() => {
         mgmt_ipv4: (fd.get('mgmt_ipv4') || '').trim(),
         mgmt_ipv6: (fd.get('mgmt_ipv6') || '').trim(),
         extra,
-        advanced_extra_yaml: (fd.get('advanced_extra_yaml') || '').toString(),
+        advanced_extra_yaml: kind === 'vm' ? '' : (fd.get('advanced_extra_yaml') || '').toString(),
         webui_ports: [...catalogDefaults, ...userCustom],
         node_overrides: nodeOverrides,
         node_features: nodeFeatures,
@@ -162,6 +163,9 @@ const Properties = (() => {
       const combo = kindImageSelect.value || '';
       const sep = combo.indexOf('|');
       const kind = sep >= 0 ? combo.slice(0, sep) : combo;
+      const image = sep >= 0 ? combo.slice(sep + 1) : '';
+      const vmConfiguration = _panel.querySelector('#vm-configuration-section');
+      if (vmConfiguration) vmConfiguration.outerHTML = _vmConfigurationSection({ ...nodeData, image });
       const holder = _panel.querySelector('#node-override-section');
       if (holder) holder.innerHTML = _nodeOverrideSection(kind, nodeData);
       const featuresHolder = _panel.querySelector('#node-features-section');
@@ -408,8 +412,26 @@ const Properties = (() => {
     `;
   }
 
+  function _vmConfigurationSection(nodeData) {
+    const template = DeviceCatalog.vmTemplate(nodeData.image);
+    if (!template) return '<div id="vm-configuration-section">Template unavailable on the selected host.</div>';
+    const selected = DeviceCatalog.nodeMgmtIface(nodeData) || '';
+    const options = template.management.eligible_ports.map(port => {
+      const nic = template.hardware.nics.find(n => n.id === port);
+      return `<option value="${_esc(port)}" ${port === selected ? 'selected' : ''}>${_esc(nic.guest_name)} (${_esc(port)})</option>`;
+    }).join('');
+    return `<fieldset id="vm-configuration-section" class="props-fieldset">
+      <legend>VM template</legend>
+      <p>${_esc(template.id)} · ${template.hardware.vcpus} vCPU · ${template.hardware.memory_mib} MiB</p>
+      <label>Management port<select name="vm_management_port" class="props-input" required>
+        <option value="" ${!selected ? 'selected' : ''}>Select a qualified port</option>${options}
+      </select></label>
+    </fieldset>`;
+  }
+
   function _nodeExtraWithMgmtPassthrough(nodeData, kind, vcpuRaw, ramRaw) {
     const currentExtra = (nodeData.extra && typeof nodeData.extra === 'object') ? nodeData.extra : {};
+    if (kind === 'vm') return { ...currentExtra };
     const catalogEnv = (typeof DeviceCatalog !== 'undefined') ? DeviceCatalog.kindDefaultEnv(kind || nodeData.kind || '') : {};
     const env = (currentExtra.env && typeof currentExtra.env === 'object') ? { ...currentExtra.env } : {};
     env.CLAB_MGMT_PASSTHROUGH = 'false';
@@ -425,6 +447,7 @@ const Properties = (() => {
   }
 
   function _advancedExtraSection(nodeData) {
+    if (nodeData.kind === 'vm') return '';
     return `
       <fieldset class="props-fieldset node-advanced-extra">
         <legend>Advanced Containerlab YAML</legend>

@@ -9,7 +9,7 @@ from dnlab_multinode.models.topology import DistributedTopology
 from dnlab_multinode.models.schedule import SchedulePlan, VDResources
 from dnlab_multinode.services.config import assign_sticky_management, parse_topology
 from dnlab_multinode.services.persistence import load_placement_preferences
-from dnlab_multinode.services.resources import extract_resources, check_images_on_hosts
+from dnlab_multinode.services.resources import extract_resources, check_images_on_hosts, vm_resources
 from dnlab_multinode.services.scheduler import compute_schedule, gather_host_resources
 from dnlab_multinode.services import state as state_svc
 from dnlab_multinode.services.ssh import SSHClient, create_clients
@@ -40,6 +40,8 @@ class PlanController:
         self.topo: DistributedTopology | None = None
         self.vd_resources: dict[str, VDResources] = {}
         self.plan: SchedulePlan | None = None
+        self.vm_catalogs: dict = {}
+        self.runtime_targets: dict = {}
 
     def run(self) -> SchedulePlan:
         """Execute the full planning pipeline.
@@ -60,7 +62,7 @@ class PlanController:
                 f"Lab '{self.topo.name}' has a pending teardown. Restore all hosts and "
                 "wait for lab-cleanup to finish, or run destroy again before deploying it."
             )
-        if self.native_management:
+        if self.native_management or self.topo.native_management:
             from dnlab_multinode.services.management_segments import resolve, SegmentError
             if previous_state is not None and not previous_state.management_plan:
                 raise SegmentError("Native segment planning refuses implicit legacy state conversion")
@@ -84,13 +86,13 @@ class PlanController:
 
         # Phase 1: Extract VD resources
         images = {name: node.image for name, node in self.topo.nodes.items()}
-        self.vd_resources = extract_resources(
-            images,
-            cache_dir=Path(self.topology_file).parent,
-            no_cache=self.no_cache,
-            nodes=self.topo.nodes,
-            resource_specs=self.topo.resource_specs,
-        )
+        vm=any(node.kind=='vm' for node in self.topo.nodes.values())
+        if vm and any(node.kind!='vm' for node in self.topo.nodes.values()):
+            raise PlanError('VM topology cannot fall back to container virtual devices')
+        if not vm:
+            self.vd_resources = extract_resources(
+                images,cache_dir=Path(self.topology_file).parent,no_cache=self.no_cache,
+                nodes=self.topo.nodes,resource_specs=self.topo.resource_specs)
 
         # Phase 2-5: Need SSH connections
         clients = create_clients(self.topo.all_hosts)
@@ -100,7 +102,14 @@ class PlanController:
 
             # Check image alignment
             unique_images = set(images.values())
-            missing = check_images_on_hosts(unique_images, clients)
+            eligible=None
+            if vm:
+                from dnlab_multinode.services.custom_runtime import RuntimeClient
+                self.vm_catalogs={host:RuntimeClient(client).templates() for host,client in clients.items()}
+                self.runtime_targets={host:dict(host=host,socket_path='/run/dnlab-runtime/runtime.sock',container_name=None)
+                                      for host in clients}
+                self.vd_resources,eligible=vm_resources(self.topo.nodes,self.vm_catalogs)
+            missing = {} if vm else check_images_on_hosts(unique_images, clients)
             if missing:
                 lines = []
                 for img, hosts in missing.items():
@@ -124,6 +133,7 @@ class PlanController:
                 self.vd_resources,
                 host_resources,
                 placement_preferences=placement_preferences,
+                **({'eligible_hosts':eligible} if vm else {}),
             )
             return self.plan
 

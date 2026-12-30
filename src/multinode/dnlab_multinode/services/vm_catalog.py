@@ -80,3 +80,16 @@ def templates_by_host(catalogs):
                      'same immutable VM template has inconsistent host descriptors')
             originals[digest]=item
     return result
+
+
+def catalog_for_host(config, host='master'):
+    """Read one configured host only; catalog browsing never wakes workers."""
+    from .ssh import create_clients
+    from .custom_runtime import RuntimeClient
+    hosts={config.master.name:config.master,**config.workers}
+    _require(host in hosts,'VM catalog host is not in the configured inventory')
+    clients=create_clients({host:hosts[host]});client=clients[host]
+    try:
+        client.connect()
+        return dict(host=host,catalog=RuntimeClient(client).templates())
+    finally:client.close()

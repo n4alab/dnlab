@@ -121,7 +121,7 @@ const ContextMenu = (() => {
   function _mgmtCaptureItem(nodeData, isNodeRunning) {
     if (!nodeData || nodeData.kind === '_real_net' || nodeData.kind === '_mgmt') return '';
     const mgmt = (typeof DeviceCatalog !== 'undefined')
-      ? DeviceCatalog.kindMgmtIface(nodeData.kind || '')
+      ? DeviceCatalog.nodeMgmtIface(nodeData)
       : null;
     if (!mgmt) return '';
     const cls = isNodeRunning ? '' : 'cm-disabled';

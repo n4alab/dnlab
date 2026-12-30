@@ -96,6 +96,10 @@ class HostsRequest(BaseModel):
     hosts_file: str | None = None
 
 
+class VMTemplatesRequest(HostsRequest):
+    host: str = Field(default='master',pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
+
+
 class HostsValidateRequest(BaseModel):
     content: str = Field(min_length=1)
 
@@ -148,6 +152,14 @@ async def hosts(req: HostsRequest) -> dict[str, Any]:
         return await asyncio.to_thread(_load)
     except HostsConfigError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.post('/runtime/templates')
+async def vm_templates(req: VMTemplatesRequest) -> dict[str, Any]:
+    from dnlab_multinode.services.vm_catalog import catalog_for_host
+    def read():return catalog_for_host(load_hosts_config(req.hosts_file),req.host)
+    try:return await asyncio.to_thread(read)
+    except Exception as exc:raise HTTPException(422,str(exc)) from exc
 
 
 @app.post("/hosts/validate")

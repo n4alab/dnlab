@@ -1,17 +1,14 @@
 /**
- * Sidebar module – device palette loaded from Docker images.
+ * Sidebar module – VM palette from the admitted native template catalog.
  *
  * Usage:
  *   Sidebar.init(containerId)
- *   Sidebar.load()         → fetches images from backend
+ *   Sidebar.load()         → fetches immutable VM templates from backend
  *   Sidebar.on('place', cb)  → cb({ kind, image, vendor })
  */
 const Sidebar = (() => {
   let _container = null;
   let _pendingDevice = null;
-  let _syncState = null;       // from the image-sync daemon
-  let _syncTimer = null;
-  const SYNC_POLL_MS = 30_000;
   const listeners = {};
 
   function init(containerId) {
@@ -21,86 +18,19 @@ const Sidebar = (() => {
 
   async function load() {
     try {
-      // Fetch sync state in parallel with images: badges are computed during
-      // render.
-      const [images, sync] = await Promise.all([
-        API.Docker.networkImages(),
-        API.Multinode.imageSyncStatus().catch(() => ({ available: false })),
-      ]);
-      _syncState = sync && sync.available ? sync.state : null;
+      const { catalog } = await API.Multinode.vmTemplates();
+      DeviceCatalog.setVMTemplates(catalog.templates);
+      const images = DeviceCatalog.vmImages();
       _render(images);
-      _startSyncPolling();
+      Properties.setImages(images);
     } catch (e) {
       console.error('Sidebar load error:', e);
-      _container.innerHTML = `<p class="sidebar-error">Error loading images: ${e.message}</p>`;
+      _render([]);
+      const error = document.createElement('p');
+      error.className = 'sidebar-error';
+      error.textContent = 'VM template catalog unavailable: ' + e.message;
+      _container.appendChild(error);
     }
-  }
-
-  function _startSyncPolling() {
-    if (_syncTimer) return;
-    _syncTimer = setInterval(async () => {
-      try {
-        const sync = await API.Multinode.imageSyncStatus();
-        _syncState = sync && sync.available ? sync.state : null;
-        _refreshBadges();
-      } catch (_) { /* ignore transient errors */ }
-    }, SYNC_POLL_MS);
-  }
-
-  // Treat the published state as stale if the daemon has not reconciled for
-  // more than 3x the configured interval (default 5 min -> 15 min threshold).
-  // A stale state file is indistinguishable from "all green" as data, but the
-  // daemon is probably dead.
-  function _syncIsStale(state) {
-    if (!state || !state.updated_at) return true;
-    const interval = (state.interval_seconds || 300) * 1000;
-    const age = Date.now() - new Date(state.updated_at).getTime();
-    return age > interval * 3;
-  }
-
-  // Classify the sync status of a single image across workers.
-  // Return { cls, title } — cls ∈ {'ok','pending','error','stale','none'}.
-  function _imageSyncStatus(fullName) {
-    if (!_syncState) return { cls: 'none', title: 'image-sync unavailable' };
-    if (_syncIsStale(_syncState)) {
-      const ts = _syncState.updated_at || '?';
-      return {
-        cls: 'stale',
-        title: `image-sync daemon stopped (last reconcile ${ts}) — data is unreliable`,
-      };
-    }
-    const workers = _syncState.workers || {};
-    const names = Object.keys(workers);
-    if (names.length === 0) return { cls: 'none', title: 'no worker' };
-    const unreachable = [];
-    const missing = [];
-    const errord = [];
-    for (const n of names) {
-      const w = workers[n];
-      if (!w.reachable) { unreachable.push(n); continue; }
-      if (w.last_error) errord.push(n);
-      if ((w.missing || []).includes(fullName)) missing.push(n);
-    }
-    if (unreachable.length || errord.length) {
-      return {
-        cls: 'error',
-        title: `KO on ${[...unreachable, ...errord].join(', ')}`,
-      };
-    }
-    if (missing.length) {
-      return { cls: 'pending', title: `missing on ${missing.join(', ')}` };
-    }
-    return { cls: 'ok', title: `sync OK on ${names.join(', ')}` };
-  }
-
-  function _refreshBadges() {
-    document.querySelectorAll('.device-card[data-image]').forEach(card => {
-      const badge = card.querySelector('.sync-badge');
-      if (!badge) return;
-      const s = _imageSyncStatus(card.dataset.image);
-      badge.className = `sync-badge sync-${s.cls}`;
-      badge.title = s.title;
-    });
   }
 
   function getPendingDevice() { return _pendingDevice; }
@@ -227,7 +157,7 @@ const Sidebar = (() => {
     card.dataset.vendor = img.vendor;
     card.style.borderLeftColor = vendorColor(img.vendor);
 
-    const sync = _imageSyncStatus(card.dataset.image);
+    const sync = { cls: 'ok', title: 'Template available on master' };
     card.innerHTML = `
       <div class="device-icon" style="background:${vendorColor(img.vendor)}">
 
@@ -236,8 +166,8 @@ const Sidebar = (() => {
 
       </div>
       <div class="device-info">
-        <div class="device-kind">${kindLabel(img.kind)}</div>
-        <div class="device-image">${img.tag}</div>
+        <div class="device-kind">${img.tag}</div>
+        <div class="device-image">${img.description}</div>
       </div>
       <span class="sync-badge sync-${sync.cls}" title="${sync.title}"></span>
     `;
@@ -249,6 +179,7 @@ const Sidebar = (() => {
         kind:   img.kind,
         image:  img.full_name || `${img.repository}:${img.tag}`,
         vendor: img.vendor,
+        extra: { management_port: img.management_port || '' },
       };
       _emit('device-selected', _pendingDevice);
       showToast(`Click on canvas to place: ${kindLabel(img.kind)}`, 'info');
@@ -261,6 +192,7 @@ const Sidebar = (() => {
         kind:   img.kind,
         image:  img.full_name || `${img.repository}:${img.tag}`,
         vendor: img.vendor,
+        extra: { management_port: img.management_port || '' },
       };
       e.dataTransfer.setData('text/plain', JSON.stringify(_pendingDevice));
     });

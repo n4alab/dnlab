@@ -2294,7 +2294,7 @@ const Canvas = (() => {
       if (_isMgmtId(id) || _isAnnotationLike(n)) return;
       const kind = n.data('kind') || 'linux';
       if (kind === '_real_net') return;
-      const iface = DeviceCatalog.kindMgmtIface(kind);
+      const iface = DeviceCatalog.nodeMgmtIface(n.data());
       if (!iface) return;   // es. bridge: no mgmt
       cy.add({
         group: 'edges',

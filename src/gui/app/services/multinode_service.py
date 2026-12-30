@@ -206,6 +206,15 @@ class MultinodeService:
 
     # ── read-only operations ──────────────────────────────────────
 
+    async def vm_templates(self, host: str = 'master') -> dict:
+        """Read the immutable VM catalog from one selected inventory host."""
+        if self._use_api:
+            return await self._api_post('/runtime/templates',{'hosts_file':self._hosts_file,'host':host})
+        from dnlab_multinode.services.vm_catalog import catalog_for_host
+        def read():return catalog_for_host(_load_hosts_config_or_raise(self._hosts_file),host)
+        try:return await asyncio.to_thread(read)
+        except Exception as exc:raise MultinodeServiceError(str(exc)) from exc
+
     async def list_hosts(self) -> dict:
         """Return the parsed site-wide inventory as a JSON-safe dict.
 

@@ -112,19 +112,11 @@
     }
   });
 
-  Sidebar.load();
+  await Sidebar.load();
   await _refreshLabStatus();
 
   try { interfaceMap = await API.Docker.interfaces(); } catch (_) {}
   Canvas.setInterfaceResolver(_resolveVendorIface);
-
-  async function _reloadImages() {
-    try {
-      const imgs = await API.Docker.networkImages();
-      Properties.setImages(imgs);
-    } catch (_) { Properties.setImages([]); }
-  }
-  await _reloadImages();
 
   // ── Canvas: dblclick → place node ─────────────────────────────────────
   Canvas.on('canvas-dblclick', async (pos) => {
@@ -175,7 +167,7 @@
       kind:     device.kind,
       image:    device.image,
       position: { x: Math.round(pos.x), y: Math.round(pos.y) },
-      extra:    {},
+      extra:    { ...(device.extra || {}) },
     };
     try {
       await API.Labs.addNode(currentLabId, node);
@@ -965,7 +957,7 @@
         }
         const name = _uniqueNodeName(device.kind);
         const node = { name, kind: device.kind, image: device.image,
-                       position: { x: Math.round(pos.x), y: Math.round(pos.y) }, extra: {} };
+                       position: { x: Math.round(pos.x), y: Math.round(pos.y) }, extra: { ...(device.extra || {}) } };
         try {
           await API.Labs.addNode(currentLabId, node);
           Canvas.addNode(node);
@@ -1097,6 +1089,11 @@
   // interfaces such as Cumulus breakout lanes.
   function _resolveVendorIface(kind, linuxName, nodeData = null) {
     if (!linuxName) return '';
+    if (kind === 'vm') {
+      const template = DeviceCatalog.vmTemplate((nodeData || {}).image);
+      const nic = template && template.hardware.nics.find(n => n.id === linuxName);
+      return nic ? nic.guest_name : linuxName;
+    }
     const info = _interfaceInfoForKind(kind);
     if (!info) return linuxName;
     const count = info.count || 8;
@@ -1125,6 +1122,17 @@
     const nodeName = node.name;
     const kind = node.kind;
     if (kind === '_real_net') return [{ linux: 'real', vendor: 'real_net' }];
+    if (kind === 'vm') {
+      const template = DeviceCatalog.vmTemplate(node.image);
+      if (!template) return [];
+      const used = new Set([DeviceCatalog.nodeMgmtIface(node)]);
+      links.forEach(lk => {
+        if (lk.source === nodeName) used.add(lk.source_iface);
+        if (lk.target === nodeName) used.add(lk.target_iface);
+      });
+      return template.hardware.nics.filter(n => n.role === 'data' && !used.has(n.id))
+        .map(n => ({ linux: n.id, vendor: n.guest_name }));
+    }
     const ifaceInfo = _interfaceInfoForKind(kind) || { linux_fmt: 'eth{n}', vendor_fmt: 'eth{n}', count: 8 };
     const count = ifaceInfo.count || 8;
     const used = new Set();

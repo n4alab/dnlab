@@ -420,6 +420,7 @@ class ContainerLabService:
         try:
             from app.services import device_catalog
             for node in topo.nodes:
+                if node.kind=='vm':continue
                 if node.name in gui_kinds:
                     node.kind = gui_kinds[node.name]
                     continue

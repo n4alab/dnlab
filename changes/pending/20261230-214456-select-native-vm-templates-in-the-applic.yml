@@ -1,0 +1,16 @@
+id: 20261230-214456-select-native-vm-templates-in-the-applic
+type: feature
+title: Select native VM templates in the application GUI
+description: Read an authenticated host template catalog through the normal GUI and
+  multinode API, save VM-only topology without container attributes, and use template
+  resource requirements in the existing planner.
+components:
+- gui
+- multinode
+audience:
+- operator
+- user
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
