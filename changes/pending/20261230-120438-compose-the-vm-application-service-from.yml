@@ -1,0 +1,15 @@
+id: 20261230-120438-compose-the-vm-application-service-from
+type: feature
+title: Compose the VM application service from qualified native controllers
+description: Wire explicit host configuration, authenticated current-boot activation,
+  immutable template and storage capabilities to the existing native VM initial-start
+  controllers. Reject missing or stale backend publication without workload fallback;
+  keep worker source validation distinct from ELF validation.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -105,6 +105,17 @@ class SessionActivation:
     def read(self,operation_id):
         return self._read(operation_id,frozenset())[0]
 
+    @classmethod
+    def read_only_completed(cls,journal,operation_id):
+        """Reuse the authenticated reader without initializing a readonly DB."""
+        if journal.db.execute('PRAGMA query_only').fetchone()[0] != 1:
+            raise Conflict('readonly completed activation journal required')
+        reader=cls.__new__(cls)
+        reader.journal,reader.adapter=journal,None
+        value=reader.read(operation_id)
+        validate_ready(value)
+        return value
+
     def _read(self,operation_id,ancestors):
         if operation_id in ancestors:raise Conflict('cyclic activation predecessor lineage')
         ancestors=ancestors|{operation_id}

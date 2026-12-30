@@ -1,0 +1,274 @@
+"""Local application wiring of the already qualified native VM controllers.
+
+The caller retains live session, runtime, catalog, storage and event capabilities.
+This composition performs no native resource mutation and introduces no alternate
+boot implementation, scheduler or ownership ledger.
+"""
+from copy import deepcopy
+import hashlib
+from pathlib import PurePosixPath
+import threading
+from types import SimpleNamespace
+import uuid
+
+from .libvirt_boot_events import LibvirtBootEvents
+from .libvirt_observer import LibvirtDomainObserver
+from .manifest import fingerprint
+from .qemu_process import PinnedQEMUProcess
+from .vm_directories import VMDirectories
+from .vm_host_preflight import VMHostPreflight
+from .vm_initial_start import VMInitialStart
+from .vm_local_storage_factory import VMLocalStorageFactory
+from .vm_qemu_boot_factory import VMQEMUBootFactory
+from .vm_resources import VMResourceRegistry
+from .vm_tap_retention import PersistentTapKernel
+from .vm_taps import PersistentVMTaps
+from .vm_template import require, template_digest
+from .libvirt_install_files import InstallationFiles
+from .libvirt_provisioning import ProvisioningWindow
+from .libvirt_xml import render_domain
+from .qemu_process import validate_process_record
+from .vm_request import validate_request
+from .vm_template_assets import PublishedTemplateAssets
+
+
+def plan_instance(template, birth, spec, *, root, bundle_root, emulator):
+    """Derive private paths/TAP names from the original durable VM birth."""
+    require(birth['template_sha256'] == spec['template_sha256'] == template_digest(template)
+            and set(spec['interfaces']) == {nic['id'] for nic in template['hardware']['nics']},
+            'exact original template and application NIC inventory required')
+    directory = str(PurePosixPath(root) / birth['uuid'])
+    domain = {key: value for key, value in birth.items() if key != 'template_sha256'}
+    domain.update(name='dnlab-' + birth['node_id'][:24] + '-' + birth['creator_operation_id'][:12],
+                  management_port=spec['management_port'])
+    interfaces, taps = {}, []
+    for nic in template['hardware']['nics']:
+        port = nic['id']
+        tap = 'dt' + hashlib.sha256((birth['uuid'] + ':' + port).encode()).hexdigest()[:12]
+        interfaces[port] = dict(tap=tap, **spec['interfaces'][port])
+        taps.append(dict(name=tap, ifindex=None, vnet_header=True,
+                         nonce=uuid.uuid5(uuid.UUID(hex=birth['nonce']), port).hex))
+    instance = dict(domain=domain, bundle_root=bundle_root,
+        overlays={disk['id']:str(PurePosixPath(directory)/(disk['id']+'.qcow2'))
+                  for disk in template['hardware']['disks']},
+        interfaces=interfaces, console_path=str(PurePosixPath(directory)/'console.sock'),
+        emulator=emulator)
+    # Reuse the qualified template/XML validator before reserving any resource.
+    xml = render_domain(template, **instance)
+    return instance, taps, xml
+
+
+class NativeVMStartFactory:
+    """Retain original host capabilities while serving application start intents."""
+    def __init__(self, *, definitions, native, current, context, read_context,
+                 proc_identity, storage_root, storage_operation, templates,
+                 scope_sha256, verify_scope, formatter, image_binary,
+                 verify_formatter, qemu, verify_qemu):
+        require(current.runtime.journal is definitions.journal
+                and current.connection is definitions.connection
+                and native.session is definitions.session
+                and isinstance(definitions.preflight, VMResourceRegistry)
+                and isinstance(templates, dict) and templates
+                and all(isinstance(asset, PublishedTemplateAssets)
+                        and key == asset.publication['template_sha256']
+                        for key, asset in templates.items()),
+                'original native host, registry and published templates required')
+        self.definitions, self.native, self.current = definitions, native, current
+        self.journal = definitions.journal
+        self.context, self.read_context = deepcopy(context), read_context
+        self.proc_identity = deepcopy(proc_identity)
+        self.storage_root, self.storage_operation = storage_root, storage_operation
+        self.templates = dict(templates)
+        self.scope_sha256, self.verify_scope = scope_sha256, verify_scope
+        self.formatter, self.image_binary = deepcopy(formatter), deepcopy(image_binary)
+        self.verify_formatter, self.qemu, self.verify_qemu = verify_formatter, deepcopy(qemu), verify_qemu
+        self.controllers, self.processes, self.observers = {}, {}, {}
+        self.lock = threading.RLock()
+        self.events = LibvirtBootEvents(definitions, current.feed,
+                                       runtime=current.runtime, observer=self._observer)
+
+    def resolve_template(self, digest):
+        require(self.read_context() == self.context and self.verify_scope() == self.scope_sha256,
+                'original application host context or source changed')
+        require(digest in self.templates, 'template is not published on the assigned host')
+        return deepcopy(self.templates[digest]._observe()['bundle']['template'])
+
+    def _process(self, record):
+        record = validate_process_record(record)
+        operation = record['birth']['creator_operation_id']
+        with self.lock:
+            prior = self.processes.get(operation)
+            if prior is not None:
+                require(prior.record == record, 'original application QEMU generation changed')
+                return prior
+            original = PinnedQEMUProcess(record)
+            self.processes[operation] = original
+            return original
+
+    def _observer(self, reference, record):
+        operation = record['birth']['creator_operation_id']
+        process = self._process(record)
+        with self.lock:
+            prior = self.observers.get(operation)
+            if prior is not None:
+                require(prior.reference == reference and prior.process is process,
+                        'original application QEMU observation changed')
+                return prior
+            original = LibvirtDomainObserver(self.definitions.connection, reference,
+                                             xml_inactive_flag=2, process=process)
+            self.observers[operation] = original
+            return original
+
+    def __call__(self, operation, raw):
+        request = validate_request(raw)
+        parent = self.journal.get(operation, private=True)
+        require(parent['payload'] == request and parent['hash'] == fingerprint(request),
+                'original application start intent required before native preparation')
+        with self.journal.vm_execution_lock(request):
+            template = self.resolve_template(request['spec']['template_sha256'])
+            if operation in self.controllers:
+                original = self.controllers[operation]
+                original.initial.prepare(*original.arguments)
+                return original.initial
+            # An original initial controller cannot be reconstructed by names
+            # after its runtime/event capabilities have been lost.
+            require(self.journal.db.execute('SELECT 1 FROM sqlite_master WHERE type=\'table\' '
+                    'AND name=\'vm_initial_starts\'').fetchone() is None
+                    or self.journal.db.execute('SELECT 1 FROM vm_initial_starts WHERE id=?',
+                                              (operation,)).fetchone() is None,
+                    'original application controller capabilities missing; explicit recovery required')
+            row = self.journal.db.execute('SELECT 1 FROM vm_definition_intents WHERE id=?', (operation,)).fetchone()
+            if row is not None:
+                saved = self.definitions.read(operation)
+                birth = deepcopy(saved['birth'])
+                require(saved['request_id'] == request['request_id']
+                        and birth['lab_id'] == request['lab_id'] and birth['node_id'] == request['node_id']
+                        and birth['template_sha256'] == request['spec']['template_sha256'],
+                        'original prepared application definition differs')
+            else:
+                birth = dict(uuid=str(uuid.uuid4()), lab_id=request['lab_id'], node_id=request['node_id'],
+                             host_id=self.context['host_id'], generation=1, creator_operation_id=operation,
+                             nonce=uuid.uuid4().hex, template_sha256=request['spec']['template_sha256'])
+            assets = self.templates[birth['template_sha256']]
+            root = self.storage_root.read(self.storage_operation)['spec']['path']
+            instance, taps, xml = plan_instance(template, birth, request['spec'], root=root,
+                bundle_root=assets.publication['directory'], emulator=self.qemu['path'])
+            directory = str(PurePosixPath(instance['console_path']).parent)
+            self.definitions.prepare(request['request_id'], birth, xml,
+                                     lab_generation=request['lab_generation'])
+            agreement = dict(operation_id=operation, context=deepcopy(self.context), nonce=birth['nonce'],
+                             targets=['directory:'+directory] + ['file:'+path for path in instance['overlays'].values()])
+            def window():
+                require(self.read_context() == self.context and self.verify_scope() == self.scope_sha256,
+                        'original application provisioning context changed')
+                return deepcopy(agreement)
+            current = self.current
+            controller = assemble_initial(definitions=self.definitions, native=self.native,
+                runtime=current.runtime, context=self.context, read_context=self.read_context,
+                proc_identity=self.proc_identity, storage_root=self.storage_root,
+                storage_operation=self.storage_operation, files=InstallationFiles('/', journal=self.journal),
+                window=ProvisioningWindow(agreement, window), assets=assets, template=template,
+                bundle_root=assets.publication['directory'], scope_sha256=self.scope_sha256,
+                verify_scope=self.verify_scope, tap_inventory=current.inventory, feed=current.feed,
+                qemu_sdk=current.qemu_sdk, qemu=self.qemu, policy=current.policy,
+                verify_qemu=self.verify_qemu, formatter=self.formatter, image_binary=self.image_binary,
+                verify_formatter=self.verify_formatter, events=self.events, process_factory=self._process)
+            tap_context = dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net'])
+            controller.arguments = (operation, template, assets.publication['directory'], tap_context, taps)
+            self.controllers[operation] = controller
+            controller.initial.prepare(*controller.arguments)
+            return controller.initial
+
+    def observe(self, operation, receipt):
+        original = self.definitions.read(operation)
+        boot = original.get('boot')
+        require(boot is not None and boot['process_record'] is not None,
+                'original application QEMU process required for live observation')
+        record = boot['process_record']
+        require(fingerprint(record) == receipt['process_record_sha256'],
+                'original application QEMU process receipt changed')
+        domain = self.definitions.connection.lookupByUUIDString(original['birth']['uuid'])
+        state = domain.state()[0]
+        require(state in (1, 3), 'VM is not running or paused; inspect original lifecycle outcome')
+        self._observer(boot['reference'], record)(deepcopy(original['birth']))
+        return dict(domain_uuid=original['birth']['uuid'], state='running' if state == 1 else 'paused',
+                    process_record_sha256=fingerprint(record))
+
+    def close(self):
+        # Closing observation descriptors never signals a guest or claims exit.
+        for process in self.processes.values():
+            process.close()
+from .vm_writer_census import DedicatedProcessInventory, SessionWriterCensus
+
+
+def assemble_initial(*, definitions, native, runtime, context, read_context, proc_identity,
+             storage_root, storage_operation, files, window, assets, template,
+             bundle_root, scope_sha256, verify_scope, tap_inventory,
+             feed, qemu_sdk, qemu, policy, verify_qemu, formatter, image_binary,
+             verify_formatter, events=None, process_factory=PinnedQEMUProcess):
+    """Wire original controllers; creates only controller journal tables.
+
+    storage_root is the live readonly original VMStorageRoot capability. Native
+    is the original NativeVMSession; feed/RTNL collectors are registered by the
+    caller before any domain or TAP. No fallback providers are supplied here.
+    """
+    require(runtime.journal is definitions.journal and files.journal is definitions.journal
+            and native.session is definitions.session
+            and feed.connection is definitions.connection
+            and isinstance(definitions.preflight, VMResourceRegistry)
+            and definitions.preflight.definitions is definitions,
+            'original runtime/session/resource registry and collectors required')
+    require(context == read_context() == window.receipt['context']
+            and verify_scope() == scope_sha256,
+            'live host/window context required before wiring')
+    parent = storage_root.identity(storage_operation)
+    root = storage_root.read(storage_operation)['spec']['path']
+    services = native.services
+    observed_services = services()
+    inventory = DedicatedProcessInventory(uid=native.session.profile['uid'],
+        gid=native.session.profile['gid'], context=context, read_context=read_context,
+        proc_identity=proc_identity)
+    writers = SessionWriterCensus(definitions, inventory=inventory,
+        services=observed_services, observe_services=services, observer=events.observer if events is not None else None)
+    def observe_parent():
+        return storage_root.identity(storage_operation)
+    host = VMHostPreflight(definitions, context=context, read_context=read_context,
+        root=root, parent_identity=parent, observe_parent=observe_parent,
+        assets=assets, template=template, bundle_root=bundle_root, services=services,
+        writers=writers, scope_sha256=scope_sha256, verify_scope=verify_scope)
+    directories = VMDirectories(definitions, root=root, parent_identity=parent,
+        files=files, window=window, read_context=read_context, preflight=host.directory)
+    # Namespace reads are pure; host.taps and LocalTapEndpoints._host retain
+    # full scope checks at allocation/completion; nested steps refresh local proofs.
+    def tap_context():
+        current = read_context()
+        require(current == context,
+                'original gate context changed before TAP access')
+        return dict(boot_id=current['boot_id'], **current['namespaces']['net'])
+    kernel = PersistentTapKernel(read_context=tap_context, inventory=tap_inventory)
+    taps = PersistentVMTaps(definitions, kernel=kernel, read_context=tap_context,
+        preflight=host.taps, writers=writers)
+    handoff = None
+    storage = VMLocalStorageFactory(directories, taps, runtime, assets=assets,
+        writers=writers, formatter=formatter, binary=image_binary,
+        verify_formatter=verify_formatter)
+    def observer(reference, record):
+        return LibvirtDomainObserver(definitions.connection, reference,
+            xml_inactive_flag=2, process=PinnedQEMUProcess(record))
+    if events is None:
+        events = LibvirtBootEvents(definitions, feed, runtime=runtime, observer=observer)
+    else:
+        require(isinstance(events,LibvirtBootEvents) and events.definitions is definitions
+                and events.feed is feed and events.runtime is runtime,
+                'original shared VM event collector required')
+        events._feed()
+    boot = VMQEMUBootFactory(definitions, events, runtime, qemu_sdk, qemu=qemu,
+        policy=policy, verify_qemu=verify_qemu, persistent_taps=taps,process_factory=process_factory)
+    initial = VMInitialStart(directories, taps, resources=definitions.preflight,
+        assets=assets, storage_factory=storage, boot_factory=boot)
+    require(storage_root.identity(storage_operation) == parent and read_context() == context
+            and verify_scope() == scope_sha256 and services() == observed_services,
+            'original prerequisites changed during native wiring')
+    return SimpleNamespace(initial=initial, directories=directories, taps=taps,
+        storage=storage, handoff=handoff, events=events, boot=boot, writers=writers,
+        host=host, original_services=deepcopy(observed_services))

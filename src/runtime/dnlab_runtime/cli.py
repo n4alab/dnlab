@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,6 +27,8 @@ def parser():
     serve = commands.add_parser("serve")
     serve.add_argument("--state-dir", type=Path, default=Path("/var/lib/dnlab-runtime"))
     serve.add_argument("--docker-socket", default="/var/run/docker.sock")
+    serve.add_argument('--native-config', type=Path,
+                       help='qualified native VM host configuration; no daemon activation or workload fallback')
     commands.add_parser("capabilities")
     for action in ('close','finish','reopen'):commands.add_parser('lab-'+action).add_argument('lab_id')
     for action in ('plan','acquire','activate','cancel','release'):commands.add_parser('management-'+action).add_argument('lab_id')
@@ -59,20 +62,31 @@ def parser():
 def serve(args):
     if os.geteuid() != 0:
         raise RuntimeErrorBase("daemon must run as root for host namespace operations")
+    if args.native_config is not None and not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
+        # Exec the same process before opening state, SDKs or native resources.
+        # The client CLI remains ordinary; only the native service needs the
+        # already qualified isolated loader and original interpreter identity.
+        entry = Path(__file__).with_name('host_main.py')
+        os.execv(sys.executable,[sys.executable,'-B','-I','-S',str(entry),*sys.argv[1:]])
     os.umask(0o077)
     with Instance(args.state_dir, Path(args.socket)):
         journal = Journal(args.state_dir)
-        engine = Engine(journal, Backend(Docker(args.docker_socket)))
         try:
-            with Server(args.socket, engine) as server:
-                def stop(signum, frame):
-                    threading.Thread(target=server.shutdown, daemon=True).start()
-                previous = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGINT)}
-                try:
-                    server.serve_forever(poll_interval=0.2)
-                finally:
-                    for sig, handler in previous.items():
-                        signal.signal(sig, handler)
+            with ExitStack() as stack:
+                vm = None
+                if args.native_config is not None:
+                    from tools.vm_application_entry import configured_application
+                    vm=stack.enter_context(configured_application(journal,args.native_config))
+                engine = Engine(journal, Backend(Docker(args.docker_socket)), vm_application=vm)
+                with Server(args.socket, engine) as server:
+                    def stop(signum, frame):
+                        threading.Thread(target=server.shutdown, daemon=True).start()
+                    previous = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGINT)}
+                    try:
+                        server.serve_forever(poll_interval=0.2)
+                    finally:
+                        for sig, handler in previous.items():
+                            signal.signal(sig, handler)
         finally:
             journal.close()
 
