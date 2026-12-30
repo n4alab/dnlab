@@ -1,0 +1,17 @@
+id: 20261230-160722-complete-original-vm-removal-and-reserva
+type: bugfix
+title: Complete original VM removal and reservation finalization after service interruption
+description: Construct final directory retirement only after authenticated child cleanup,
+  reopen only same-boot stopped VM adapters from original receipts, and recognize
+  acknowledged application domains at service admission. Release only original allocation
+  claims atomically with removal; reconcile a completed removal idempotently without
+  native replay. Read removed status from durable receipts and close only owned witness
+  contexts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

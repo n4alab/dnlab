@@ -46,7 +46,11 @@ def test_removal_preserves_original_child_order_and_stops_before_unconfirmed_sto
     monkeypatch.setattr('dnlab_runtime.vm_application_retirement.StoppedDefinitionRetirement',Domain)
     monkeypatch.setattr('dnlab_runtime.vm_application_retirement.VMStorageRetirement',Disks)
     monkeypatch.setattr('dnlab_runtime.vm_application_retirement.VMDirectoryRetirement',Directory)
-    monkeypatch.setattr('dnlab_runtime.vm_application_retirement.VMRetiredResources',lambda *args,**kwargs:lambda value:{})
+    def completed_children(*args,**kwargs):
+        assert calls==['domain-intent','undefine','tap-removal','disk-intent','disk-removal']
+        assert not storage_pending
+        return lambda value:{}
+    monkeypatch.setattr('dnlab_runtime.vm_application_retirement.VMRetiredResources',completed_children)
     removal=StoppedVMRemoval(instance,creator,operation,context=dict(boot_id='synthetic'),verify=lambda:None)
     if storage_pending:
         with pytest.raises(RuntimeErrorBase,match='storage remains pending'):removal.apply()

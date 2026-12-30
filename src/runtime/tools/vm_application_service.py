@@ -5,7 +5,7 @@ import os
 
 from dnlab_runtime.libvirt_activation import validate_ready
 from dnlab_runtime.manifest import fingerprint
-from dnlab_runtime.vm_application import VMApplication
+from dnlab_runtime.vm_application import VMApplication, owned_domain_uuids
 from dnlab_runtime.vm_application_host import NativeVMStartFactory
 from dnlab_runtime.vm_definition import VMDefinitionDriver
 from dnlab_runtime.vm_resources import VMResourceRegistry
@@ -63,7 +63,7 @@ def application(journal, profile, *, sources_sha256, verify_sources, worker):
         # cannot select any historical domain; their UUID is created by the
         # original definition controller after the application intent is saved.
         proof=original.activation.get('inventory_proof') or original.activation['empty_proof']
-        controls=[item['uuid'] for item in proof['domains']]
+        controls=[item['uuid'] for item in proof['domains']]+owned_domain_uuids(journal,profile['host_id'])
         current=open_runtime(journal=journal,native=native,platform=platform,
             sources_sha256=sources_sha256,verify_sources=verify_sources,
             read_context=lambda:host_context(profile['host_id']),owner_stack=stack,

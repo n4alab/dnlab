@@ -62,6 +62,28 @@ def lifecycle_owner(journal,request):
     return binding
 
 
+def owned_domain_uuids(journal,host_id):
+    """Existing acknowledged application domains, never discovery/adoption."""
+    from .vm_definition import VMDefinitionDriver
+    if journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vm_definition_intents'").fetchone() is None:return []
+    reader=VMDefinitionDriver.__new__(VMDefinitionDriver);reader.journal=journal
+    result=[]
+    for row in journal.db.execute("SELECT id FROM vm_definition_intents WHERE json_extract(payload,'$.phase') IS NOT 'retired'").fetchall():
+        value=reader.read(row['id']);birth=value['birth']
+        if value.get('creation_ack') is None:continue
+        parent=journal.db.execute('SELECT * FROM operations WHERE id=?',(row['id'],)).fetchone()
+        if parent is None:raise Conflict('original application domain parent missing')
+        request=validate_request(json.loads(parent['payload']))
+        if (request['action']!='start' or fingerprint(request)!=parent['hash'] or birth['host_id']!=host_id
+                or parent['lab']!=request['lab_id'] or parent['node']!=request['node_id']
+                or parent['request_id']!=request['request_id'] or value['lab_generation']!=request['lab_generation']
+                or birth['lab_id']!=request['lab_id'] or birth['node_id']!=request['node_id']
+                or birth['template_sha256']!=request['spec']['template_sha256']):
+            raise Conflict('original application domain ownership differs')
+        result.append(birth['uuid'])
+    return result
+
+
 def verify_lifecycle_completion(journal,operation,request,value,state):
     """Authenticate the exact native completion already verified by its owner."""
     binding=original_binding(journal,request)
@@ -85,6 +107,35 @@ def verify_lifecycle_completion(journal,operation,request,value,state):
             or value['birth']['template_sha256']!=binding['template_sha256']
             or value['birth']['lab_id']!=request['lab_id'] or value['birth']['node_id']!=request['node_id']):
         raise Conflict('original native VM lifecycle completion required')
+
+
+def release_removed_resources(journal,operation,request,completion):
+    """Release only this original allocation after authenticated child cleanup.
+
+    Caller owns the existing SQLite transaction; this performs no host action.
+    """
+    from .backend_reservations import verify_tap_reservations
+    verify_lifecycle_completion(journal,operation,request,completion,'removed')
+    birth=completion['birth']
+    rows=journal.db.execute('SELECT key FROM resources WHERE lab=? AND node=?',
+                           (birth['lab_id'],birth['node_id'])).fetchall()
+    if not rows:return
+    verify_tap_reservations(journal,birth,completion['definition']['xml'])
+    journal.db.execute('DELETE FROM resources WHERE lab=? AND node=? AND operation_id=?',
+                       (birth['lab_id'],birth['node_id'],birth['creator_operation_id']))
+
+
+def completed_removal(journal,creator):
+    """Read an original completed application receipt, without live adapters."""
+    row=journal.db.execute('SELECT id,payload,fingerprint FROM vm_directory_retirements WHERE definition_id=?',
+                           (creator,)).fetchone()
+    if row is None:raise Conflict('original completed application removal missing')
+    value=json.loads(row['payload'])
+    parent=journal.get(row['id'],private=True)
+    if parent['phase']!='completed' or parent['payload']['action']!='remove':
+        raise Conflict('original application removal is not committed')
+    verify_lifecycle_completion(journal,row['id'],parent['payload'],value,'removed')
+    return value
 
 
 class VMApplication:

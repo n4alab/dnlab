@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import uuid
 
 from .libvirt_boot_events import LibvirtBootEvents
-from .libvirt_observer import LibvirtDomainObserver
+from .libvirt_observer import LibvirtDomainObserver, xml_fingerprint
 from .manifest import fingerprint
 from .qemu_process import PinnedQEMUProcess
 from .vm_directories import VMDirectories
@@ -177,28 +177,35 @@ class NativeVMStartFactory:
             directory = str(PurePosixPath(instance['console_path']).parent)
             self.definitions.prepare(request['request_id'], birth, xml,
                                      lab_generation=request['lab_generation'])
-            agreement = dict(operation_id=operation, context=deepcopy(self.context), nonce=birth['nonce'],
-                             targets=['directory:'+directory] + ['file:'+path for path in instance['overlays'].values()])
-            def window():
-                require(self.read_context() == self.context and self.verify_scope() == self.scope_sha256,
-                        'original application provisioning context changed')
-                return deepcopy(agreement)
-            current = self.current
-            controller = assemble_initial(definitions=self.definitions, native=self.native,
-                runtime=current.runtime, context=self.context, read_context=self.read_context,
-                proc_identity=self.proc_identity, storage_root=self.storage_root,
-                storage_operation=self.storage_operation, files=InstallationFiles('/', journal=self.journal),
-                window=ProvisioningWindow(agreement, window), assets=assets, template=template,
-                bundle_root=assets.publication['directory'], scope_sha256=self.scope_sha256,
-                verify_scope=self.verify_scope, tap_inventory=current.inventory, feed=current.feed,
-                qemu_sdk=current.qemu_sdk, qemu=self.qemu, policy=current.policy,
-                verify_qemu=self.verify_qemu, formatter=self.formatter, image_binary=self.image_binary,
-                verify_formatter=self.verify_formatter, events=self.events, process_factory=self._process)
-            tap_context = dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net'])
-            controller.arguments = (operation, template, assets.publication['directory'], tap_context, taps)
+            controller = self._compose(operation,template,instance,taps)
             self.controllers[operation] = controller
             controller.initial.prepare(*controller.arguments)
             return controller.initial
+
+    def _compose(self,operation,template,instance,taps):
+        original=self.definitions.read(operation);birth=original['birth']
+        assets=self.templates[birth['template_sha256']]
+        directory=str(PurePosixPath(instance['console_path']).parent)
+        agreement = dict(operation_id=operation, context=deepcopy(self.context), nonce=birth['nonce'],
+                         targets=['directory:'+directory] + ['file:'+path for path in instance['overlays'].values()])
+        def window():
+            require(self.read_context() == self.context and self.verify_scope() == self.scope_sha256,
+                    'original application provisioning context changed')
+            return deepcopy(agreement)
+        current = self.current
+        controller = assemble_initial(definitions=self.definitions, native=self.native,
+            runtime=current.runtime, context=self.context, read_context=self.read_context,
+            proc_identity=self.proc_identity, storage_root=self.storage_root,
+            storage_operation=self.storage_operation, files=InstallationFiles('/', journal=self.journal),
+            window=ProvisioningWindow(agreement, window), assets=assets, template=template,
+            bundle_root=assets.publication['directory'], scope_sha256=self.scope_sha256,
+            verify_scope=self.verify_scope, tap_inventory=current.inventory, feed=current.feed,
+            qemu_sdk=current.qemu_sdk, qemu=self.qemu, policy=current.policy,
+            verify_qemu=self.verify_qemu, formatter=self.formatter, image_binary=self.image_binary,
+            verify_formatter=self.verify_formatter, events=self.events, process_factory=self._process)
+        tap_context = dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net'])
+        controller.arguments = (operation, template, assets.publication['directory'], tap_context, taps)
+        return controller
 
     def observe(self, operation, receipt):
         original = self.definitions.read(operation)
@@ -209,11 +216,11 @@ class NativeVMStartFactory:
         require(fingerprint(record) == receipt['process_record_sha256'],
                 'original application QEMU process receipt changed')
         if original['phase']=='retired':
-            removal=next((value for value in self.removals.values() if value.creator==operation),None)
-            require(removal is not None and removal.directory.read(removal.operation)['phase']=='removed',
-                    'original completed application removal required')
+            from .vm_application import completed_removal
+            removal=completed_removal(self.journal,operation)
+            require(removal['birth']==original['birth'],'original retired VM birth differs')
             self.definitions._absent(self.definitions.connection.lookupByUUIDString,original['birth']['uuid'])
-            path=removal.instance.directories.read(operation)['spec']['path']
+            path=removal['directory']['spec']['path']
             try:os.stat(path,follow_symlinks=False)
             except FileNotFoundError:pass
             else:require(False,'retired application directory reappeared')
@@ -231,12 +238,47 @@ class NativeVMStartFactory:
         return dict(domain_uuid=original['birth']['uuid'], state='running' if state == 1 else 'paused',
                     process_record_sha256=fingerprint(record))
 
-    def _lifecycle_instance(self, request):
+    def _lifecycle_instance(self, request, *, reopen_stopped=False):
         from .vm_application import lifecycle_owner
         binding=lifecycle_owner(self.journal,request)
         creator=binding['creator_operation_id']
+        if creator not in self.controllers and reopen_stopped:self._reopen_stopped(creator,request)
         require(creator in self.controllers,'original application VM capabilities unavailable; explicit recovery required')
         return creator,self.controllers[creator]
+
+    def _reopen_stopped(self,creator,request):
+        """Reopen owned files/TAP adapters after an authenticated ordinary exit.
+
+        No boot monitor, process or writer is reconstructed. Cross-boot and
+        running generations still require their existing dedicated recovery.
+        """
+        from .vm_shutdown import stopped_proof
+        from .vm_resources import VMResourcePreflight
+        original=self.definitions.read(creator)
+        stopped_proof(self.definitions,original)
+        reader=VMInitialStart.__new__(VMInitialStart);reader.journal=self.journal
+        saved=reader.read(creator)
+        context=dict(boot_id=self.context['boot_id'],**self.context['namespaces']['net'])
+        assets=self.templates.get(original['birth']['template_sha256'])
+        require(assets is not None and saved['phase']=='running' and saved['birth']==original['birth']
+                and saved['tap_context']==context and saved['bundle_root']==assets.publication['directory']
+                and saved['template']==self.resolve_template(original['birth']['template_sha256'])
+                and fingerprint(original['boot']['process_record'])==request['binding']['process_record_sha256']
+                and saved['receipt']['process_record_sha256']==request['binding']['process_record_sha256'],
+                'original same-boot stopped VM receipts required; no process or ownership adoption')
+        root=self.storage_root.read(self.storage_operation)['spec']['path']
+        instance,taps,xml=plan_instance(saved['template'],original['birth'],request['spec'],root=root,
+            bundle_root=saved['bundle_root'],emulator=self.qemu['path'])
+        require(xml_fingerprint(xml,original['birth'])==xml_fingerprint(original['xml'],original['birth'])
+                and taps==saved['tap_requests'],
+                'original stopped VM paths, interfaces or definition changed')
+        controller=self._compose(creator,saved['template'],instance,taps)
+        storage=controller.storage(creator)
+        require(storage.read(creator)['phase']=='ready' and controller.taps.read(creator)['phase']=='retained'
+                and controller.initial.read(creator)==saved and self.definitions.unchanged(original),
+                'original stopped VM resources changed while reopening')
+        self.definitions.preflight.register(VMResourcePreflight(storage,controller.taps))
+        self.controllers[creator]=controller
 
     def stop(self, operation, request):
         from .vm_console import VMConsole
@@ -272,7 +314,7 @@ class NativeVMStartFactory:
 
     def remove(self, operation, request):
         from .vm_application_retirement import StoppedVMRemoval
-        creator,instance=self._lifecycle_instance(request)
+        creator,instance=self._lifecycle_instance(request,reopen_stopped=True)
         def verify():
             require(self.read_context()==self.context and self.verify_scope()==self.scope_sha256,
                     'original application removal context changed')
@@ -285,10 +327,11 @@ class NativeVMStartFactory:
         return original.apply()
 
     def close(self):
-        # Closing observation descriptors never signals a guest or claims exit.
+        # Witness contexts own their FDs. PinnedQEMUProcess itself has only
+        # scoped capture/exit_witness APIs, not a persistent close operation.
         self.witnesses.close()
-        for process in self.processes.values():
-            process.close()
+        self.observers.clear()
+        self.processes.clear()
 from .vm_writer_census import DedicatedProcessInventory, SessionWriterCensus
 
 

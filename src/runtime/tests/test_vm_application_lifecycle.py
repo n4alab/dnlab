@@ -113,7 +113,7 @@ def test_native_factory_routes_original_witness_and_shutdown_controller(applicat
     policy=dict(method='acpi',template_sha256=e.birth['template_sha256'],qualified=True,qualification_sha256='a'*64)
     factory.shutdown_policies={e.birth['template_sha256']:policy}
     factory.shutdown_sha256=fingerprint(factory.shutdown_policies)
-    factory.stops={};factory.witnesses=ExitStack();factory.processes={}
+    factory.stops={};factory.witnesses=ExitStack();factory.processes={};factory.observers={}
     accepted=e.journal.submit(e.request)
     domain=e.native.p.events.state['domains'][e.birth['uuid']]
     def request_shutdown(self,flags):
@@ -170,3 +170,29 @@ def test_http_stop_uses_native_controller_without_container_link_or_docker_calls
         assert not docker.calls and not docker.containers
     finally:
         server.shutdown();thread.join(timeout=5);server.server_close()
+
+
+def test_service_admission_uses_only_original_acknowledged_application_domains(application):
+    from dnlab_runtime.vm_application import owned_domain_uuids
+    e=application
+    assert owned_domain_uuids(e.journal,'worker')==[e.birth['uuid']]
+    e.journal.db.execute('UPDATE operations SET hash=? WHERE id=?',('e'*64,e.birth['creator_operation_id']))
+    with pytest.raises(RuntimeErrorBase,match='ownership differs'):owned_domain_uuids(e.journal,'worker')
+
+
+def test_stopped_reopening_refuses_missing_exit_before_any_resource_constructor(application,monkeypatch):
+    from dnlab_runtime.vm_application_host import NativeVMStartFactory
+    e=application;factory=NativeVMStartFactory.__new__(NativeVMStartFactory)
+    factory.journal=e.journal;factory.definitions=e.native.driver.definitions
+    monkeypatch.setattr(factory,'_compose',lambda *args:pytest.fail('must not reconstruct a running VM'))
+    with pytest.raises(RuntimeErrorBase,match='verified shutdown'):
+        factory._reopen_stopped(e.birth['creator_operation_id'],e.request)
+
+
+def test_factory_close_releases_witnesses_without_inventing_a_process_close_api(application):
+    from dnlab_runtime.vm_application_host import NativeVMStartFactory
+    factory=NativeVMStartFactory.__new__(NativeVMStartFactory);closed=[]
+    factory.witnesses=ExitStack();factory.witnesses.callback(lambda:closed.append(True))
+    factory.processes={'original':application.native.process};factory.observers={'original':object()}
+    factory.close()
+    assert closed==[True] and not factory.processes and not factory.observers

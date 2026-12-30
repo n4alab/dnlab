@@ -22,11 +22,7 @@ class StoppedVMRemoval:
         def window():verify();return agreement
         self.window=ProvisioningWindow(agreement,window)
         self.disks=VMStorageRetirement(self.storage,self.retirement,window=self.window)
-        remaining=VMRetiredResources(self.disks,instance.taps,
-            storage_operation=operation,tap_operation=creator)
-        def before_directory(value):verify();return remaining(value)
-        self.directory=VMDirectoryRetirement(instance.directories,self.retirement,
-            window=self.window,preflight=before_directory)
+        self.directory=None
 
     def apply(self):
         self.verify();creator=self.creator;operation=self.operation
@@ -35,6 +31,12 @@ class StoppedVMRemoval:
         taps=self.instance.taps.retire(creator,self.retirement,operation)
         self.disks.prepare(operation,creator,operation)
         disks=self.disks.apply(operation)
+        if self.directory is None:
+            remaining=VMRetiredResources(self.disks,self.instance.taps,
+                storage_operation=operation,tap_operation=creator)
+            def before_directory(value):self.verify();return remaining(value)
+            self.directory=VMDirectoryRetirement(self.instance.directories,self.retirement,
+                window=self.window,preflight=before_directory)
         self.directory.prepare(operation,creator,operation,
             storage_retirement_sha256=fingerprint(disks),tap_retirement_sha256=fingerprint(taps))
         result=self.directory.apply(operation)

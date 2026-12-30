@@ -271,8 +271,21 @@ class Journal:
             raise Conflict("recovery force must be boolean")
         with self.transaction():
             operation = self.get(operation_id)
-            if force and self.get(operation_id,private=True)['payload'].get('schema_version')==2:
+            request=self.get(operation_id,private=True)['payload']
+            if force and request.get('schema_version')==2:
                 raise Conflict('VM reconciliation cannot authorize forced termination or replacement')
+            if request.get('schema_version')==2 and request['action']=='remove' and operation['phase']=='completed':
+                # Idempotently complete a parent metadata release after child
+                # retirement. Never replay native cleanup or change history.
+                from .vm_application import completed_removal,release_removed_resources
+                node=self.node(request['lab_id'],request['node_id'])
+                if (node is None or node['state']!='removed' or node['spec']!=request['spec']
+                        or node['revision']!=request['expected_revision']+1):
+                    raise Conflict('original completed removal revision changed')
+                completion=completed_removal(self,request['binding']['creator_operation_id'])
+                if completion['id']!=operation_id:raise Conflict('original removal operation differs')
+                release_removed_resources(self,operation_id,request,completion)
+                return self.get(operation_id)
             from .lab_closure import check
             check(self,self.get(operation_id,private=True)["payload"])
             if operation["phase"] != "recovery_required":
@@ -291,10 +304,13 @@ class Journal:
             if revision != request["expected_revision"]:
                 raise Conflict("revision changed before commit")
             if request['schema_version'] == 2 and request['action']!='start':
-                from .vm_application import lifecycle_owner,verify_lifecycle_completion
+                from .vm_application import lifecycle_owner,verify_lifecycle_completion,release_removed_resources
                 lifecycle_owner(self,request)
                 if spec!=request['spec']:raise Conflict('original VM lifecycle spec differs')
-                verify_lifecycle_completion(self,operation_id,request,vm_completion,state)
+                if request['action']=='remove':
+                    if state!='removed':raise Conflict('original removed VM state required')
+                    release_removed_resources(self,operation_id,request,vm_completion)
+                else:verify_lifecycle_completion(self,operation_id,request,vm_completion,state)
             elif request['schema_version'] == 2:
                 if (not isinstance(vm_completion,dict) or vm_completion.get('id')!=operation_id
                         or vm_completion.get('phase')!='running' or state!='running'
