@@ -240,17 +240,23 @@ def route_reflector_status(client=None) -> dict[str, Any]:
             client.close()
 
 
-async def ensure_route_reflector_on_startup() -> None:
+async def observe_route_reflector_on_startup() -> None:
+    """Observe shared infrastructure without changing it during GUI startup.
+
+    Reconciliation belongs to the explicit administrative operation. A GUI
+    restart must not create, replace, reconfigure or start a shared reflector.
+    Container running state is reported here, not routing readiness.
+    """
     import asyncio
 
     try:
-        result = await asyncio.to_thread(ensure_route_reflector_from_hosts)
-        if result.get("ok"):
-            log.info("realnet-rr ensured at startup: %s", result)
+        result = await asyncio.to_thread(route_reflector_status)
+        if result.get("running"):
+            log.info("realnet-rr observed running at startup; routing readiness not inferred")
         else:
-            log.warning("realnet-rr startup ensure skipped/failed: %s", result)
+            log.warning("realnet-rr is not running; explicit infrastructure recovery required")
     except Exception as exc:
-        log.warning("realnet-rr startup ensure failed: %s", exc)
+        log.warning("realnet-rr startup observation failed: %s", exc)
 
 
 def _ensure_route_reflector_via_api(hosts_path: Path) -> dict[str, Any]:

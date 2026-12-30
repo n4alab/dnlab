@@ -1,0 +1,13 @@
+id: 20261230-110014-preserve-the-shared-route-reflector-duri
+type: bugfix
+title: Preserve the shared route reflector during GUI startup
+description: GUI startup observes reflector state without invoking infrastructure
+  reconciliation; creation and recovery remain explicit administrative operations.
+components:
+- gui
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

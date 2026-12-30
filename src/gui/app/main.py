@@ -164,10 +164,9 @@ def create_app() -> FastAPI:
         # app/services/startup_guard.py for the full invariant.
         from app.services.startup_guard import check_lab_identity_invariant
         await check_lab_identity_invariant()
-        # RealNet RR is global infrastructure: keep it available with the GUI,
-        # independent from any lab deploy/destroy lifecycle.
-        from app.services.realnet_bgp import ensure_route_reflector_on_startup
-        await ensure_route_reflector_on_startup()
+        # Shared infrastructure is observed, never reconciled by GUI startup.
+        from app.services.realnet_bgp import observe_route_reflector_on_startup
+        await observe_route_reflector_on_startup()
         # Mette in piedi il cleanup loop dei tunnel WebUI idle (10 min).
         from app.services.webui_service import webui_service
         webui_service.start_cleanup_task(asyncio.get_running_loop())
