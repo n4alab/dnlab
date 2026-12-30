@@ -55,6 +55,15 @@ class BridgeManager:
         with journal.transaction():
             journal.db.execute('CREATE TABLE IF NOT EXISTS local_bridges (id TEXT PRIMARY KEY,payload TEXT NOT NULL,phase TEXT NOT NULL)')
 
+    def use_vm_taps(self,taps):
+        """Retain the original port authority without another admission."""
+        from .vm_taps import PersistentVMTaps
+        if not isinstance(taps,PersistentVMTaps) or taps.journal is not self.journal:
+            raise Conflict('original VM TAP controller in the bridge journal required')
+        if self.vm_taps is not None and self.vm_taps.definitions is not taps.definitions:
+            raise Conflict('original VM bridge authority cannot be replaced')
+        if self.vm_taps is None:self.vm_taps=taps
+
     def row(self,key):
         with self.journal.lock:
             value=self.journal.db.execute('SELECT payload,phase FROM local_bridges WHERE id=?',(key,)).fetchone()

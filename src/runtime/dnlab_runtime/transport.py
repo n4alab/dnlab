@@ -149,6 +149,9 @@ class Handler(BaseHTTPRequestHandler):
                         'vm_request_schema':2,'vm_actions':vm.actions,
                         'template_catalog':vm.templates is not None,
                         'vm_interfaces':vm.interface_bindings is not None,
+                        'link_actions':['create','delete','recover'] if vm.local_bridges else [],
+                        'link_kinds':['bridge'] if vm.local_bridges else [],
+                        'link_endpoint_ownership':'original VM UUID, generation and retained TAP kernel identity',
                         'journal_id':self.server.engine.journal.identity,
                         'workload_generation':'original VM UUID, nonce and process binding',
                         'guest_readiness':'separate from infrastructure and console availability'})
@@ -179,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return self._reply(404, {"error": "route not found"})
             payload = self._body()
+            if path in ('/v1/link-plan','/v1/link-operations') and getattr(self.server.engine,'vm_application',None) is not None and expected is None:
+                raise Conflict('VM links require original journal binding')
             if len(parts)==5 and parts[:2]==['v1','labs'] and parts[3]=='management-barrier' and parts[4] in ('plan','acquire','activate','cancel','release'):
                 if expected is None:raise Conflict('management barrier requires journal binding')
                 from .management_barrier import control

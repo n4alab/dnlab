@@ -109,13 +109,24 @@ class LinkEngine:
         node = self.journal.node(request['lab_id'], request['node_id'])
         if node is None or node['revision'] != request['expected_node_revision']:
             raise Conflict('link node revision changed or missing')
-        if creating and node['spec'].get('kind') != 'linux':
+        vm=node['spec'].get('kind')=='vm'
+        if creating and node['spec'].get('kind') not in ('linux','vm'):
             raise Conflict('link API node kind is not qualified')
         if creating and node['state'] != 'running':
             raise Conflict('link source node is not running')
-        endpoints = node['spec'].get('endpoints', [])
-        if not any(x['host_interface'] == request['host_interface'] for x in endpoints):
-            raise Conflict('link endpoint is not owned by the committed node')
+        if vm:
+            app=getattr(self.engine,'vm_application',None)
+            if request.get('kind')!='bridge' or app is None or not app.local_bridges:
+                raise Conflict('original VM local bridge capability required')
+            publication=app.ports(request['lab_id'],request['node_id'])
+            ports=[port for port in publication['interfaces'] if port['host_interface']==request['host_interface']]
+            if len(ports)!=1 or ports[0]['id']==node['spec']['management_port']:
+                raise Conflict('link endpoint is not an owned VM data port')
+            node['vm_endpoint']=ports[0];node['vm_binding']=publication['vm_binding']
+        else:
+            endpoints = node['spec'].get('endpoints', [])
+            if not any(x['host_interface'] == request['host_interface'] for x in endpoints):
+                raise Conflict('link endpoint is not owned by the committed node')
         current = self.state(request['lab_id'], request['link_id'], request['host_interface'])
         if current and current['node'] != request['node_id']:
             raise Conflict('link belongs to another node')
@@ -245,12 +256,25 @@ class LinkEngine:
                 (state,request['lab_id'],request['link_id'],edge['host_interface']))
 
     def create_link(self,operation_id,request,spec,manager,identity,owners):
+        native=any(node['spec'].get('kind')=='vm' for node,_ in owners)
+        if native and (request.get('kind')!='bridge' or any(node['spec'].get('kind')!='vm' for node,_ in owners)):
+            raise Conflict('VM data bridge requires two original VM endpoints')
         sources=[]
         for edge,(node,_) in zip(endpoints(request),owners):
             owner={'lab_id':request['lab_id'],'node_id':edge['node_id']}
-            self.engine.backend.verify(owner,node['spec'])
+            if not native:self.engine.backend.verify(owner,node['spec'])
             source=next((x for x in manager.linux.links() if x['ifname']==edge['host_interface']),None)
-            if not source or source.get('ifalias')!=Backend.alias(owner,node['spec']):
+            if native:
+                port=node['vm_endpoint']
+                # The guest NIC MAC/MTU belongs to the domain XML. The host
+                # TAP has its own kernel configuration; its original MAC,
+                # alias, MTU and namespace are checked by the existing TAP
+                # authority inside BridgeManager, not inferred from the guest.
+                if (not source or source['ifindex']!=port['ifindex']
+                        or source.get('linkinfo',{}).get('info_kind')!='tun'):
+                    raise Conflict('original VM kernel endpoint changed')
+                manager.use_vm_taps(self.engine.vm_application.tap_authority(node['vm_binding']['creator_operation_id']))
+            elif not source or source.get('ifalias')!=Backend.alias(owner,node['spec']):
                 raise Conflict('source kernel ownership does not match committed node')
             sources.append(source)
         manager.check=lambda:self.check_cancel(operation_id)

@@ -1,0 +1,15 @@
+id: 20261230-220840-dispatch-application-vm-data-links-throu
+type: feature
+title: Dispatch application VM data links through the native bridge
+description: Use original retained TAP ownership in the existing local bridge controller,
+  keep guest and host interface MAC identities distinct, and bind VM link planning
+  and submission to the original runtime journal.
+components:
+- multinode
+- runtime
+audience:
+- developer
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

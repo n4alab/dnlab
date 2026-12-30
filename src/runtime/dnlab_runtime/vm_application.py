@@ -159,6 +159,14 @@ class VMApplication:
         return dict(schema_version=2,journal_id=self.journal.identity,templates=self.templates())
 
     @property
+    def local_bridges(self):
+        return self.interface_bindings is not None and callable(getattr(self.prepare_start,'tap_authority',None))
+
+    def tap_authority(self,operation):
+        if not self.local_bridges:raise Conflict('original VM bridge capability is unavailable')
+        return self.prepare_start.tap_authority(operation)
+
+    @property
     def actions(self):
         return ['start']+(['stop'] if self.stop is not None else [])+(['remove'] if self.remove is not None else [])
 

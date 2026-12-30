@@ -140,6 +140,13 @@ class NativeVMStartFactory:
                 link_state=interface.find('link').get('state'),proof_sha256=fingerprint(proof)))
         return dict(context=deepcopy(retained['context']),interfaces=result)
 
+    def tap_authority(self, operation):
+        require(operation in self.controllers,'original VM TAP capability is unavailable')
+        taps=self.controllers[operation].taps
+        require(isinstance(taps,PersistentVMTaps) and taps.definitions is self.definitions
+                and taps.journal is self.journal,'original VM TAP authority required')
+        return taps
+
     def _shutdown_policy(self, original):
         from .vm_shutdown import _capability
         require(fingerprint(self.shutdown_policies)==self.shutdown_sha256,

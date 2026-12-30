@@ -35,6 +35,24 @@ def test_vm_interfaces_use_original_binding_and_actual_runtime_endpoint_without_
         with pytest.raises(CustomRuntimeError):RuntimeClient(ssh).bound_to(JOURNAL).vm_interfaces('lab','vm',original_binding=BINDING)
 
 
+def test_vm_bridge_client_requires_original_journal_and_no_container_contract():
+    caps={**CAPS,'link_actions':['create','delete','recover'],'link_kinds':['bridge'],
+          'link_endpoint_ownership':'original VM UUID, generation and retained TAP kernel identity'}
+    request=dict(schema_version=1,kind='bridge',request_id='link',lab_id='lab',link_id='data',action='create',
+        endpoints=[dict(node_id='R1',host_interface='rt-original-a',expected_node_revision=1),
+                   dict(node_id='R2',host_interface='rt-original-b',expected_node_revision=1)],spec=dict(mtu=1500))
+    ssh=SSH([caps,dict(mutations_performed=False)])
+    assert RuntimeClient(ssh).plan(request)==dict(mutations_performed=False)
+    assert '--expected-journal-id '+JOURNAL in ssh.calls[-1][0]
+    ssh=SSH([caps])
+    with pytest.raises(CustomRuntimeError,match='original runtime journal binding'):RuntimeClient(ssh).submit(request)
+    assert len(ssh.calls)==1
+    operation=dict(id='1'*32,phase='queued',error='')
+    ssh=SSH([caps,operation])
+    assert RuntimeClient(ssh).bound_to(JOURNAL).submit(request)==operation
+    assert json.loads(ssh.calls[-1][1])==request
+
+
 class SSH:
     def __init__(self, replies):
         self.replies, self.calls = list(replies), []

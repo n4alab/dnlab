@@ -370,6 +370,17 @@ class RuntimeClient:
 
     def qualify(self, *, kind=None):
         capabilities = self.invoke('capabilities')
+        if capabilities.get('schema_version')==2:
+            if (kind!='bridge' or capabilities.get('link_kinds')!=['bridge']
+                    or not isinstance(capabilities.get('link_actions'),list)
+                    or any(not isinstance(action,str) for action in capabilities['link_actions'])
+                    or not {'create','delete','recover'}<=set(capabilities['link_actions'])
+                    or capabilities.get('link_endpoint_ownership')!='original VM UUID, generation and retained TAP kernel identity'
+                    or not isinstance(capabilities.get('journal_id'),str)
+                    or not re.fullmatch('[0-9a-f]{32}',capabilities['journal_id'])
+                    or self.expected_journal_id is not None and capabilities['journal_id']!=self.expected_journal_id):
+                raise CustomRuntimeError('runtime lacks the required VM local bridge protocol')
+            return capabilities
         if capabilities.get('schema_version') != 1 or not {'create','delete','recover'} <= set(capabilities.get('link_actions',[])):
             raise CustomRuntimeError('runtime lacks the required local link protocol')
         if capabilities.get('link_endpoint_ownership') != 'committed native-linux node revision and kernel identity':
@@ -379,11 +390,14 @@ class RuntimeClient:
         return capabilities
 
     def plan(self, request):
-        self.qualify(kind=request.get('kind'))
-        return self.invoke('link-plan',payload=request)
+        caps=self.qualify(kind=request.get('kind'))
+        client=self.bound_to(caps['journal_id']) if caps.get('schema_version')==2 else self
+        return client.invoke('link-plan',payload=request)
 
     def submit(self, request):
-        self.qualify(kind=request.get('kind'))
+        caps=self.qualify(kind=request.get('kind'))
+        if caps.get('schema_version')==2 and self.expected_journal_id is None:
+            raise CustomRuntimeError('VM link submission requires original runtime journal binding')
         value = self.invoke('link-submit',payload=request)
         if not isinstance(value.get('id'),str) or not re.fullmatch(r'[0-9a-f]{32}',value['id']):
             raise CustomRuntimeError('runtime returned invalid operation identity')
