@@ -27,6 +27,135 @@ def identifier(value,field):
 def edge_key(a,ia,b,ib):return tuple(sorted(((a,ia),(b,ib))))
 
 
+def compile_vm_initial(topo,plan,*,batch_id,targets,catalogs,nic_identities,
+                       lab_generation=1,management_plan=None):
+    """Compile existing placement into native VM intents and logical links.
+
+    NIC identities are supplied by the existing address/identity owner, never
+    invented here. Physical endpoints are intentionally absent until the
+    original runtime publishes authenticated interface bindings.
+    """
+    from .vm_catalog import image_digest,templates_by_host
+    from .custom_runtime import CustomRuntimeError
+    topo,plan,targets=deepcopy((topo,plan,targets))
+    identifier(topo.name,'lab');identifier(batch_id,'batch')
+    if plan.lab_name!=topo.name or not topo.nodes:raise NativeManifestError('complete original lab placement required')
+    if type(lab_generation) is not int or lab_generation<1:raise NativeManifestError('invalid lab generation')
+    if not isinstance(nic_identities,dict) or set(nic_identities)!=set(topo.nodes):
+        raise NativeManifestError('complete original VM NIC identities required')
+    try:available=templates_by_host(catalogs)
+    except CustomRuntimeError as error:raise NativeManifestError(str(error)) from error
+    placement=_placement(topo,plan,targets)
+    if set(placement.values())-set(available):raise NativeManifestError('assigned host VM catalog missing')
+    resolved_management=None
+    if topo.native_management or topo.management_networks or management_plan is not None:
+        from .management_segments import resolve
+        from .config import ConfigError
+        try:topo,resolved_management=resolve(topo,management_plan)
+        except ConfigError as error:raise NativeManifestError(str(error)) from error
+    members=[];ports={};management=[];macs=set()
+    for name in sorted(topo.nodes):
+        vd=topo.nodes[name];identifier(name,'node')
+        if (vd.name!=name or vd.kind!='vm' or vd.env or vd.extra
+                or (topo.node_overrides or {}).get(name) or (topo.node_features or {}).get(name)):
+            raise NativeManifestError('explicit VM template topology required; container attributes are unsupported')
+        try:digest_value=image_digest(vd.image)
+        except CustomRuntimeError as error:raise NativeManifestError(str(error)) from error
+        descriptor=available[placement[name]].get(digest_value)
+        if descriptor is None:raise NativeManifestError('assigned host lacks original immutable VM template')
+        nics=descriptor['hardware']['nics'];ports[name]={nic['id'] for nic in nics}
+        selected=vd.management_port
+        if not selected and descriptor['management']['mode']=='oob':
+            selected=descriptor['management']['eligible_ports'][0]
+        if selected not in descriptor['management']['eligible_ports']:
+            raise NativeManifestError('explicit qualified VM management port required')
+        identities=nic_identities[name]
+        if not isinstance(identities,dict) or set(identities)!=ports[name]:
+            raise NativeManifestError('exact original template NIC identities required')
+        for nic in identities.values():
+            if (not isinstance(nic,dict) or set(nic)!={'mac','mtu','link_state'}
+                    or not isinstance(nic['mac'],str) or not re.fullmatch('[0-9a-f]{2}(?::[0-9a-f]{2}){5}',nic['mac'])
+                    or int(nic['mac'][:2],16)&1 or nic['mac']=='00:00:00:00:00:00' or nic['mac'] in macs
+                    or type(nic['mtu']) is not int or not 576<=nic['mtu']<=9216 or nic['link_state'] not in ('up','down')):
+                raise NativeManifestError('distinct qualified VM MAC, MTU and carrier required')
+            macs.add(nic['mac'])
+        if identities[selected]['mac']!=vd.mgmt_mac:
+            raise NativeManifestError('VM management MAC differs from original ledger')
+        segment=topo.management_networks[vd.management_network] if resolved_management is not None else topo.mgmt
+        addresses={}
+        for family in (4,6):
+            address=getattr(vd,'mgmt_ipv'+str(family))
+            if not address:continue
+            try:valid=ipaddress.ip_address(address).version==family
+            except ValueError:valid=False
+            if not valid:raise NativeManifestError('invalid original VM management address')
+            addresses['ipv'+str(family)]=address
+        management.append(dict(node=name,host=placement[name],port=selected,
+                               network=segment.network,mac=vd.mgmt_mac,**addresses))
+        request=dict(schema_version=2,lab_id=topo.name,node_id=name,lab_generation=lab_generation,
+            request_id='initial-'+digest({'batch':batch_id,'node':name})[:40],action='start',expected_revision=0,
+            spec=dict(kind='vm',template_sha256=digest_value,management_port=selected,interfaces=deepcopy(identities)))
+        members.append(dict(request=request,target=targets[placement[name]]))
+    occupied=set();links=[]
+    selected_ports={item['node']:item['port'] for item in management}
+    def endpoint(node,port):
+        # Topology ports refer to stable template IDs, including NOSs whose
+        # guest display names contain slashes. Never interpret them as TAPs.
+        if node not in ports or port not in ports[node] or port==selected_ports[node] or (node,port) in occupied:
+            raise NativeManifestError('data link must own a distinct non-management template port')
+        occupied.add((node,port));return dict(node=node,port=port)
+    cross={edge_key(l.source_node,l.source_iface,l.target_node,l.target_iface):l for l in plan.cross_host_links}
+    for link in topo.links:
+        host_a,host_b=placement[link.source],placement[link.target]
+        item=dict(link_type='same_host' if host_a==host_b else 'cross_host',host_a=host_a,host_b=host_b,
+                  endpoint_a=endpoint(link.source,link.source_iface),endpoint_b=endpoint(link.target,link.target_iface))
+        if host_a!=host_b:item['vxlan_id']=cross[edge_key(link.source,link.source_iface,link.target,link.target_iface)].vxlan_id
+        links.append(item)
+    for link in topo.real_net_links:
+        links.append(dict(link_type='real_net',host_a=placement[link.node],
+                          endpoint_a=endpoint(link.node,link.iface),real_net=link.real_net))
+    source=dict(members=members,links=links,management_attachments=management,
+                runtime_journals={host:catalogs[host]['journal_id'] for host in sorted(set(placement.values()))},
+                webui_wishlist=deepcopy(topo.webui_wishlist))
+    if resolved_management is not None:source['management_plan']=resolved_management
+    return {**source,'fingerprint':digest(source)}
+
+
+def _placement(topo,plan,targets):
+    nodes=set(topo.nodes)
+    placement={}
+    for host,assignment in plan.assignments.items():
+        if host not in topo.all_hosts or assignment.host_name!=host:raise NativeManifestError('unknown or inconsistent scheduled host')
+        for node in assignment.vd_names:
+            if node not in nodes or node in placement:raise NativeManifestError('placement must contain every node exactly once')
+            placement[node]=host
+    if set(placement)!=nodes:raise NativeManifestError('placement is incomplete')
+    hosts=set(placement.values())
+    if not isinstance(targets,dict) or set(targets)!=hosts:raise NativeManifestError('complete assigned runtime targets required')
+    for host,target in targets.items():
+        if (not isinstance(target,dict) or set(target)!={'host','socket_path','container_name'} or target['host']!=host
+                or not isinstance(target['socket_path'],str) or not target['socket_path'].startswith('/')):
+            raise NativeManifestError('runtime target differs from assigned host')
+        if target['container_name'] is not None:
+            identifier(target['container_name'],'runtime container')
+    desired=Counter(edge_key(l.source,l.source_iface,l.target,l.target_iface) for l in topo.links)
+    scheduled=Counter()
+    for link in plan.local_links:
+        if (link.source not in nodes or link.target not in nodes or placement[link.source]!=placement[link.target]):
+            raise NativeManifestError('local link does not match placement')
+        scheduled[edge_key(link.source,link.source_iface,link.target,link.target_iface)]+=1
+    for link in plan.cross_host_links:
+        if (link.source_node not in nodes or link.target_node not in nodes
+                or placement[link.source_node]!=link.source_host or placement[link.target_node]!=link.target_host
+                or link.source_host==link.target_host):raise NativeManifestError('cross-host link does not match placement')
+        scheduled[edge_key(link.source_node,link.source_iface,link.target_node,link.target_iface)]+=1
+    if desired!=scheduled:raise NativeManifestError('schedule link footprint differs from topology')
+    for link in topo.real_net_links:
+        if link.node not in nodes or link.real_net not in topo.real_nets or link.host!=placement[link.node]:
+            raise NativeManifestError('RealNet data attachment does not match placement')
+    return placement
+
+
 def compile_initial(topo,plan,*,batch_id,targets,resolved_images=None,node_options=None,
                     webui_allocations=None,revisions=None,lab_generation=1,management_plan=None,management_services=None):
     """Compile all Linux members without SSH, image resolution or mutation.
@@ -61,36 +190,7 @@ def compile_initial(topo,plan,*,batch_id,targets,resolved_images=None,node_optio
             raise NativeManifestError(str(error)) from error
     elif management_plan is not None or management_services is not None:
         raise NativeManifestError('management ledger requires an opt-in management topology')
-    placement={}
-    for host,assignment in plan.assignments.items():
-        if host not in topo.all_hosts or assignment.host_name!=host:raise NativeManifestError('unknown or inconsistent scheduled host')
-        for node in assignment.vd_names:
-            if node not in nodes or node in placement:raise NativeManifestError('placement must contain every node exactly once')
-            placement[node]=host
-    if set(placement)!=nodes:raise NativeManifestError('placement is incomplete')
-    hosts=set(placement.values())
-    if not isinstance(targets,dict) or set(targets)!=hosts:raise NativeManifestError('complete assigned runtime targets required')
-    for host,target in targets.items():
-        if (not isinstance(target,dict) or set(target)!={'host','socket_path','container_name'} or target['host']!=host
-                or not isinstance(target['socket_path'],str) or not target['socket_path'].startswith('/')):
-            raise NativeManifestError('runtime target differs from assigned host')
-        if target['container_name'] is not None:
-            identifier(target['container_name'],'runtime container')
-    desired=Counter(edge_key(l.source,l.source_iface,l.target,l.target_iface) for l in topo.links)
-    scheduled=Counter()
-    for link in plan.local_links:
-        if (link.source not in nodes or link.target not in nodes or placement[link.source]!=placement[link.target]):
-            raise NativeManifestError('local link does not match placement')
-        scheduled[edge_key(link.source,link.source_iface,link.target,link.target_iface)]+=1
-    for link in plan.cross_host_links:
-        if (link.source_node not in nodes or link.target_node not in nodes
-                or placement[link.source_node]!=link.source_host or placement[link.target_node]!=link.target_host
-                or link.source_host==link.target_host):raise NativeManifestError('cross-host link does not match placement')
-        scheduled[edge_key(link.source_node,link.source_iface,link.target_node,link.target_iface)]+=1
-    if desired!=scheduled:raise NativeManifestError('schedule link footprint differs from topology')
-    for link in topo.real_net_links:
-        if link.node not in nodes or link.real_net not in topo.real_nets or link.host!=placement[link.node]:
-            raise NativeManifestError('RealNet data attachment does not match placement')
+    placement=_placement(topo,plan,targets)
     endpoints={node:[] for node in nodes};used=set();host_names=set()
     links=runtime_links.build_runtime_links(topo,plan)
     for link in links:

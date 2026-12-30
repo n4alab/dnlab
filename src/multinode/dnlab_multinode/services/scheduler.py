@@ -22,6 +22,7 @@ def compute_schedule(
     vd_resources: dict[str, VDResources],
     host_resources: dict[str, HostResources],
     placement_preferences: dict[str, str] | None = None,
+    eligible_hosts: dict[str, set[str]] | None = None,
 ) -> SchedulePlan:
     """Compute the scheduling plan.
 
@@ -34,6 +35,9 @@ def compute_schedule(
     Returns: SchedulePlan
     """
     placement_preferences = placement_preferences or {}
+    if eligible_hosts is not None and (set(eligible_hosts)!=set(vd_resources)
+            or any(not hosts or not set(hosts)<=set(host_resources) for hosts in eligible_hosts.values())):
+        raise ScheduleError('complete admitted host eligibility required for every VD')
     # ── Feasibility check ────────────────────────────────────────────
     total_cpu_needed = sum(r.cpu for r in vd_resources.values())
     total_ram_needed = sum(r.ram_mb for r in vd_resources.values())
@@ -73,7 +77,7 @@ def compute_schedule(
         best_host = None
 
         def can_fit(hname: str) -> bool:
-            return remaining_cpu[hname] >= vd.cpu and remaining_ram[hname] >= vd.ram_mb
+            return (eligible_hosts is None or hname in eligible_hosts[vd.name]) and remaining_cpu[hname] >= vd.cpu and remaining_ram[hname] >= vd.ram_mb
 
         def candidate_key(hname: str) -> tuple[int, int, int, str]:
             assignment = assignments[hname]

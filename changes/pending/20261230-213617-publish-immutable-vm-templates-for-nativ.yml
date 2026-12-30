@@ -1,0 +1,16 @@
+id: 20261230-213617-publish-immutable-vm-templates-for-nativ
+type: feature
+title: Publish immutable VM templates for native placement
+description: Expose public VM hardware, NIC and management descriptors through the
+  journal-bound runtime catalog; compile VM intents and logical links and size placement
+  from immutable templates without Docker resource extraction or coordinator-derived
+  TAP names.
+components:
+- multinode
+- runtime
+audience:
+- developer
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

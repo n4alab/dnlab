@@ -103,4 +103,5 @@ def application(journal, profile, *, sources_sha256, verify_sources, worker):
             shutdown_policies=profile['shutdown_policies'])
         stack.callback(factory.close)
         yield VMApplication(journal,resolve_template=factory.resolve_template,
-                            prepare_start=factory,observe=factory.observe,stop=factory.stop,remove=factory.remove)
+                            prepare_start=factory,observe=factory.observe,stop=factory.stop,remove=factory.remove,
+                            templates=factory.catalog)

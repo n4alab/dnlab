@@ -25,6 +25,27 @@ class ResourceError(Exception):
     pass
 
 
+def vm_resources(nodes, catalogs):
+    """Use published template sizing, never Docker launchers or guessed defaults.
+
+    Return requirements and per-node host eligibility for the existing FFD
+    scheduler. A host without the immutable bundle cannot receive that VD.
+    """
+    from .vm_catalog import image_digest, templates_by_host
+    available=templates_by_host(catalogs)
+    requirements={};eligible={}
+    for name,node in nodes.items():
+        if node.name!=name or node.kind!='vm':raise ResourceError('VM-only topology required')
+        digest=image_digest(node.image)
+        hosts={host for host,templates in available.items() if digest in templates}
+        if not hosts:raise ResourceError('VM template is unavailable on all admitted hosts: '+name)
+        template=available[sorted(hosts)[0]][digest];hw=template['hardware']
+        requirements[name]=VDResources(name,node.image,hw['vcpus'],hw['memory_mib'],
+                                      'template:'+digest,'template:'+digest)
+        eligible[name]=hosts
+    return requirements,eligible
+
+
 def extract_resources(
     images: dict[str, str],
     cache_dir: Path = Path("."),

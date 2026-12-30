@@ -26,7 +26,7 @@ from .vm_qemu_boot_factory import VMQEMUBootFactory
 from .vm_resources import VMResourceRegistry
 from .vm_tap_retention import PersistentTapKernel
 from .vm_taps import PersistentVMTaps
-from .vm_template import require, template_digest
+from .vm_template import require, template_digest, validate_template
 from .libvirt_install_files import InstallationFiles
 from .libvirt_provisioning import ProvisioningWindow
 from .libvirt_xml import render_domain
@@ -102,6 +102,19 @@ class NativeVMStartFactory:
                 'original application host context or source changed')
         require(digest in self.templates, 'template is not published on the assigned host')
         return deepcopy(self.templates[digest]._observe()['bundle']['template'])
+
+    def catalog(self):
+        """Project admitted templates, never asset paths or guest input."""
+        result=[]
+        for digest in sorted(self.templates):
+            template=validate_template(self.resolve_template(digest))
+            require(template_digest(template)==digest,'original catalog template digest differs')
+            result.append(dict(template_sha256=digest,id=template['id'],
+                hardware={key:deepcopy(template['hardware'][key]) for key in
+                          ('arch','machine','cpu','vcpus','memory_mib','nics')},
+                management=deepcopy(template['management']),
+                shutdown_method=self._shutdown_policy(dict(birth=dict(template_sha256=digest)))['method']))
+        return result
 
     def _shutdown_policy(self, original):
         from .vm_shutdown import _capability

@@ -67,7 +67,7 @@ class RuntimeClient:
         return command
 
     def invoke(self, action, *args, payload=None):
-        if action not in ('management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
+        if action not in ('templates','management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
                           'plan','submit','status','cancel','reconcile','request-status','cancel-request','stop-stage'):
             raise CustomRuntimeError('unsupported runtime invocation')
         command = shlex.join([*self.prefix(),action,*args])
@@ -186,6 +186,17 @@ class RuntimeClient:
                 or self.expected_journal_id is not None and value['journal_id']!=self.expected_journal_id):
             raise CustomRuntimeError('runtime lacks the required VM application protocol')
         return value
+
+    def templates(self):
+        from .vm_catalog import validate_catalog
+        client=self
+        if self.expected_journal_id is None:
+            caps=self.qualify_vm()
+            if caps.get('template_catalog') is not True:
+                raise CustomRuntimeError('runtime lacks the VM template catalog')
+            client=self.bound_to(caps['journal_id'])
+        value=client.invoke('templates')
+        return validate_catalog(value,journal_id=client.expected_journal_id)
 
     def plan_node(self, request):
         if request.get('schema_version')==2:

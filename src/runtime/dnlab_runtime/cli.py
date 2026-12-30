@@ -30,6 +30,7 @@ def parser():
     serve.add_argument('--native-config', type=Path,
                        help='qualified native VM host configuration; no daemon activation or workload fallback')
     commands.add_parser("capabilities")
+    commands.add_parser("templates")
     for action in ('close','finish','reopen'):commands.add_parser('lab-'+action).add_argument('lab_id')
     for action in ('plan','acquire','activate','cancel','release'):commands.add_parser('management-'+action).add_argument('lab_id')
     commands.add_parser("plan")
@@ -100,6 +101,8 @@ def main():
         client = Client(args.socket,expected_journal_id=args.expected_journal_id)
         if args.command == "capabilities":
             result = client.request("GET", "/v1/capabilities")
+        elif args.command == 'templates':
+            result = client.request('GET', '/v1/templates')
         elif args.command in {"link-plan", "link-submit"}:
             result = client.request("POST", "/v1/link-plan" if args.command == "link-plan" else "/v1/link-operations", json.load(sys.stdin))
         elif args.command in {"link-status", "link-cancel"}:

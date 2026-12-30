@@ -139,7 +139,7 @@ def completed_removal(journal,creator):
 
 
 class VMApplication:
-    def __init__(self, journal, *, resolve_template, prepare_start, observe, stop=None, remove=None):
+    def __init__(self, journal, *, resolve_template, prepare_start, observe, stop=None, remove=None, templates=None):
         if not all(callable(fn) for fn in (resolve_template, prepare_start, observe)):
             raise Conflict('original VM application capabilities required')
         self.journal = journal
@@ -147,6 +147,13 @@ class VMApplication:
         if any(value is not None and not callable(value) for value in (stop,remove)):
             raise Conflict('original VM lifecycle callbacks required')
         self.stop,self.remove=stop,remove
+        if templates is not None and not callable(templates):
+            raise Conflict('original VM template catalog required')
+        self.templates=templates
+
+    def catalog(self):
+        if self.templates is None:raise Conflict('VM template catalog is not configured')
+        return dict(schema_version=2,journal_id=self.journal.identity,templates=self.templates())
 
     @property
     def actions(self):

@@ -147,12 +147,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self._reply(200, {'schema_version':2,'experimental':True,'kinds':['vm'],
                         'actions':vm.actions,'persistent_operations':True,'request_content_check':True,
                         'vm_request_schema':2,'vm_actions':vm.actions,
+                        'template_catalog':vm.templates is not None,
                         'journal_id':self.server.engine.journal.identity,
                         'workload_generation':'original VM UUID, nonce and process binding',
                         'guest_readiness':'separate from infrastructure and console availability'})
                 return self._reply(200, {**capabilities(),'journal_id':self.server.engine.journal.identity,
                     'vm_request_schema':2 if vm is not None else None,
                     'vm_actions':['start'] if vm is not None else []})
+            if method == 'GET' and path == '/v1/templates':
+                if expected is None:raise Conflict('VM catalog requires journal binding')
+                vm=getattr(self.server.engine,'vm_application',None)
+                if vm is None:raise Conflict('VM template catalog is not configured')
+                return self._reply(200,vm.catalog())
             if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "link-operations"]:
                 return self._reply(200, self.server.engine.links.get(identifier(parts[2], "operation_id")))
             if method == "GET" and len(parts) == 5 and parts[:2] == ["v1", "links"]:
