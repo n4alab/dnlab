@@ -113,6 +113,13 @@ class Journal:
         else:
             out.pop("payload")
             out.pop("hash")
+        if row['phase']=='completed':
+            request=json.loads(row['payload'])
+            if request.get('schema_version')==2:
+                if fingerprint(validate_request(request))!=row['hash']:
+                    raise Conflict('VM application request integrity differs')
+                from .vm_application import completed_binding
+                out['vm_binding']=completed_binding(self,operation_id,request)
         with self.lock:
             session = self.db.execute('SELECT payload FROM stop_sessions WHERE operation_id=?', (operation_id,)).fetchone()
         if session:
@@ -187,7 +194,15 @@ class Journal:
                     raise Conflict('management preflight journal differs')
             from .manifest import check_management_identity
             check_management_identity(request,current)
-            keys = self.available_resources(request,spec)
+            if request['schema_version'] == 2:
+                from .backend_reservations import vm_reservations
+                if current is not None or vm_reservations(self,lab,node):
+                    raise Conflict('initial VM start requires an unallocated node')
+                # The operation is the logical reservation. Native child
+                # controllers atomically reserve their original TAP/disks.
+                keys = []
+            else:
+                keys = self.available_resources(request,spec)
             operation_id = uuid.uuid4().hex
             self.db.execute("INSERT INTO operations(id,lab,node,request_id,payload,hash,phase) VALUES(?,?,?,?,?,?,?)", (operation_id, lab, node, request["request_id"], canonical(request), digest, "queued"))
             for key in keys:
@@ -259,7 +274,7 @@ class Journal:
             self.db.execute("UPDATE operations SET phase='queued',recovery_force=?,updated=unixepoch() WHERE id=?", (int(force or operation["recovery_force"]), operation_id))
         return self.get(operation_id)
 
-    def finish(self, operation_id: str, spec: dict, state: str, *, stop_finished: bool = False):
+    def finish(self, operation_id: str, spec: dict, state: str, *, stop_finished: bool = False, vm_completion=None):
         with self.transaction():
             operation = self.get(operation_id, private=True)
             if operation["cancel_requested"] and not stop_finished:
@@ -269,8 +284,22 @@ class Journal:
             revision = current["revision"] if current else 0
             if revision != request["expected_revision"]:
                 raise Conflict("revision changed before commit")
-            from .workload_generation import committed
-            committed(self,operation,spec,state,revision+1)
+            if request['schema_version'] == 2:
+                if (not isinstance(vm_completion,dict) or vm_completion.get('id')!=operation_id
+                        or vm_completion.get('phase')!='running' or state!='running'
+                        or vm_completion.get('birth',{}).get('creator_operation_id')!=operation_id
+                        or vm_completion['birth'].get('lab_id')!=request['lab_id']
+                        or vm_completion['birth'].get('node_id')!=request['node_id']
+                        or vm_completion['birth'].get('template_sha256')!=spec.get('template_sha256')
+                        or vm_completion.get('receipt',{}).get('birth')!=vm_completion['birth']
+                        or spec!=request['spec']):
+                    raise Conflict('original completed VM receipt required for application publication')
+                row=self.db.execute('SELECT payload,fingerprint FROM vm_initial_starts WHERE id=?',(operation_id,)).fetchone()
+                if row is None or row['payload']!=canonical(vm_completion) or row['fingerprint']!=fingerprint(vm_completion):
+                    raise Conflict('VM completion changed before application publication')
+            else:
+                from .workload_generation import committed
+                committed(self,operation,spec,state,revision+1)
             self.db.execute("INSERT INTO nodes VALUES(?,?,?,?,?) ON CONFLICT(lab,node) DO UPDATE SET revision=excluded.revision,spec=excluded.spec,state=excluded.state", (operation["lab"], operation["node"], revision + 1, canonical(spec), state))
             self.db.execute("UPDATE operations SET phase='completed',updated=unixepoch() WHERE id=?", (operation_id,))
             if operation["cancel_requested"] and stop_finished:

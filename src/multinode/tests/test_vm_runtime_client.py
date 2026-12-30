@@ -1,0 +1,105 @@
+"""VM application identity through the existing coordinator and SSH client."""
+from copy import deepcopy
+import json
+
+import pytest
+
+from dnlab_multinode.services.custom_runtime import RuntimeClient, CustomRuntimeError
+from dnlab_multinode.services.runtime_operations import OperationDriver, OperationStore, RuntimeOperationError
+from .test_runtime_operations import Client as CoordinatorClient, JOURNAL, TARGET
+
+
+REQUEST = {'schema_version': 2, 'request_id': 'vm-start', 'lab_id': 'lab', 'node_id': 'vm',
+           'lab_generation': 1, 'expected_revision': 0, 'action': 'start',
+           'spec': {'kind': 'vm', 'template_sha256': 'b'*64, 'management_port': 'p0',
+                    'interfaces': {'p0': {'mac': '02:00:00:00:00:01', 'mtu': 1500, 'link_state': 'up'}}}}
+CAPS = {'schema_version': 2, 'journal_id': JOURNAL, 'persistent_operations': True,
+        'vm_request_schema': 2, 'vm_actions': ['start'], 'request_content_check': True}
+BINDING = {'workload_type': 'vm', 'journal_id': JOURNAL, 'creator_operation_id': '1'*32,
+           'domain_uuid': '12345678-1234-4234-8234-123456789abc', 'generation': 1,
+           'template_sha256': 'b'*64, 'process_record_sha256': 'c'*64, 'console_endpoint_sha256': 'd'*64}
+
+
+class SSH:
+    def __init__(self, replies):
+        self.replies, self.calls = list(replies), []
+
+    def run(self, command):
+        self.calls.append((command, None))
+        return json.dumps(self.replies.pop(0))
+
+    def run_input(self, command, payload):
+        self.calls.append((command, payload))
+        return json.dumps(self.replies.pop(0))
+
+
+def test_vm_client_uses_existing_stdin_transport_and_vm_capabilities():
+    operation = {'id': '1'*32, 'lab': 'lab', 'node': 'vm', 'request_id': 'vm-start', 'phase': 'queued', 'error': ''}
+    ssh = SSH([CAPS, operation])
+    result = RuntimeClient(ssh).bound_to(JOURNAL).submit_node(REQUEST)
+    assert result == operation
+    assert json.loads(ssh.calls[-1][1]) == REQUEST
+    assert 'submit' in ssh.calls[-1][0] and '--expected-journal-id' in ssh.calls[-1][0]
+    assert all('containerlab' not in command and 'docker' not in command for command, _ in ssh.calls)
+
+
+def test_vm_client_rejects_container_only_runtime_before_submission():
+    ssh = SSH([{'schema_version': 1, 'kinds': ['linux'], 'journal_id': JOURNAL}])
+    with pytest.raises(CustomRuntimeError, match='VM application protocol'):
+        RuntimeClient(ssh).bound_to(JOURNAL).submit_node(REQUEST)
+    assert len(ssh.calls) == 1
+
+
+def test_vm_submission_cannot_implicitly_bind_to_a_different_runtime():
+    ssh = SSH([])
+    with pytest.raises(CustomRuntimeError, match='original runtime journal binding'):
+        RuntimeClient(ssh).submit_node(REQUEST)
+    assert not ssh.calls
+
+
+def test_vm_inspection_requires_original_publication_and_keeps_guest_readiness_unknown():
+    view = {'lab_id': 'lab', 'node_id': 'vm', 'workload_type': 'vm', 'journal_id': JOURNAL,
+            'revision': 1, 'committed_state': 'running', 'observed_state': 'paused',
+            'domain_uuid': BINDING['domain_uuid'], 'generation': 1,
+            'template_sha256': 'b'*64, 'console_endpoint_sha256': 'd'*64, 'guest_readiness': 'unknown'}
+    ssh = SSH([CAPS, view])
+    assert RuntimeClient(ssh).bound_to(JOURNAL).inspect_vm('lab', 'vm', original_binding=BINDING) == view
+    for changed in ({'domain_uuid': '87654321-1234-4234-8234-123456789abc'},
+                    {'guest_readiness': 'ready'}, {'container_id': 'e'*64}):
+        ssh = SSH([CAPS, {**view, **changed}])
+        with pytest.raises(CustomRuntimeError, match='original application publication'):
+            RuntimeClient(ssh).bound_to(JOURNAL).inspect_vm('lab', 'vm', original_binding=BINDING)
+
+
+def test_existing_coordinator_retains_authenticated_vm_binding(tmp_path):
+    class Client(CoordinatorClient):
+        def qualify_node(self, **kwargs):
+            assert kwargs['kind'] == 'vm'
+            return CAPS
+    store = OperationStore(tmp_path / 'coordinator')
+    client = Client()
+    try:
+        driver = OperationDriver(store, lambda target: client)
+        assert driver.prepare(REQUEST, TARGET)['phase'] == 'prepared'
+        assert driver.advance('lab', 'vm-start')['phase'] == 'queued'
+        client.remote['vm-start'].update(phase='completed', vm_binding=deepcopy(BINDING))
+        result = driver.advance('lab', 'vm-start')
+        assert result['phase'] == 'completed'
+        assert store.get('lab', 'vm-start', private=True)['receipt']['vm_binding'] == BINDING
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('change', [{'creator_operation_id': '2'*32}, {'template_sha256': 'e'*64},
+                                   {'journal_id': 'f'*32}, {'domain_uuid': 'not-a-uuid'}])
+def test_coordinator_rejects_foreign_vm_completion_without_adoption(tmp_path, change):
+    store = OperationStore(tmp_path / 'coordinator')
+    try:
+        store.prepare(REQUEST, TARGET, JOURNAL)
+        receipt = {'id': '1'*32, 'lab': 'lab', 'node': 'vm', 'request_id': 'vm-start',
+                   'phase': 'completed', 'error': '', 'vm_binding': {**BINDING, **change}}
+        with pytest.raises(RuntimeOperationError):
+            store.observe('lab', 'vm-start', receipt)
+        assert store.get('lab', 'vm-start')['phase'] == 'prepared'
+    finally:
+        store.close()

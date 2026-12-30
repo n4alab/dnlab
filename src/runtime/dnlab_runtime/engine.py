@@ -12,10 +12,15 @@ class Cancelled(Exception):
 
 
 class Engine:
-    def __init__(self, journal, backend, *, vm_tap_tasks=None):
+    def __init__(self, journal, backend, *, vm_tap_tasks=None, vm_application=None):
         self.journal = journal
         self.backend = backend
         self.execution_lock = journal.execution_lock
+        if vm_application is not None:
+            from .vm_application import VMApplication
+            if not isinstance(vm_application,VMApplication) or vm_application.journal is not journal:
+                raise Conflict('VM application must use the original runtime journal')
+        self.vm_application = vm_application
         if vm_tap_tasks is not None:
             from .vm_tap_tasks import TapTasks
             if not isinstance(vm_tap_tasks,TapTasks) or vm_tap_tasks.journal is not journal:
@@ -30,6 +35,13 @@ class Engine:
 
     def plan(self, raw: dict):
         request = validate_request(raw)
+        if request['schema_version'] == 2:
+            if self.vm_application is None:
+                from .manifest import Busy
+                raise Busy('native VM application is not configured; no workload fallback')
+            return self.vm_application.plan(request)
+        if self.vm_application is not None:
+            raise RuntimeErrorBase('VM workload requests require schema_version 2; container VD execution is disabled')
         from .inspection import snapshot
         def node_snapshot():
             return {k:v for k,v in snapshot(self,request['lab_id'],request['node_id']).items() if k!='cleanup_inventory'}
@@ -82,6 +94,18 @@ class Engine:
             raise Cancelled()
 
     def execute(self, operation_id: str):
+        candidate = self.journal.get(operation_id, private=True)
+        if candidate['payload']['schema_version'] == 2:
+            if candidate['phase'] in TERMINAL:
+                return self.journal.get(operation_id)
+            if self.vm_application is None:
+                self.journal.phase(operation_id,'recovery_required','native VM application is unavailable; no workload fallback')
+                return self.journal.get(operation_id)
+            return self.vm_application.execute(operation_id)
+        if self.vm_application is not None:
+            if candidate['phase'] not in TERMINAL:
+                self.journal.phase(operation_id,'recovery_required','container VD execution is disabled; legacy ownership is not adopted')
+            return self.journal.get(operation_id)
         with self.execution_lock:
             operation = self.journal.get(operation_id, private=True)
             if operation["phase"] in TERMINAL:
@@ -180,5 +204,11 @@ class Engine:
         return self.execute(operation_id)
 
     def inspect(self, lab: str, node: str):
+        if self.vm_application is not None:
+            return self.vm_application.inspect(lab,node)
+        current = self.journal.node(lab,node)
+        if current is not None and current['spec'].get('kind') == 'vm':
+            from .manifest import Busy
+            raise Busy('native VM application is unavailable; no workload fallback')
         from .inspection import inspect
         return inspect(self,lab,node)

@@ -241,7 +241,11 @@ def available(journal, lab, node, backend, *, vm_birth=None):
         current = journal.node(lab, node)
         if current and current['state'] != 'stopped':
             raise BackendOwnershipConflict('node is owned by a container workload')
-        pending = journal.db.execute("SELECT 1 FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed') LIMIT 1", (lab,node)).fetchone()
+        pending = journal.db.execute("SELECT id FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed')", (lab,node)).fetchall()
+        if pending:
+            from .vm_request import parent_matches
+            pending = [row for row in pending if row['id'] != vm_birth['creator_operation_id']
+                       or not parent_matches(journal, vm_birth)]
         birth = journal.db.execute('SELECT phase FROM workload_generations WHERE lab=? AND node=? ORDER BY generation DESC LIMIT 1', (lab,node)).fetchone()
         resources = journal.db.execute('SELECT 1 FROM resources WHERE lab=? AND node=? LIMIT 1', (lab,node)).fetchone()
         definitions = [row for row in reservations if row['table'] == 'vm_definition_intents']

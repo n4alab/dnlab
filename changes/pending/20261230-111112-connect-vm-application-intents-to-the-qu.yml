@@ -1,0 +1,15 @@
+id: 20261230-111112-connect-vm-application-intents-to-the-qu
+type: internal
+title: Connect VM application intents to the qualified native controllers
+description: Add VM-only template and NIC requests to the existing operation journal,
+  native initial-start dispatch and original VM status publication without Docker
+  workload fallback.
+components:
+- multinode
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -11,10 +11,32 @@ import math
 import re
 import shlex
 import time
+import uuid
 
 
 class CustomRuntimeError(RuntimeError):
     pass
+
+
+def validate_vm_binding(value, *, journal_id, operation_id=None, template_sha256=None):
+    fields={'workload_type','journal_id','creator_operation_id','domain_uuid','generation',
+            'template_sha256','process_record_sha256','console_endpoint_sha256'}
+    if (not isinstance(value,dict) or set(value)!=fields or value.get('workload_type')!='vm'
+            or value.get('journal_id')!=journal_id or not isinstance(journal_id,str)
+            or not re.fullmatch('[0-9a-f]{32}',journal_id)
+            or not isinstance(value.get('creator_operation_id'),str)
+            or not re.fullmatch('[0-9a-f]{32}',value['creator_operation_id'])
+            or type(value.get('generation')) is not int or value['generation']<1
+            or any(not isinstance(value.get(k),str) or not re.fullmatch('[0-9a-f]{64}',value[k])
+                   for k in ('template_sha256','process_record_sha256','console_endpoint_sha256'))
+            or operation_id is not None and value['creator_operation_id']!=operation_id
+            or template_sha256 is not None and value['template_sha256']!=template_sha256):
+        raise CustomRuntimeError('original VM publication binding differs')
+    try:
+        domain=uuid.UUID(value['domain_uuid'])
+        if not domain.int or str(domain)!=value['domain_uuid']:raise ValueError()
+    except (ValueError,TypeError,AttributeError):
+        raise CustomRuntimeError('canonical original VM UUID required') from None
 
 
 @dataclass(frozen=True)
@@ -117,6 +139,8 @@ class RuntimeClient:
         return value
 
     def qualify_node(self, *, kind='linux', request_controls=False, coordinated_stop=False, inspection=False, cleanup=False, management_identity=False, data_endpoints=False, resource_preflight=False, initial_deployment=False, management_mac=False):
+        if kind == 'vm':
+            return self.qualify_vm()
         value=self.invoke('capabilities')
         if (type(value.get('schema_version')) is not int or value['schema_version']!=1
                 or not isinstance(value.get('actions'),list) or not all(isinstance(x,str) for x in value['actions'])
@@ -149,11 +173,24 @@ class RuntimeClient:
             raise CustomRuntimeError('runtime lacks consistent node inspection')
         return value
 
+    def qualify_vm(self):
+        value=self.invoke('capabilities')
+        if (type(value.get('schema_version')) is not int or value['schema_version']!=2
+                or type(value.get('vm_request_schema')) is not int or value['vm_request_schema']!=2
+                or value.get('vm_actions')!=['start'] or value.get('persistent_operations') is not True
+                or not isinstance(value.get('journal_id'),str)
+                or not re.fullmatch('[0-9a-f]{32}',value['journal_id'])
+                or self.expected_journal_id is not None and value['journal_id']!=self.expected_journal_id):
+            raise CustomRuntimeError('runtime lacks the required VM application protocol')
+        return value
+
     def plan_node(self, request):
         self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start',management_mac=bool((request.get('spec',{}).get('management') or {}).get('mac')))
         return self.invoke('plan',payload=request)
 
     def submit_node(self, request):
+        if request.get('schema_version')==2 and self.expected_journal_id is None:
+            raise CustomRuntimeError('VM submission requires the original runtime journal binding')
         self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start',management_mac=bool((request.get('spec',{}).get('management') or {}).get('mac')))
         value=self.invoke('submit',payload=request)
         if any(value.get(field)!=request.get(key) for field,key in (('lab','lab_id'),('node','node_id'),('request_id','request_id'))):
@@ -168,7 +205,7 @@ class RuntimeClient:
         return value
 
     def find_node_request(self, request, *, verify_content=False):
-        caps=self.qualify_node(request_controls=True)
+        caps=self.qualify_node(kind=request.get('spec',{}).get('kind','linux'),request_controls=True)
         if verify_content and caps.get('request_content_check') is not True:
             raise CustomRuntimeError('runtime lacks request content matching')
         value=self.invoke('request-status',request['lab_id'],request['node_id'],request['request_id'],
@@ -184,6 +221,21 @@ class RuntimeClient:
                 or any(operation.get(field)!=request.get(key) for field,key in (('lab','lab_id'),('node','node_id'),('request_id','request_id')))):
             raise CustomRuntimeError('runtime returned invalid request operation')
         return operation
+
+    def inspect_vm(self,lab,node,*,original_binding):
+        validate_vm_binding(original_binding,journal_id=self.expected_journal_id)
+        self.qualify_vm()
+        value=self.invoke('inspect',lab,node)
+        if (value.get('lab_id')!=lab or value.get('node_id')!=node or value.get('workload_type')!='vm'
+                or value.get('journal_id')!=self.expected_journal_id
+                or type(value.get('revision')) is not int or value['revision']<1
+                or value.get('committed_state')!='running'
+                or value.get('observed_state') not in ('running','paused','stopped','absent')
+                or value.get('guest_readiness')!='unknown' or 'container_id' in value
+                or any(value.get(key)!=original_binding[key]
+                       for key in ('domain_uuid','generation','template_sha256','console_endpoint_sha256'))):
+            raise CustomRuntimeError('VM inspection differs from original application publication')
+        return value
 
     def inspect_node(self,lab,node):
         if (self.expected_journal_id is None

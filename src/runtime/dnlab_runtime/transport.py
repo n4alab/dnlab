@@ -142,7 +142,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._discard_rejected_body()
                 raise Conflict('runtime journal identity differs')
             if method == "GET" and path == "/v1/capabilities":
-                return self._reply(200, {**capabilities(),'journal_id':self.server.engine.journal.identity})
+                vm = getattr(self.server.engine,'vm_application',None)
+                if vm is not None:
+                    return self._reply(200, {'schema_version':2,'experimental':True,'kinds':['vm'],
+                        'actions':['start'],'persistent_operations':True,'request_content_check':True,
+                        'vm_request_schema':2,'vm_actions':['start'],
+                        'journal_id':self.server.engine.journal.identity,
+                        'workload_generation':'original VM UUID, nonce and process binding',
+                        'guest_readiness':'separate from infrastructure and console availability'})
+                return self._reply(200, {**capabilities(),'journal_id':self.server.engine.journal.identity,
+                    'vm_request_schema':2 if vm is not None else None,
+                    'vm_actions':['start'] if vm is not None else []})
             if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "link-operations"]:
                 return self._reply(200, self.server.engine.links.get(identifier(parts[2], "operation_id")))
             if method == "GET" and len(parts) == 5 and parts[:2] == ["v1", "links"]:
@@ -189,6 +199,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(200, self.server.engine.plan(payload))
             if path == "/v1/operations":
                 with self.server.submission_lock:
+                    if getattr(self.server.engine,'vm_application',None) is not None and payload.get('schema_version')!=2:
+                        raise RuntimeErrorBase('VM workload requests require schema_version 2; container VD execution is disabled')
+                    if payload.get('schema_version') == 2:
+                        if expected is None:
+                            raise Conflict('VM operations require the original runtime journal binding')
+                        self.server.engine.plan(payload)
                     if payload.get("action") == "stop":
                         try:context=tuple(identifier(payload.get(key),key) for key in ('lab_id','node_id','request_id'))
                         except RuntimeErrorBase:context=None
@@ -196,6 +212,16 @@ class Handler(BaseHTTPRequestHandler):
                         if prior is None and payload.get('stop_mode')!='coordinated':self.server.engine.links.node_free(payload.get("lab_id"), payload.get("node_id"))
                     operation = self.server.engine.journal.submit(payload, max_pending=MAX_PENDING)
                 self.server.wake.set()
+                # Reuse the HTTP request thread after flushing the accepted
+                # receipt; independent VDs must not wait behind the sequential
+                # infrastructure worker. Existing per-VD gates arbitrate races.
+                if payload.get('schema_version') == 2:
+                    try:
+                        self._reply(202, operation)
+                    finally:
+                        try:self.server.engine.execute(operation['id'])
+                        except ExecutionBusy:pass
+                    return
                 return self._reply(202, operation)
             if len(parts)==4 and parts[:2]==['v1','operations'] and parts[3]=='stop-stage':
                 if set(payload)!={'lab_id','node_id','stage'}:raise RuntimeErrorBase('complete stop stage context required')

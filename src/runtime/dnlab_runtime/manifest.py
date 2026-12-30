@@ -41,6 +41,9 @@ def identifier(value, field: str) -> str:
 def validate_request(value: dict) -> dict:
     if not isinstance(value, dict):
         raise RuntimeErrorBase("request must be an object")
+    if type(value.get('schema_version')) is int and value['schema_version'] == 2:
+        from .vm_request import validate_request as validate_vm_request
+        return validate_vm_request(value)
     allowed = {"schema_version", "request_id", "lab_id", "node_id", "expected_revision", "action", "spec", "force", "stop_mode", "lab_generation", "expected_stop_fingerprint", "management_preflight"}
     if set(value) - allowed:
         raise RuntimeErrorBase("unknown request fields")

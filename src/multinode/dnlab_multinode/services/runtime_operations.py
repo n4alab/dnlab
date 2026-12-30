@@ -205,7 +205,12 @@ class OperationStore:
                 raise RuntimeOperationError('runtime operation receipt identity differs')
             if receipt.get('phase') not in FINAL|{'queued','validating','applying','verifying','cancelling','compensating','recovery_required','awaiting_link_cleanup','awaiting_finalization'}:
                 raise RuntimeOperationError('runtime operation receipt phase differs')
-            receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified') if field in receipt}
+            if current['request'].get('schema_version')==2 and receipt['phase']=='completed':
+                from .custom_runtime import validate_vm_binding,CustomRuntimeError
+                try:validate_vm_binding(receipt.get('vm_binding'),journal_id=current['journal_id'],
+                    operation_id=receipt['id'],template_sha256=current['request']['spec']['template_sha256'])
+                except CustomRuntimeError as error:raise RuntimeOperationError(str(error)) from error
+            receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified','vm_binding') if field in receipt}
             self.db.execute('UPDATE operations SET operation_id=?,receipt=?,phase=?,error=? WHERE lab=? AND request_id=?',
                 (receipt['id'],encoded(receipt),receipt['phase'],receipt.get('error',''),lab,key))
         return self.get(lab,key)
@@ -257,7 +262,7 @@ class OperationDriver:
             self.store.sync_directory()
             client=self.client_factory(current['target']).bound_to(current['journal_id'])
             try:
-                caps=client.qualify_node(request_controls=True,management_identity=bool(current['request'].get('spec',{}).get('management')),data_endpoints=bool(current['request'].get('spec',{}).get('endpoints')),resource_preflight=current['request'].get('action')=='start')
+                caps=client.qualify_node(kind=current['request'].get('spec',{}).get('kind','linux'),request_controls=True,management_identity=bool(current['request'].get('spec',{}).get('management')),data_endpoints=bool(current['request'].get('spec',{}).get('endpoints')),resource_preflight=current['request'].get('action')=='start')
                 if caps.get('journal_id')!=current['journal_id']:raise RuntimeOperationError('runtime journal identity changed')
                 if current['native_force_requested'] and not current['receipt'].get('shutdown_verified'):
                     receipt=client.node_operation(current['operation_id'])
