@@ -33,7 +33,16 @@ class InitialManagementUsage:
             raise RuntimeOperationError('original all-host management usage proofs required')
         selected = {}
         for member in payload['members']:
-            host = member['target']['host']; network = member['request']['spec'].get('management',{}).get('network')
+            host = member['target']['host']
+            if member['request'].get('schema_version') == 2:
+                attachments = [v for v in payload['compilation']['management_attachments']
+                               if v['node'] == member['request']['node_id'] and v['host'] == host
+                               and v['port'] == member['request']['spec']['management_port']]
+                if len(attachments) != 1:
+                    raise RuntimeOperationError('original VM management attachment required')
+                network = attachments[0]['network']
+            else:
+                network = member['request']['spec'].get('management',{}).get('network')
             matches = [k for k,v in metadata['networks'][host].items() if v['network']==network]
             if len(matches)!=1: raise RuntimeOperationError('initial management usage segment differs')
             selected.setdefault(host,set()).add(matches[0])
@@ -131,3 +140,28 @@ class InitialManagementUsage:
         observed = self.observe(intent)
         if any(not observed[h][s] for h,segments in intent['selected'].items() for s in segments):
             raise RuntimeOperationError('qualified management usage was lost')
+
+    def attach(self, lab, key):
+        """Handoff the selected original infrastructure bridge to each VM TAP.
+
+        Native assignment intents retain uncertain attachments. Reopening this
+        batch reuses those same owners; it never creates endpoints or bridges.
+        """
+        payload=self.batch.get(lab,key,private=True)['payload']
+        if not any(m['request'].get('schema_version')==2 for m in payload['members']):return
+        intent=self.definition(lab,key)
+        if intent is None:return
+        attachments=payload['compilation'].get('management_attachments',[])
+        for member in self.batch.members(lab,key):
+            if member['request'].get('schema_version')!=2:continue
+            host=member['target']['host'];node=member['node'];plan=intent['plans'][host]
+            selected=[a for a in attachments if a['node']==node and a['host']==host]
+            if len(selected)!=1:raise RuntimeOperationError('original VM management selection required')
+            segments=[s for s,n in intent['networks'][host].items() if n['network']==selected[0]['network']]
+            if len(segments)!=1:raise RuntimeOperationError('original infrastructure segment required')
+            segment=segments[0];proof=intent['proofs'][host]['kernel']['proof']
+            names=(plan['vrf'],plan['segments'][segment]['bridge'])
+            connection=dict(plan=plan,context=proof['context'],segment=segment,
+                            resources={name:proof['resources'][name] for name in names})
+            binding=self.batch.binding(member)['vm_binding']
+            self.batch.client(member).vm_management(lab,node,original_binding=binding,connection=connection)

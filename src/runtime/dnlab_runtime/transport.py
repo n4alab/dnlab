@@ -220,6 +220,7 @@ class Handler(BaseHTTPRequestHandler):
                         'template_catalog':vm.templates is not None,
                         'vm_interfaces':vm.interface_bindings is not None,
                         'vm_console':callable(getattr(vm.prepare_start,'console',None)),
+                        'vm_management':callable(getattr(vm.prepare_start,'management',None)),
                         'link_actions':['create','delete','recover'] if vm.local_bridges else [],
                         'link_kinds':['bridge'] if vm.local_bridges else [],
                         'link_endpoint_ownership':'original VM UUID, generation and retained TAP kernel identity',
@@ -253,6 +254,12 @@ class Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return self._reply(404, {"error": "route not found"})
             payload = self._body()
+            if len(parts)==5 and parts[:2]==['v1','nodes'] and parts[4]=='management':
+                vm=getattr(self.server.engine,'vm_application',None)
+                if expected is None or vm is None or set(payload)!={'vm_binding','connection'}:
+                    raise Conflict('VM management requires original journal, VM and infrastructure bindings')
+                return self._reply(200,vm.management(identifier(parts[2],'lab'),identifier(parts[3],'node'),
+                                                     payload['vm_binding'],payload['connection']))
             if path in ('/v1/link-plan','/v1/link-operations') and getattr(self.server.engine,'vm_application',None) is not None and expected is None:
                 raise Conflict('VM links require original journal binding')
             if len(parts)==5 and parts[:2]==['v1','labs'] and parts[3]=='management-barrier' and parts[4] in ('plan','acquire','activate','cancel','release'):

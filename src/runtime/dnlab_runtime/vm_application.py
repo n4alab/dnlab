@@ -158,6 +158,25 @@ class VMApplication:
         if self.templates is None:raise Conflict('VM template catalog is not configured')
         return dict(schema_version=2,journal_id=self.journal.identity,templates=self.templates())
 
+    def management(self, lab, node, binding, connection):
+        from .vm_request import validate_binding
+        validate_binding(binding)
+        with self.journal.vm_execution_lock(dict(lab_id=lab,node_id=node)):
+            current,value=self._committed(lab,node)
+            request=self.journal.get(value['id'],private=True)['payload']
+            from .lab_closure import check
+            check(self.journal,request)
+            if self.journal.db.execute("SELECT 1 FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed')",
+                                       (lab,node)).fetchone():
+                raise Conflict('VM lifecycle operation is pending before management attachment')
+            provider=getattr(self.prepare_start,'management',None)
+            if (current['state'] not in ('running','stopped') or not callable(provider)
+                    or binding!=completed_binding(self.journal,value['id'],request)):
+                raise Conflict('original retained VM management capability required')
+            attachment=provider(value['id'],deepcopy(value['receipt']),deepcopy(connection))
+            return dict(journal_id=self.journal.identity,lab_id=lab,node_id=node,
+                        vm_binding=binding,attachment=attachment)
+
     @property
     def local_bridges(self):
         return self.interface_bindings is not None and callable(getattr(self.prepare_start,'tap_authority',None))
@@ -331,11 +350,23 @@ class VMApplication:
                 or observed['process_record_sha256'] != value['receipt']['process_record_sha256']
                 or observed['state'] not in ('running', 'paused', 'stopped', 'absent')):
             raise Conflict('live VM observation differs from original generation')
+        with self.journal.lock:
+            if self.journal.node(lab,node)!=current:raise Conflict('VM revision changed during observation')
+            rows=self.journal.db.execute("SELECT id FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed')",(lab,node)).fetchall()
+            if len(rows)>1:raise Conflict('ambiguous pending VM operation')
+            operation=None
+            if rows:
+                saved=self.journal.get(rows[0]['id'],private=True);request=validate_request(saved['payload'])
+                if request['expected_revision']!=current['revision'] or request['spec']!=current['spec']:
+                    raise Conflict('pending VM operation differs from committed owner')
+                operation={k:saved[k] for k in ('id','request_id','phase','cancel_requested')}
+                operation['action']=request['action']
         return {'lab_id': lab, 'node_id': node, 'revision': current['revision'],
                 'journal_id': self.journal.identity, 'guest_readiness': 'unknown',
                 'workload_type': 'vm', 'committed_state': current['state'],
                 'observed_state': observed['state'], 'domain_uuid': value['birth']['uuid'],
                 'generation': value['birth']['generation'],
+                'operation':operation,
                 'vm_binding':self.journal.get(value['id'])['vm_binding'],
                 'template_sha256': value['birth']['template_sha256'],
                 'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}

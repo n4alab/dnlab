@@ -1,0 +1,16 @@
+id: 20261231-121548-bind-native-vm-management-and-public-sta
+type: feature
+title: Bind native VM management and public state to original owners
+description: Connect VM management TAPs to the original infrastructure bridge using
+  its existing journal and lock, retain attachments across guest stop, and publish
+  VM template and lifecycle identities without Docker workload fields. Cancel
+  partially completed batches through original ordinary shutdown and removal
+  intents, preserving uncertain allocations for their qualified recovery.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

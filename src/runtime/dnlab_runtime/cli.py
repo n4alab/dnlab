@@ -60,6 +60,8 @@ def parser():
     inspect.add_argument("node_id")
     interfaces=commands.add_parser('interfaces')
     interfaces.add_argument('lab_id');interfaces.add_argument('node_id')
+    management=commands.add_parser('vm-management')
+    management.add_argument('lab_id');management.add_argument('node_id')
     console=commands.add_parser('console')
     console.add_argument('lab_id');console.add_argument('node_id')
     console.add_argument('--original-binding',help='original VM publication JSON; otherwise inspect the selected current VM')
@@ -167,6 +169,8 @@ def main():
             result = client.request("GET", f"/v1/nodes/{args.lab_id}/{args.node_id}")
         elif args.command == 'interfaces':
             result = client.request('GET','/v1/nodes/'+quote(args.lab_id,safe='')+'/'+quote(args.node_id,safe='')+'/interfaces')
+        elif args.command == 'vm-management':
+            result = client.request('POST','/v1/nodes/'+quote(args.lab_id,safe='')+'/'+quote(args.node_id,safe='')+'/management',json.load(sys.stdin))
         elif args.command == "status":
             result = client.request("GET", f"/v1/operations/{args.operation_id}")
         else:

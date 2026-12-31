@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 
-from .custom_runtime import RuntimeClient
+from .custom_runtime import RuntimeClient,validate_vm_binding
 from .runtime_operations import OperationStore,OperationDriver,RuntimeOperationError,digest,encoded,FINAL
 from .runtime_cleanup import operation_directory,make_binding
 from . import runtime_lab_closure as closure,state as state_svc
@@ -26,6 +26,7 @@ def runtime_for(state,node):return owners(state)[node]
 
 
 FIELDS={'backend','journal_id','birth_request_id','stop_request_id','container_id','generation','spec_fingerprint','revision'}
+VM_FIELDS={'workload_type','journal_id','birth_request_id','revision','vm_binding'}
 
 
 def backend(state,node=None):
@@ -33,7 +34,9 @@ def backend(state,node=None):
     mode=state.runtime_mode
     if mode not in ('','legacy','per-vd','custom'):raise NativeOwnershipError('unknown persisted runtime backend')
     if any(bindings) or mode=='custom':
-        if any(not isinstance(b,dict) or set(b)!=FIELDS or b.get('backend')!='custom' for b in bindings):
+        vm=any(isinstance(b,dict) and b.get('workload_type')=='vm' for b in bindings)
+        if any(not isinstance(b,dict) or (set(b)!=VM_FIELDS or b.get('workload_type')!='vm' if vm
+                                        else set(b)!=FIELDS or b.get('backend')!='custom') for b in bindings):
             raise NativeOwnershipError('native lab contains an incomplete or unknown owner binding')
         if node is not None and node not in owners(state):raise NativeOwnershipError('native spawn requires an original qualified deployment intent')
         return 'custom'
@@ -59,6 +62,18 @@ def state_guard(state,directory):
 def source(store,state,node):
     runtime=runtime_for(state,node);b=runtime.runtime_binding
     backend(state,node)
+    if b.get('workload_type')=='vm':
+        validate_vm_binding(b['vm_binding'],journal_id=b['journal_id'])
+        original=store.get(state.lab_name,b['birth_request_id'],private=True)
+        request=original['request'];spec=request.get('spec',{})
+        if (type(b['revision']) is not int or b['revision']<1 or original['node']!=node
+                or original['phase']!='completed' or request.get('schema_version')!=2
+                or request.get('action')!='start' or original['target']['host']!=runtime.host
+                or original['journal_id']!=b['journal_id'] or runtime.kind!='vm' or runtime.container
+                or spec.get('kind')!='vm' or runtime.image!='sha256:'+spec.get('template_sha256','')
+                or original['receipt'].get('vm_binding')!=b['vm_binding']):
+            raise NativeOwnershipError('original VM birth, template, host or binding differs')
+        return original
     if (type(b['generation']) is not int or b['generation']<1 or type(b['revision']) is not int or b['revision']<1
             or not isinstance(b['container_id'],str) or not re.fullmatch(r'[0-9a-f]{64}',b['container_id'])):
         raise NativeOwnershipError('invalid native generation binding')
@@ -79,6 +94,29 @@ def client_for(ssh,original):
 
 def inspect_owned(store,state,node,client):
     original=source(store,state,node);b=runtime_for(state,node).runtime_binding
+    if b.get('workload_type')=='vm':
+        view=client.inspect_vm(state.lab_name,node,original_binding=b['vm_binding'])
+        revision=original['request']['expected_revision']+1
+        records=[store.get(state.lab_name,row[0],private=True) for row in store.db.execute(
+            'SELECT request_id FROM operations WHERE lab=? AND node=? ORDER BY rowid',(state.lab_name,node))]
+        for value in records:
+            request=value['request']
+            if value['request_id']==original['request_id']:continue
+            if (value['phase']=='completed' and request.get('schema_version')==2
+                    and request.get('expected_revision')==revision):
+                if (value['target']!=original['target'] or value['journal_id']!=original['journal_id']
+                        or request.get('binding')!=b['vm_binding'] or request.get('spec')!=original['request']['spec']):
+                    raise NativeOwnershipError('completed VM lifecycle provenance differs')
+                revision+=1
+        if view['revision']!=revision:raise NativeOwnershipError('VM revision lacks original lifecycle receipt')
+        operation=view.get('operation')
+        if operation:
+            matches=[v for v in records if v['operation_id']==operation['id']
+                     and v['target']==original['target'] and v['journal_id']==original['journal_id']
+                     and v['request']['expected_revision']==revision
+                     and v['request']['action']==operation['action']]
+            if len(matches)!=1:raise NativeOwnershipError('pending VM operation lacks original coordinator provenance')
+        return view,original
     view=client.inspect_node(state.lab_name,node);birth=view.get('workload') or {}
     creator=birth.get('creator_operation_id');candidate=original
     if creator!=original['operation_id']:
@@ -139,6 +177,20 @@ def inspect_owned(store,state,node,client):
 
 def projected(runtime,view):
     result=deepcopy(runtime);operation=view.get('operation')
+    if result.kind=='vm':
+        observed=view['observed_state'];committed=view['committed_state']
+        if operation:
+            result.state='error' if operation['phase']=='recovery_required' else {'stop':'stopping','remove':'removing'}.get(operation['action'],'starting')
+        elif (committed,observed) in (('running','running'),('stopped','stopped'),('removed','absent')):
+            result.state=committed
+        elif committed=='running' and observed=='paused':result.state='paused'
+        else:result.state='error'
+        result.last_error='Native VM operation or state requires recovery' if result.state=='error' else ''
+        result.runtime_binding['revision']=view['revision']
+        result.runtime_status={k:deepcopy(view.get(k)) for k in ('journal_id','revision','committed_state',
+            'observed_state','domain_uuid','generation','template_sha256','operation','guest_readiness')}
+        result.runtime_status.update(backend='custom',workload_type='vm',qualified=True)
+        return result
     if operation:
         phase=operation['phase']
         result.state=('error' if phase=='recovery_required' else 'cancelling' if operation.get('cancel_requested')

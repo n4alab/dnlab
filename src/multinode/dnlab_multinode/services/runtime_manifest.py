@@ -28,7 +28,7 @@ def edge_key(a,ia,b,ib):return tuple(sorted(((a,ia),(b,ib))))
 
 
 def compile_vm_initial(topo,plan,*,batch_id,targets,catalogs,nic_identities,
-                       lab_generation=1,management_plan=None):
+                       lab_generation=1,management_plan=None,management_services=None):
     """Compile existing placement into native VM intents and logical links.
 
     NIC identities are supplied by the existing address/identity owner, never
@@ -117,7 +117,17 @@ def compile_vm_initial(topo,plan,*,batch_id,targets,catalogs,nic_identities,
     source=dict(members=members,links=links,management_attachments=management,
                 runtime_journals={host:catalogs[host]['journal_id'] for host in sorted(set(placement.values()))},
                 webui_wishlist=deepcopy(topo.webui_wishlist))
-    if resolved_management is not None:source['management_plan']=resolved_management
+    if resolved_management is not None:
+        from .management_services import compile_services
+        from .config import ConfigError
+        source['management_plan']=resolved_management
+        external=topo.jumphost_net
+        try:
+            source['management_services']=compile_services(resolved_management,{
+                'network':external.network,'bridge':external.bridge,
+                'subnet':external.ipv4_subnet,'gateway':external.ipv4_gw},previous=management_services)
+        except ConfigError as error:
+            raise NativeManifestError(str(error)) from error
     return {**source,'fingerprint':digest(source)}
 
 

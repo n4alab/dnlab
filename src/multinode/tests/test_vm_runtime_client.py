@@ -95,11 +95,11 @@ def test_vm_inspection_requires_original_publication_and_keeps_guest_readiness_u
             'revision': 1, 'committed_state': 'running', 'observed_state': 'paused',
             'domain_uuid': BINDING['domain_uuid'], 'generation': 1,
             'template_sha256': 'b'*64, 'console_endpoint_sha256': 'd'*64, 'guest_readiness': 'unknown'}
-    ssh = SSH([CAPS, view])
+    ssh = SSH([view])
     assert RuntimeClient(ssh).bound_to(JOURNAL).inspect_vm('lab', 'vm', original_binding=BINDING) == view
     for changed in ({'domain_uuid': '87654321-1234-4234-8234-123456789abc'},
                     {'guest_readiness': 'ready'}, {'container_id': 'e'*64}):
-        ssh = SSH([CAPS, {**view, **changed}])
+        ssh = SSH([{**view, **changed}])
         with pytest.raises(CustomRuntimeError, match='original application publication'):
             RuntimeClient(ssh).bound_to(JOURNAL).inspect_vm('lab', 'vm', original_binding=BINDING)
 
@@ -162,3 +162,24 @@ def test_coordinator_stop_retains_exact_original_binding_not_the_stop_operation_
             result=store.observe('lab','vm-stop',receipt)
             assert result['receipt']['vm_binding']==BINDING
     finally:store.close()
+
+
+def test_vm_admission_validates_requested_action_and_relevant_capabilities():
+    assert RuntimeClient(SSH([{**CAPS,'vm_actions':['stop']}])).qualify_node(kind='vm',action='stop')['vm_actions']==['stop']
+    with pytest.raises(CustomRuntimeError,match='VM application protocol'):
+        RuntimeClient(SSH([CAPS])).qualify_node(kind='vm',action='remove')
+    with pytest.raises(CustomRuntimeError,match='interface bindings'):
+        RuntimeClient(SSH([CAPS])).qualify_node(kind='vm',action='start',data_endpoints=True)
+    assert RuntimeClient(SSH([{**CAPS,'vm_interfaces':True}])).qualify_node(kind='vm',action='start',data_endpoints=True)
+    with pytest.raises(CustomRuntimeError,match='coordinated stop'):
+        RuntimeClient(SSH([CAPS])).qualify_node(kind='vm',coordinated_stop=True)
+
+
+def test_vm_management_handoff_uses_original_journal_and_stdin():
+    connection=dict(plan=dict(lab='lab'),context=dict(boot_id='synthetic'),segment='default',resources={})
+    response=dict(journal_id=JOURNAL,lab_id='lab',node_id='vm',vm_binding=BINDING,
+                  attachment=dict(workload_type='vm',phase='stable',connection=connection))
+    ssh=SSH([response]);client=RuntimeClient(ssh).bound_to(JOURNAL)
+    assert client.vm_management('lab','vm',original_binding=BINDING,connection=connection)==response
+    assert ssh.calls[0][0].endswith('vm-management lab vm')
+    assert json.loads(ssh.calls[0][1])==dict(vm_binding=BINDING,connection=connection)

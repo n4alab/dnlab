@@ -147,6 +147,16 @@ class NativeVMStartFactory:
                 and taps.journal is self.journal,'original VM TAP authority required')
         return taps
 
+    def management(self, operation, receipt, connection):
+        require(operation in self.controllers,'original application VM capability unavailable')
+        controller=self.controllers[operation];saved=controller.initial.read(operation)
+        require(saved['phase']=='running' and saved['receipt']==receipt,'original VM management owner differs')
+        request=self.journal.get(operation,private=True)['payload']
+        nics=saved['template']['hardware']['nics']
+        index=next(i for i,nic in enumerate(nics) if nic['id']==request['spec']['management_port'])
+        retained=controller.taps.read(operation)
+        return controller.taps.management(operation,retained['items'][index]['spec']['tap']['name'],connection)
+
     @contextmanager
     def console(self, operation, receipt):
         """Use the original console capability, with one interactive writer."""
@@ -381,6 +391,10 @@ class NativeVMStartFactory:
     def remove(self, operation, request):
         from .vm_application_retirement import StoppedVMRemoval
         creator,instance=self._lifecycle_instance(request,reopen_stopped=True)
+        from .management_authority import assignment
+        management=assignment(self.journal,request['lab_id'],request['node_id'])
+        if management and management.get('phase')!='detached':
+            instance.taps.detach_management(creator)
         def verify():
             require(self.read_context()==self.context and self.verify_scope()==self.scope_sha256,
                     'original application removal context changed')

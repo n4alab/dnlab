@@ -5,11 +5,83 @@ No topology placement or distributed scheduling lives in this local view.
 """
 import ipaddress
 import json
+import os
+import stat
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path
 
 from .manifest import Conflict,canonical,fingerprint
 
 DONE={'completed','cancelled','failed'}
+
+
+@contextmanager
+def infrastructure_bridge(binding, *, inventory, read_context, directory='/var/lib/dnlab/management'):
+    """Use the original management worker's journal and exclusion, not a name.
+
+    Only the selected bridge/VRF identity is refreshed here. The coordinator
+    owns service, firewall and network readiness; attaching one original TAP
+    does not readmit every infrastructure resource or require Docker IPAM.
+    """
+    from .vm_tap_device import context
+    from .vm_template import require
+    require(isinstance(binding,dict) and set(binding)=={'plan','context','segment','resources'},
+            'original infrastructure bridge binding required')
+    plan=binding['plan'];scope=context(binding['context'])
+    require(isinstance(plan,dict) and set(plan)=={'lab','generation','vrf','table','segments'}
+            and binding['segment'] in plan['segments'] and read_context()==scope,
+            'original management plan and namespace required')
+    segment=plan['segments'][binding['segment']];bridge_name=segment['bridge']
+    require(set(binding['resources'])=={bridge_name,plan['vrf']},'selected management resource identities required')
+    root=Path(directory)
+    require(root.resolve()==root.absolute(),'management journal path is a symlink')
+    rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    lockfd=None
+    try:
+        info=os.fstat(rootfd)
+        require(info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'management journal ownership differs')
+        # Linux flock shares this inode with the original worker even through
+        # a read-only host bind mount; no management file write is needed.
+        lockfd=os.open('.lock',os.O_RDONLY|os.O_NOFOLLOW,dir_fd=rootfd)
+        info=os.fstat(lockfd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o600,
+                'management lock ownership differs')
+        fcntl.flock(lockfd,fcntl.LOCK_EX)
+        name=fingerprint(['management-host-v1',plan['lab']])+'.json'
+        fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=rootfd)
+        with os.fdopen(fd) as stream:
+            info=os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o600
+                    and info.st_size<=1024*1024,'management record ownership differs')
+            record=json.load(stream)
+        require(record['plan']==plan and record['context']==scope and record['phase']=='active'
+                and binding['segment'] not in record.get('cleaned_segments',[]),
+                'original active infrastructure generation differs')
+        rows=inventory();selected={}
+        for name,identity in binding['resources'].items():
+            owner=record['resources'].get(name)
+            require(owner and owner['phase']=='active' and owner['identity']==identity,
+                    'original management resource birth differs')
+            matches=[r for r in rows if r['ifname']==name or r['ifindex']==identity['ifindex']]
+            require(len(matches)==1,'management resource missing or replaced')
+            actual=matches[0]
+            observed={k:actual.get(k) for k in ('ifname','ifindex','address','ifalias')}
+            observed['kind']=actual.get('linkinfo',{}).get('info_kind')
+            require(observed==identity and 'UP' in actual.get('flags',[]),
+                    'original management kernel identity changed')
+            selected[name]=actual
+        bridge=selected[bridge_name];vrf=selected[plan['vrf']]
+        require(bridge.get('linkinfo',{}).get('info_kind')=='bridge'
+                and vrf.get('linkinfo',{}).get('info_kind')=='vrf'
+                and vrf['linkinfo'].get('info_data',{}).get('table')==plan['table']
+                and bridge.get('master') in (plan['vrf'],vrf['ifindex']) and read_context()==scope,
+                'original management routing domain differs')
+        yield bridge
+        require(read_context()==scope,'management namespace changed during attachment')
+    finally:
+        if lockfd is not None:os.close(lockfd)
+        os.close(rootfd)
 
 
 def bind_backend(backend,journal):

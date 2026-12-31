@@ -96,7 +96,7 @@ class RuntimeInitialDeployment:
             # read-only observation outside the local admission transaction.
             for host,owner in sorted(original['targets'].items()):
                 client=self.factory(owner['target']).bound_to(owner['journal_id'])
-                caps=client.qualify_node(inspection=True)
+                caps=client.qualify_node(kind='vm' if all(m['request'].get('schema_version')==2 for m in members) else 'linux',inspection=True)
                 if caps.get('journal_id')!=owner['journal_id']:
                     raise RuntimeOperationError('management parent runtime journal changed')
 
@@ -141,6 +141,7 @@ class RuntimeInitialDeployment:
             compilation=json.loads(encoded(compilation))
             if (not isinstance(compilation,dict) or set(compilation) not in ({'members','links','management_attachments','runtime_journals','webui_wishlist','fingerprint'},
                         {'members','links','management_attachments','runtime_journals','webui_wishlist','management_plan','fingerprint'},
+                        {'members','links','management_attachments','runtime_journals','webui_wishlist','management_plan','management_services','fingerprint'},
                         {'members','links','image_resolutions','webui_wishlist','webui_allocations','fingerprint'},
                         {'members','links','image_resolutions','webui_wishlist','webui_allocations','management_plan','fingerprint'},
                         {'members','links','image_resolutions','webui_wishlist','webui_allocations','management_plan','management_services','fingerprint'})
@@ -275,7 +276,9 @@ class RuntimeInitialDeployment:
                 self.store.sync_directory();values=self.observe(lab,key)
                 self.management_usage.ensure(lab,key)
                 active=[v for v in values if v['phase']!='completed']
-                if not active:return self.phase(lab,key,'completed')
+                if not active:
+                    self.management_usage.attach(lab,key)
+                    return self.phase(lab,key,'completed')
                 self.phase(lab,key,'applying')
                 # HTTP acceptance dispatches per-VD native execution. Submit
                 # independent VMs before waiting for any guest to finish boot;
@@ -285,6 +288,7 @@ class RuntimeInitialDeployment:
                     result=self.driver.advance(lab,value['request_id'])
                     if result['phase'] in ('failed','cancelled','recovery_required'):raise RuntimeOperationError('initial deployment child requires recovery or cancellation')
                 if all(v['phase']=='completed' for v in self.observe(lab,key)):
+                    self.management_usage.attach(lab,key)
                     return self.phase(lab,key,'completed')
                 return self.get(lab,key)
             except Exception as error:
@@ -303,17 +307,19 @@ class RuntimeInitialDeployment:
         with self.store.executing(lab,'initial-deployment:all'):
             if self.get(lab,key)['phase']=='cancelled':return self.get(lab,key)
             values=self.members(lab,key)
-            if any(v['request'].get('schema_version')==2 for v in values):
-                raise RuntimeOperationError('VM batch cancellation requires the original node shutdown/removal operations; no implicit force or container fallback')
             with self.store.transaction():
                 self.store.db.execute("UPDATE initial_batches SET cancel_requested=1,phase='cancelling' WHERE lab=? AND request_id=?",(lab,key))
-                for v in values:self.store.db.execute('UPDATE operations SET cancel_requested=1 WHERE lab=? AND request_id=?',(lab,v['request_id']))
+                for v in values:
+                    if v['phase'] not in ('completed','cancelled','failed'):
+                        self.store.db.execute('UPDATE operations SET cancel_requested=1 WHERE lab=? AND request_id=?',(lab,v['request_id']))
             return self.get(lab,key)
 
     def cancel_advance(self,lab,key):
         try:
             self.check_saved_parent(lab,key,observe=True)
             self.store.sync_directory();stops=[]
+            if all(v['request'].get('schema_version')==2 for v in self.members(lab,key)):
+                return self.cancel_vm_advance(lab,key)
             for v in self.members(lab,key):
                 if v['phase']!='completed':
                     self.driver.advance(lab,v['request_id']);v=self.store.get(lab,v['request_id'],private=True)
@@ -343,6 +349,51 @@ class RuntimeInitialDeployment:
             return self.phase(lab,key,'cancelled')
         except Exception as error:
             self.phase(lab,key,'recovery_required','initial deployment cancellation incomplete ('+type(error).__name__+')');raise
+
+    def cancel_vm_advance(self,lab,key):
+        """Use ordinary original stop/remove intents for completed VM children.
+
+        An uncertain allocation remains with its original native controller;
+        cancellation cannot turn it into a completed birth or a forced stop.
+        """
+        from dnlab_multinode.services.custom_runtime import validate_vm_binding
+        pending=False;uncertain=False
+        for original in self.members(lab,key):
+            if original['phase']=='recovery_required' and original['operation_id']:
+                # Observe only the original operation. A separately reconciled
+                # native outcome can advance; this never sends reconcile/start.
+                receipt=self.client(original).node_operation(original['operation_id'])
+                self.store.observe(lab,original['request_id'],receipt)
+                original=self.store.get(lab,original['request_id'],private=True)
+            if original['phase'] not in ('completed','cancelled','failed','recovery_required'):
+                self.driver.advance(lab,original['request_id'])
+                original=self.store.get(lab,original['request_id'],private=True)
+            if original['phase']=='cancelled':continue
+            if original['phase'] in ('failed','recovery_required'):uncertain=True;continue
+            if original['phase']!='completed':pending=True;continue
+            binding=original['receipt'].get('vm_binding')
+            validate_vm_binding(binding,journal_id=original['journal_id'],operation_id=original['operation_id'],
+                                template_sha256=original['request']['spec']['template_sha256'])
+            for offset,action in enumerate(('stop','remove'),1):
+                request={**original['request'],'action':action,'binding':binding,
+                         'expected_revision':original['request']['expected_revision']+offset,
+                         'request_id':'initial-'+action+'-'+digest({'batch':key,'node':original['node']})[:40]}
+                request_id=request['request_id']
+                if not self.store.contains(lab,request_id):self.driver.prepare(request,original['target'])
+                saved=self.store.get(lab,request_id,private=True)
+                if (saved['request']!=request or saved['target']!=original['target']
+                        or saved['journal_id']!=original['journal_id']):
+                    raise RuntimeOperationError('original VM cancellation lifecycle intent differs')
+                result=self.driver.advance(lab,request_id)
+                if result['phase']=='recovery_required':uncertain=True;break
+                if result['phase']!='completed':pending=True;break
+            else:
+                view=self.client(original).inspect_vm(lab,original['node'],original_binding=binding)
+                if (view.get('committed_state')!='removed' or view.get('observed_state')!='absent'
+                        or view.get('revision')!=original['request']['expected_revision']+3 or view.get('operation')):
+                    raise RuntimeOperationError('original VM removal is not verified')
+        if uncertain:raise RuntimeOperationError('VM cancellation requires original-controller recovery; no force sent')
+        return self.get(lab,key) if pending else self.phase(lab,key,'cancelled')
 
     def bindings(self,lab,key):
         if self.get(lab,key)['phase']!='completed':raise RuntimeOperationError('initial deployment is not complete')

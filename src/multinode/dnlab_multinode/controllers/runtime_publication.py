@@ -45,10 +45,20 @@ def candidate(batch, lab, key, state):
     result = deepcopy(state)
     for member in members:
         node = member['node']; spec = member['request']['spec']
+        vm = member['request'].get('schema_version') == 2
+        if vm:
+            assignments = [a for a in compilation['management_attachments']
+                           if a['node'] == node and a['host'] == member['target']['host']
+                           and a['port'] == spec['management_port']]
+            if len(assignments) != 1:
+                raise RuntimeOperationError('original VM management publication required')
+            management = assignments[0]
+        else:
+            management = spec.get('management', {})
         published = NodeRuntimeState(
-            node=node, host=member['target']['host'], container=spec['container_name'],
-            kind=spec['kind'], image=spec['image'],
-            mgmt_ipv4=spec.get('management', {}).get('ipv4', ''),
+            node=node, host=member['target']['host'], container='' if vm else spec['container_name'],
+            kind=spec['kind'], image='sha256:'+spec['template_sha256'] if vm else spec['image'],
+            mgmt_ipv4=management.get('ipv4', ''),
             runtime_binding=bindings[node], state='running',
         )
         prior = state.node_runtime.get(node)

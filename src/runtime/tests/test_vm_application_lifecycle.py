@@ -196,3 +196,46 @@ def test_factory_close_releases_witnesses_without_inventing_a_process_close_api(
     factory.processes={'original':application.native.process};factory.observers={'original':object()}
     factory.close()
     assert closed==[True] and not factory.processes and not factory.observers
+
+
+def test_vm_stop_keeps_management_attachment_authority_unchanged(application):
+    from dnlab_runtime.management_authority import put,assignment
+    e=application;lab=e.birth['lab_id'];node=e.birth['node_id']
+    owner=dict(workload_type='vm',phase='stable',tap=dict(original='retained'),connection=dict(original='infrastructure'))
+    with e.journal.transaction():put(e.journal,lab,node,owner)
+    operation=e.journal.submit(e.request)
+    assert e.app.execute(operation['id'])['phase']=='completed'
+    assert assignment(e.journal,lab,node)==owner
+
+
+def test_vm_management_endpoint_requires_original_binding_and_rejects_pending_lifecycle(application,tmp_path):
+    import threading
+    from dnlab_runtime.backend import Backend
+    from dnlab_runtime.engine import Engine
+    from dnlab_runtime.transport import Client,Server
+    from fakes import FakeDocker,FakeLinux
+    e=application;calls=[];binding=e.request['binding'];connection=dict(original='infrastructure')
+    def attach(operation,receipt,selected):
+        assert operation==e.birth['creator_operation_id'] and receipt['birth']==e.birth and selected==connection
+        calls.append(operation)
+        return dict(workload_type='vm',phase='stable',connection=selected)
+    e.app.prepare_start.management=attach
+    server=Server(str(tmp_path/'management-api'),Engine(e.journal,Backend(FakeDocker(),FakeLinux()),vm_application=e.app))
+    thread=threading.Thread(target=server.serve_forever,kwargs=dict(poll_interval=.01));thread.start()
+    endpoint='/v1/nodes/'+e.birth['lab_id']+'/'+e.birth['node_id']+'/management'
+    payload=dict(vm_binding=binding,connection=connection)
+    try:
+        client=Client(str(tmp_path/'management-api'),expected_journal_id=e.journal.identity)
+        assert client.request('GET','/v1/capabilities')['vm_management'] is True
+        with pytest.raises(RuntimeErrorBase,match='original journal'):
+            Client(str(tmp_path/'management-api')).request('POST',endpoint,payload)
+        assert not calls
+        assert client.request('POST',endpoint,payload)['attachment']['phase']=='stable'
+        assert len(calls)==1
+        with pytest.raises(RuntimeErrorBase,match='original retained'):
+            client.request('POST',endpoint,{**payload,'vm_binding':{**binding,'generation':2}})
+        e.journal.submit(e.request)
+        with pytest.raises(RuntimeErrorBase,match='lifecycle operation is pending'):
+            client.request('POST',endpoint,payload)
+        assert len(calls)==1
+    finally:server.shutdown();thread.join(5);server.server_close()

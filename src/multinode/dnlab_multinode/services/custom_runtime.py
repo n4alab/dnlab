@@ -67,14 +67,14 @@ class RuntimeClient:
         return command
 
     def invoke(self, action, *args, payload=None):
-        if action not in ('interfaces','templates','management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
+        if action not in ('vm-management','interfaces','templates','management-plan','management-acquire','management-activate','management-cancel','management-release','capabilities','lab-close','lab-finish','lab-reopen','inspect','link-plan','link-submit','link-status','link-cancel','link-inspect',
                           'plan','submit','status','cancel','reconcile','request-status','cancel-request','stop-stage'):
             raise CustomRuntimeError('unsupported runtime invocation')
         command = shlex.join([*self.prefix(),action,*args])
         stdin_payload=None
         if payload is not None:
             encoded = json.dumps(payload,sort_keys=True,separators=(',',':'),allow_nan=False)
-            if action in ('management-plan','management-acquire','management-activate','management-cancel','management-release','plan','submit','cancel-request','request-status','stop-stage','lab-close','lab-finish','lab-reopen') or action in ('link-plan','link-submit') and callable(getattr(self.ssh,'run_input',None)):
+            if action in ('vm-management','management-plan','management-acquire','management-activate','management-cancel','management-release','plan','submit','cancel-request','request-status','stop-stage','lab-close','lab-finish','lab-reopen') or action in ('link-plan','link-submit') and callable(getattr(self.ssh,'run_input',None)):
                 stdin_payload=encoded
             else:command = "printf '%s' " + shlex.quote(encoded) + ' | ' + command
         if stdin_payload is not None:
@@ -138,9 +138,18 @@ class RuntimeClient:
             raise CustomRuntimeError('runtime lab closure receipt differs')
         return value
 
-    def qualify_node(self, *, kind='linux', request_controls=False, coordinated_stop=False, inspection=False, cleanup=False, management_identity=False, data_endpoints=False, resource_preflight=False, initial_deployment=False, management_mac=False):
+    def qualify_node(self, *, kind='linux', action=None, request_controls=False, coordinated_stop=False, inspection=False, cleanup=False, management_identity=False, data_endpoints=False, resource_preflight=False, initial_deployment=False, management_mac=False):
         if kind == 'vm':
-            return self.qualify_vm()
+            value = self.qualify_vm(action)
+            if coordinated_stop:
+                raise CustomRuntimeError('container coordinated stop protocol is unavailable for VMs')
+            if request_controls and value.get('request_content_check') is not True:
+                raise CustomRuntimeError('runtime lacks original VM request lookup')
+            if cleanup and 'remove' not in value['vm_actions']:
+                raise CustomRuntimeError('runtime lacks original VM removal')
+            if (management_identity or data_endpoints or management_mac) and value.get('vm_interfaces') is not True:
+                raise CustomRuntimeError('runtime lacks authenticated VM interface bindings')
+            return value
         value=self.invoke('capabilities')
         if (type(value.get('schema_version')) is not int or value['schema_version']!=1
                 or not isinstance(value.get('actions'),list) or not all(isinstance(x,str) for x in value['actions'])
@@ -173,14 +182,14 @@ class RuntimeClient:
             raise CustomRuntimeError('runtime lacks consistent node inspection')
         return value
 
-    def qualify_vm(self,action='start'):
+    def qualify_vm(self,action=None):
         value=self.invoke('capabilities')
         actions=value.get('vm_actions')
         if (type(value.get('schema_version')) is not int or value['schema_version']!=2
                 or type(value.get('vm_request_schema')) is not int or value['vm_request_schema']!=2
                 or not isinstance(actions,list) or any(type(a) is not str for a in actions)
                 or len(set(actions))!=len(actions) or not set(actions)<={'start','stop','remove'}
-                or 'start' not in actions or action not in actions or value.get('persistent_operations') is not True
+                or not actions or action is not None and action not in actions or value.get('persistent_operations') is not True
                 or not isinstance(value.get('journal_id'),str)
                 or not re.fullmatch('[0-9a-f]{32}',value['journal_id'])
                 or self.expected_journal_id is not None and value['journal_id']!=self.expected_journal_id):
@@ -242,7 +251,6 @@ class RuntimeClient:
 
     def inspect_vm(self,lab,node,*,original_binding):
         validate_vm_binding(original_binding,journal_id=self.expected_journal_id)
-        self.qualify_vm()
         value=self.invoke('inspect',lab,node)
         if (value.get('lab_id')!=lab or value.get('node_id')!=node or value.get('workload_type')!='vm'
                 or value.get('journal_id')!=self.expected_journal_id
@@ -283,6 +291,17 @@ class RuntimeClient:
                     or not isinstance(port['proof_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',port['proof_sha256'])):
                 raise CustomRuntimeError('complete distinct VM endpoint identities required')
             ports.add(port['id']);names.add(port['host_interface']);indices.add(port['ifindex'])
+        return value
+
+    def vm_management(self,lab,node,*,original_binding,connection):
+        validate_vm_binding(original_binding,journal_id=self.expected_journal_id)
+        value=self.invoke('vm-management',lab,node,payload=dict(vm_binding=original_binding,connection=connection))
+        owner=value.get('attachment') or {}
+        if (value.get('journal_id')!=self.expected_journal_id or value.get('lab_id')!=lab
+                or value.get('node_id')!=node or value.get('vm_binding')!=original_binding
+                or owner.get('workload_type')!='vm' or owner.get('phase')!='stable'
+                or owner.get('connection')!=connection):
+            raise CustomRuntimeError('original VM management attachment acknowledgement differs')
         return value
 
     def inspect_node(self,lab,node):

@@ -447,6 +447,68 @@ class PersistentVMTaps(VMTaps):
                     proof_sha256=fingerprint(item['proof']))
 
     def _bridge_masters(self, value, item):
+        from .management_authority import assignment,infrastructure_bridge
+        local=self._local_bridge_masters(value,item)
+        owner=assignment(self.journal,value['birth']['lab_id'],value['birth']['node_id'])
+        if not owner or owner.get('workload_type')!='vm' or owner['tap']['proof_sha256']!=fingerprint(item['proof']):
+            return local
+        require(local is None and owner['tap']==self._bridge_port(value,item)
+                and owner['connection']['context']==value['context'],
+                'original VM management TAP ownership differs')
+        if owner['phase']=='detached':return (None,)
+        require(owner['phase'] in ('pending','stable','detaching'),'invalid VM management attachment phase')
+        with infrastructure_bridge(owner['connection'],inventory=self.kernel.inventory,read_context=self.read_context,
+                                   directory=getattr(self,'management_directory','/var/lib/dnlab/management')) as bridge:
+            masters=(bridge['ifname'],bridge['ifindex'])
+            return (None,*masters) if owner['phase']!='stable' else masters
+
+    def management(self, operation, interface_name, binding, *, detach=False):
+        """Attach/detach one original management port using existing authorities.
+
+        The existing assignment row is the durable intent. Lost kernel ACKs
+        are reconciled by observing this same TAP and bridge, never by creating
+        or adopting another endpoint. Infrastructure uses its original lock.
+        """
+        from .management_authority import assignment,put,infrastructure_bridge
+        value=self.read(operation);self._local(value)
+        require(value['phase']=='retained' and binding['plan']['lab']==value['birth']['lab_id']
+                and binding['context']==value['context'],'original lab management generation required')
+        matches=[item for item in value['items'] if item['spec']['tap']['name']==interface_name]
+        require(len(matches)==1,'original retained VM management port required')
+        item=matches[0];lab=value['birth']['lab_id'];node=value['birth']['node_id']
+        owner=dict(workload_type='vm',tap=self._bridge_port(value,item),connection=deepcopy(binding))
+        saved=assignment(self.journal,lab,node)
+        require(saved is None or {k:v for k,v in saved.items() if k!='phase'}==owner,
+                'VM management assignment already belongs to another original port or bridge')
+        require(saved is None or saved['phase'] in ('pending','stable','detaching','detached'),
+                'original VM management assignment phase differs')
+        require(not detach or saved is not None,'original management attachment required before detach')
+        require(self._local_bridge_masters(value,item) is None,'VM management port is reserved by a data bridge')
+        with infrastructure_bridge(binding,inventory=self.kernel.inventory,read_context=self.read_context,
+                                   directory=getattr(self,'management_directory','/var/lib/dnlab/management')) as bridge:
+            phase='detaching' if detach else 'pending'
+            allowed=(None,bridge['ifname'],bridge['ifindex']) if saved and saved['phase']!='detached' else (None,)
+            self.kernel.observe(item['spec']['tap'],value['context'],item['proof'],masters=allowed)
+            with self.journal.transaction():put(self.journal,lab,node,{**owner,'phase':phase})
+            target=(None,) if detach else (bridge['ifname'],bridge['ifindex'])
+            actual=self.kernel._link(item['spec']['tap'],value['context'])
+            if actual.get('master') not in target:
+                self.kernel.set_master(item['spec']['tap'],value['context'],item['proof'],0 if detach else bridge['ifindex'])
+            self.kernel.observe(item['spec']['tap'],value['context'],item['proof'],masters=target)
+            self._local(value)
+            with self.journal.transaction():put(self.journal,lab,node,{**owner,'phase':'detached' if detach else 'stable'})
+        return assignment(self.journal,lab,node)
+
+    def detach_management(self, operation):
+        from .management_authority import assignment
+        value=self.read(operation);saved=assignment(self.journal,value['birth']['lab_id'],value['birth']['node_id'])
+        if not saved:return None
+        require(saved.get('workload_type')=='vm','original VM management assignment required')
+        matches=[item for item in value['items'] if self._bridge_port(value,item)==saved['tap']]
+        require(len(matches)==1,'original VM management TAP missing')
+        return self.management(operation,matches[0]['spec']['tap']['name'],saved['connection'],detach=True)
+
+    def _local_bridge_masters(self, value, item):
         """Resolve only the journalled bridge of this exact retained port."""
         if self.journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='local_bridges'").fetchone() is None:
             return None

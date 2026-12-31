@@ -333,6 +333,10 @@ class Journal:
                 self.db.execute("UPDATE operations SET error=? WHERE id=?", ("cancellation arrived after process exit; stop completed", operation_id))
             from .management_authority import assignment,put
             management=assignment(self,operation['lab'],operation['node'])
+            if management and management.get('workload_type')=='vm':
+                # The persistent VM TAP remains attached while its guest is
+                # stopped. Container restart bookkeeping does not own it.
+                management=None
             if management:
                 candidate=management.pop('restart',None)
                 if candidate and state=='running':

@@ -229,7 +229,7 @@ class OperationDriver:
     def preflight(self,request,target):
         plan=None
         client=self.client_factory(target)
-        caps=client.qualify_node(kind=request.get('spec',{}).get('kind','linux'),request_controls=True,coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start')
+        caps=client.qualify_node(kind='vm' if request.get('schema_version')==2 else request.get('spec',{}).get('kind','linux'),action=request.get('action'),request_controls=True,coordinated_stop=request.get('stop_mode')=='coordinated',management_identity=bool(request.get('spec',{}).get('management')),data_endpoints=bool(request.get('spec',{}).get('endpoints')),resource_preflight=request.get('action')=='start')
         client=client.bound_to(caps.get('journal_id'))
         if self.store.contains(request['lab_id'],request['request_id']):
             original=self.store.get(request['lab_id'],request['request_id'],private=True)['request']
@@ -269,8 +269,12 @@ class OperationDriver:
             self.store.sync_directory()
             client=self.client_factory(current['target']).bound_to(current['journal_id'])
             try:
-                caps=client.qualify_node(kind=current['request'].get('spec',{}).get('kind','linux'),request_controls=True,management_identity=bool(current['request'].get('spec',{}).get('management')),data_endpoints=bool(current['request'].get('spec',{}).get('endpoints')),resource_preflight=current['request'].get('action')=='start')
-                if caps.get('journal_id')!=current['journal_id']:raise RuntimeOperationError('runtime journal identity changed')
+                # An accepted VM operation is observed through its original
+                # journal-bound endpoint. Submission still validates the
+                # requested action; polling does not repeat admission.
+                if current['request'].get('schema_version')!=2:
+                    caps=client.qualify_node(kind=current['request'].get('spec',{}).get('kind','linux'),request_controls=True,management_identity=bool(current['request'].get('spec',{}).get('management')),data_endpoints=bool(current['request'].get('spec',{}).get('endpoints')),resource_preflight=current['request'].get('action')=='start')
+                    if caps.get('journal_id')!=current['journal_id']:raise RuntimeOperationError('runtime journal identity changed')
                 if current['native_force_requested'] and not current['receipt'].get('shutdown_verified'):
                     receipt=client.node_operation(current['operation_id'])
                     if receipt['phase']=='recovery_required':receipt=client.node_operation(current['operation_id'],action='reconcile',force=True)

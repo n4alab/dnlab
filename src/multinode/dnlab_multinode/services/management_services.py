@@ -43,7 +43,14 @@ def compile_services(model, external, *, previous=None):
             if cfg['ipv6_subnet']: inputs.update({'ipv6-subnet':cfg['ipv6_subnet'], 'ipv6-gw':cfg['ipv6_gw']})
             normalized = configured_segment(lab, segment, inputs)
             if not cfg['ipv6_subnet']: normalized.ipv6_subnet = ''; normalized.ipv6_gw = ''
-            if asdict(normalized) != cfg: raise SegmentError('service segment metadata differs from resolved network')
+            expected = asdict(normalized)
+            # The normal parser retains the configured IPv6 spelling (for
+            # example 3fff:172:20:0::/64). Compare address semantics without
+            # rewriting the original ledger or relaxing names/ownership.
+            observed = deepcopy(cfg)
+            for key, parse in (('ipv6_subnet', ipaddress.IPv6Network), ('ipv6_gw', ipaddress.IPv6Address)):
+                if observed.get(key): observed[key] = str(parse(observed[key]))
+            if expected != observed: raise SegmentError('service segment metadata differs from resolved network')
             for subnet in (ipaddress.ip_network(value) for value in (cfg['ipv4_subnet'],cfg['ipv6_subnet']) if value):
                 if any(old.version == subnet.version and old.overlaps(subnet) for old in subnets):
                     raise SegmentError('service management subnets overlap')
