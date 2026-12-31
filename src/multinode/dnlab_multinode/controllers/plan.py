@@ -97,8 +97,15 @@ class PlanController:
         # Phase 2-5: Need SSH connections
         clients = create_clients(self.topo.all_hosts)
         try:
-            for client in clients.values():
-                client.connect()
+            for host,client in list(clients.items()):
+                try:client.connect()
+                except Exception as error:
+                    if not vm:raise
+                    # Availability belongs to placement. An offline worker
+                    # neither requires power-on nor authorizes another backend.
+                    log.warning('VM placement excludes unreachable host %s (%s)',host,type(error).__name__)
+                    client.close();clients.pop(host)
+            if vm and not clients:raise PlanError('No reachable host is available for native VM placement')
 
             # Check image alignment
             unique_images = set(images.values())

@@ -1,0 +1,14 @@
+id: 20261231-175747-keep-offline-workers-out-of-native-vm-pl
+type: bugfix
+title: Keep offline workers out of native VM placement
+description: Schedule native VM workloads from reachable hosts with authenticated
+  template catalogs without requiring powered-off workers or falling back to container
+  workloads.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

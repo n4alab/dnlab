@@ -115,20 +115,23 @@ def test_host_eligibility_is_complete_and_cannot_be_bypassed_by_sticky_placement
         host_factory({'master':(8,4096)}),eligible_hosts={'R1':{'master'}})
 
 
-def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,catalog,host_factory,monkeypatch):
+@pytest.mark.parametrize('offline',[None,'worker1','all'])
+def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,catalog,host_factory,monkeypatch,offline):
     from dnlab_multinode.controllers import plan as module
     from dnlab_multinode.services import custom_runtime
     vm_topology.mgmt.ipv4_subnet='192.0.2.0/24';vm_topology.mgmt.ipv4_gw='192.0.2.1'
     vm_topology.mgmt.ipv6_subnet='2001:db8:20::/64';vm_topology.mgmt.ipv6_gw='2001:db8:20::1'
     class SSHHost:
-        def __init__(self):self.connected=False;self.closed=False
-        def connect(self):self.connected=True
+        def __init__(self,host):self.host=host;self.connected=False;self.closed=False
+        def connect(self):
+            if offline in (self.host,'all'):raise OSError('synthetic host powered off')
+            self.connected=True
         def close(self):self.closed=True
-    clients={host:SSHHost() for host in vm_topology.all_hosts}
+    clients={host:SSHHost(host) for host in vm_topology.all_hosts};original_clients=dict(clients)
     monkeypatch.setattr(module,'parse_topology',lambda *a,**k:vm_topology)
     monkeypatch.setattr(module.state_svc,'load_state',lambda *a:None)
     monkeypatch.setattr(module,'create_clients',lambda hosts:clients)
-    monkeypatch.setattr(module,'gather_host_resources',lambda c:host_factory({'master':(8,4096),'worker1':(8,4096)}))
+    monkeypatch.setattr(module,'gather_host_resources',lambda c:host_factory({host:(8,4096) for host in c}))
     monkeypatch.setattr(module,'load_placement_preferences',lambda *a:{})
     def forbidden(*a,**k):raise AssertionError('Docker image fallback attempted')
     monkeypatch.setattr(module,'extract_resources',forbidden)
@@ -140,11 +143,16 @@ def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,cat
             return catalog if self.ssh is clients['master'] else {**catalog,'journal_id':'e'*32,'templates':[]}
     monkeypatch.setattr(custom_runtime,'RuntimeClient',Runtime)
     planner=module.PlanController('/synthetic/lab.yml')
+    if offline=='all':
+        with pytest.raises(module.PlanError,match='No reachable host'):planner.run()
+        assert all(c.closed for c in original_clients.values())
+        return
     plan=planner.run()
     assert plan.assignments['master'].vd_names==['R1','R2']
     assert planner.vd_resources['R1'].cpu==2 and planner.vd_resources['R1'].ram_mb==256
     assert planner.runtime_targets['master']['container_name'] is None
-    assert all(c.closed for c in clients.values())
+    assert all(c.closed for c in original_clients.values())
+    if offline=='worker1':assert set(planner.vm_catalogs)==set(plan.assignments)=={'master'}
 
 
 def test_catalog_browsing_connects_only_requested_inventory_host(catalog,monkeypatch):
