@@ -1,0 +1,13 @@
+id: 20261231-121548-detach-native-gui-consoles-without-telne
+type: bugfix
+title: Detach native GUI consoles without telnet input
+description: Use a new subprocess session and the native console escape on browser
+  detach, preserving the guest and avoiding telnet quit text on its serial input.
+components:
+- gui
+audience:
+- user
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

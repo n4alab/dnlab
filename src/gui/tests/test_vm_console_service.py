@@ -53,3 +53,17 @@ def test_vm_console_controller_never_constructs_legacy_container_dispatch(monkey
     monkeypatch.setattr(controller._console,'attach_native',attach)
     asyncio.run(controller.open_console(object(),SimpleNamespace(netname='lab'),'vm'))
     assert calls==[value]
+
+
+def test_native_detach_never_injects_telnet_quit_into_guest(monkeypatch):
+    writes=[]
+    async def wait():return 0
+    process=SimpleNamespace(returncode=None,wait=wait)
+    monkeypatch.setattr('app.services.console_service.os.write',lambda fd,data:writes.append(data))
+    asyncio.run(ConsoleService._graceful_telnet_close(123,process,['ssh','native-console','lab-telnet'],native=True))
+    assert writes==[b'\x1d']
+
+
+def test_disconnected_ssh_does_not_send_any_guest_bytes(monkeypatch):
+    monkeypatch.setattr('app.services.console_service.os.write',lambda *args:pytest.fail('input after SSH exit'))
+    asyncio.run(ConsoleService._graceful_telnet_close(123,SimpleNamespace(returncode=255),['ssh','native'],native=True))

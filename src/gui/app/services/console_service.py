@@ -78,7 +78,7 @@ class ConsoleService:
         cmd=['ssh','-tt','-o','BatchMode=yes','-o','StrictHostKeyChecking=accept-new',
              '-o','ServerAliveInterval=30','-i',settings.GUI_SSH_KEY,
              relay['ssh_user']+'@'+relay['ssh_host'],shlex.join(remote)]
-        await self._run_session(websocket,cmd)
+        await self._run_session(websocket,cmd,native=True)
 
     async def attach_relay(
         self,
@@ -260,6 +260,7 @@ class ConsoleService:
         cmd: list[str],
         *,
         cleanup: dict | None = None,
+        native: bool = False,
     ) -> tuple[int, int]:
         """Spawn ``cmd`` in a PTY and bridge it to the WebSocket.
 
@@ -276,7 +277,7 @@ class ConsoleService:
                 stdout=slave_fd,
                 stderr=slave_fd,
                 close_fds=True,
-                preexec_fn=os.setsid,
+                start_new_session=True,
             )
         except Exception as exc:
             log.error("Console spawn failed for %s: %s", cmd[0], exc)
@@ -291,7 +292,7 @@ class ConsoleService:
             bytes_forwarded = await self._bridge(websocket, master_fd, proc)
         finally:
             log.info("Console detach: pid=%d rc=%s", proc.pid, proc.returncode)
-            await self._graceful_telnet_close(master_fd, proc, cmd)
+            await self._graceful_telnet_close(master_fd, proc, cmd, native=native)
             self._kill_process(proc)
             if cleanup:
                 await self._cleanup_remote_telnet(cleanup)
@@ -330,15 +331,18 @@ class ConsoleService:
         master_fd: int,
         proc: asyncio.subprocess.Process,
         cmd: list[str],
+        *, native: bool = False,
     ) -> None:
         """Ask telnet sessions to exit before killing the PTY process group."""
         if proc.returncode is not None:
             return
         joined = " ".join(cmd)
-        if "telnet" not in joined:
+        if not native and "telnet" not in joined:
             return
         try:
-            os.write(master_fd, b"\x1dquit\r")
+            # Native CLI consumes Ctrl+] itself. Never send telnet's textual
+            # quit command to the guest, even if a lab/node contains 'telnet'.
+            os.write(master_fd, b"\x1d" if native else b"\x1dquit\r")
         except OSError:
             return
         try:
