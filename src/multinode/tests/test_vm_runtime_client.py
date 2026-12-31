@@ -94,7 +94,7 @@ def test_vm_inspection_requires_original_publication_and_keeps_guest_readiness_u
     view = {'lab_id': 'lab', 'node_id': 'vm', 'workload_type': 'vm', 'journal_id': JOURNAL,
             'revision': 1, 'committed_state': 'running', 'observed_state': 'paused',
             'domain_uuid': BINDING['domain_uuid'], 'generation': 1,
-            'template_sha256': 'b'*64, 'console_endpoint_sha256': 'd'*64, 'guest_readiness': 'unknown'}
+            'template_sha256': 'b'*64, 'console_endpoint_sha256': 'd'*64, 'guest_readiness': 'unknown', 'vm_binding': BINDING}
     ssh = SSH([view])
     assert RuntimeClient(ssh).bound_to(JOURNAL).inspect_vm('lab', 'vm', original_binding=BINDING) == view
     for changed in ({'domain_uuid': '87654321-1234-4234-8234-123456789abc'},

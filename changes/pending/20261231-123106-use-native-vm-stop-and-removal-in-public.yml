@@ -1,0 +1,14 @@
+id: 20261231-123106-use-native-vm-stop-and-removal-in-public
+type: feature
+title: Use native VM stop and removal in public lifecycle
+description: Track public VM stop and removal with the existing durable coordinator
+  requests and original VM bindings. Merge node state under a short publication lock
+  while independent VDs use their existing per-node execution gates.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

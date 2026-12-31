@@ -258,6 +258,7 @@ class RuntimeClient:
                 or value.get('committed_state') not in ('running','stopped','removed')
                 or value.get('observed_state') not in ('running','paused','stopped','absent')
                 or value.get('guest_readiness')!='unknown' or 'container_id' in value
+                or value.get('vm_binding')!=original_binding
                 or any(value.get(key)!=original_binding[key]
                        for key in ('domain_uuid','generation','template_sha256','console_endpoint_sha256'))):
             raise CustomRuntimeError('VM inspection differs from original application publication')

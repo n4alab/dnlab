@@ -184,14 +184,14 @@ class OperationStore:
         return self.get(lab,key)
 
     @contextmanager
-    def executing(self,lab,key):
+    def executing(self,lab,key,*,wait=False):
         path=self.directory/('op-'+digest({'lab':lab,'key':key})+'.lock')
         fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
                 raise RuntimeOperationError('coordinator operation lock ownership differs')
-            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try:fcntl.flock(fd,fcntl.LOCK_EX|(0 if wait else fcntl.LOCK_NB))
             except BlockingIOError:raise RuntimeOperationError('coordinator operation already executing') from None
             yield
         finally:os.close(fd)

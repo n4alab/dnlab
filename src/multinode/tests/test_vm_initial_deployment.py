@@ -29,7 +29,7 @@ class VMClient:
         return deepcopy(receipt)
     def node_operation(self,operation):return deepcopy(next(v for v in self.remote.values() if v['id']==operation))
     def inspect_vm(self,lab,node,*,original_binding):
-        return dict(lab_id=lab,node_id=node,**self.states.get(node,dict(revision=1,committed_state='running',observed_state='running')))
+        return dict(lab_id=lab,node_id=node,vm_binding=deepcopy(original_binding),**self.states.get(node,dict(revision=1,committed_state='running',observed_state='running')))
     def cancel_node_request(self,request):
         if request['request_id'] not in self.remote:self.submit_node(request)
         self.remote[request['request_id']].update(phase='cancelled',cancel_requested=True)
