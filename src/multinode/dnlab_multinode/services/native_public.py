@@ -53,6 +53,14 @@ def store_for(directory):
 def state_guard(state,directory):
     """Shared with daemon finalization; status inspection never takes this lock."""
     if not any(r.runtime_binding for r in owners(state).values()):yield;return
+    if all(r.kind=='vm' for r in owners(state).values()):
+        backend(state)
+        if not state.teardown_requested:raise NativeOwnershipError('original VM lab teardown intent required')
+        # VM children own per-VD gates and publish under the short common
+        # gate. Holding that gate across cleanup would deadlock publication.
+        # The existing durable closing fence excludes new VM mutations;
+        # Delegate preflight/finish qualify all original children/resources.
+        yield;return
     store=store_for(directory)
     try:
         with store.executing(state.lab_name,'public-lifecycle'):yield
@@ -479,7 +487,9 @@ class PublicLifecycle:
             if value and value['phase']!='open' and (not original_stop or value['phase']!='closing'
                     or value['allowed'].get(stop_key)!=digest(original_stop['request'])):
                 raise NativeOwnershipError('lab is closing or closed')
-            if self.state.teardown_requested and not original_stop:raise NativeOwnershipError('lab teardown intent prevents public mutations')
+            if self.state.teardown_requested and not original_stop and not (
+                    runtime_for(self.state,node).kind=='vm' and action=='remove'):
+                raise NativeOwnershipError('lab teardown intent prevents public mutations')
             if runtime_for(self.state,node).kind=='vm':
                 origin={'workload_type':'vm','vm_binding':deepcopy(self.view['vm_binding']),
                         'revision':self.view['revision'],'target':self.target,'journal_id':self.journal}

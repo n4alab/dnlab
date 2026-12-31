@@ -69,7 +69,8 @@ class DestroyController:
             return
 
         from dnlab_multinode.services.native_public import backend
-        if backend(self._state)=='custom':
+        native=backend(self._state)=='custom'
+        if native and any(r.kind!='vm' for r in {**self._state.retired_native_nodes,**self._state.node_runtime}.values()):
             raise DestroyError('Native whole-lab teardown requires complete qualified runtime intents; Containerlab fallback refused')
 
         # Persist the caller's intent before making any remote change. If a
@@ -81,7 +82,16 @@ class DestroyController:
         )
 
         from dnlab_multinode.services.ssh import create_clients
-        self._clients = create_clients(topo.all_hosts)
+        hosts=topo.all_hosts
+        if native:
+            from dnlab_multinode.services.lab_cleanup import expected_artifacts_from_state
+            required=set(self._state.scheduling)|{r.host for r in {**self._state.retired_native_nodes,**self._state.node_runtime}.values()}
+            required.update(a.host for a in expected_artifacts_from_state(self._state) if a.host)
+            if self._state.mgmt:required.update(self._state.mgmt.infrastructure.get('plans',{}))
+            required.add('master')
+            if required-set(hosts):raise DestroyError('Native retirement owner host unavailable')
+            hosts={name:hosts[name] for name in required}
+        self._clients = create_clients(hosts)
         try:
             for client in self._clients.values():
                 try:
@@ -103,6 +113,10 @@ class DestroyController:
                         realnet_svc.preflight_realnets, self._state.lab_name,
                         self._clients, self._state.realnets)
 
+            if native:
+                self._phase('destroy-native-vms','Retiring original native VM laboratory',
+                            self._destroy_native_vms,state_dir)
+
             from dnlab_multinode.services.realnet_cleanup import detach_realnet_attachments
             self._phase("detach-realnet-data", "Detaching verified RealNet data ports",
                         detach_realnet_attachments,self._state.lab_name,self._clients,self._state.realnets,
@@ -112,9 +126,10 @@ class DestroyController:
             self._phase("destroy-jumphost", "Removing jump host", self._destroy_jumphost)
             self._phase("destroy-dns", "Removing DNS container", self._destroy_dns)
             self._phase("destroy-runtime-relay", "Removing runtime relays", self._destroy_runtime_relays)
-            self._phase("destroy-legacy-logging", "Removing legacy logging containers", self._destroy_legacy_logging)
-            self._phase("destroy-runtime-links", "Removing runtime dataplane links", self._destroy_runtime_links)
-            self._phase("destroy-dnlab", "Destroying containerlab", self._destroy_clab)
+            if not native:
+                self._phase("destroy-legacy-logging", "Removing legacy logging containers", self._destroy_legacy_logging)
+                self._phase("destroy-runtime-links", "Removing runtime dataplane links", self._destroy_runtime_links)
+                self._phase("destroy-dnlab", "Destroying containerlab", self._destroy_clab)
             self._phase("destroy-mgmt-anchor", "Destroying management anchors", self._destroy_mgmt_anchors)
             self._phase("destroy-realnet", "Removing real_net infrastructure", self._destroy_realnets)
             self._phase("destroy-vxlan", "Removing dataplane VxLAN", self._destroy_vxlan_dataplane)
@@ -138,7 +153,14 @@ class DestroyController:
                     data={"errors": list(self._errors)},
                 )
             else:
-                self._finalize_state(topo.name, state_dir)
+                if native:
+                    from dnlab_multinode.services.lab_cleanup import _finalize_requested_teardowns
+                    latest=state_svc.load_state(topo.name,state_dir)
+                    if latest is None:raise DestroyError('Original VM teardown state disappeared before verification')
+                    result=_finalize_requested_teardowns({topo.name:latest},state_dir,topo,clients=self._clients)
+                    if state_svc.load_state(topo.name,state_dir) is not None:
+                        raise DestroyError(result.get(topo.name,'Native teardown verification remains pending'))
+                else:self._finalize_state(topo.name, state_dir)
                 log.info("Lab '%s' destroyed cleanly", topo.name)
                 self._progress.emit("destroy", "ok", detail=f"Lab '{topo.name}' destroyed cleanly")
 
@@ -153,6 +175,20 @@ class DestroyController:
         assert self._state is not None
         self._state.teardown_requested = True
         state_svc.save_state(self._state, state_dir)
+
+    def _destroy_native_vms(self,state_dir: Path) -> None:
+        from dnlab_multinode.services.runtime_cleanup import Delegate,management_cleanup_guard
+        assert self._state is not None
+        with management_cleanup_guard(self._state.lab_name,self._state,state_dir):
+            delegate=Delegate(self._state,self._clients,state_dir)
+            try:
+                delegate.preflight([]);delegate.fence()
+                if not delegate.advance():raise DestroyError('Original VM retirement remains pending')
+                delegate.seal()
+            finally:delegate.close()
+        latest=state_svc.load_state(self._state.lab_name,state_dir)
+        if latest is None:raise DestroyError('Original VM retirement state missing')
+        self._state=latest
 
     def _finalize_state(self, lab_name: str, state_dir: Path) -> None:
         assert self._state is not None

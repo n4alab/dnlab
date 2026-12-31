@@ -1,0 +1,13 @@
+id: 20261231-175546-retire-native-vm-laboratories-through-ex
+type: feature
+title: Retire native VM laboratories through existing destroy and cleanup paths
+description: Stage original VM teardown children, stop link endpoints before retirement,
+  preserve uncertain outcomes and finalize only after qualified cleanup.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

@@ -100,6 +100,7 @@ def begin(store,lab,keys):
             if not latest or any(v['phase']!='completed' or v['request'].get('schema_version')!=2
                                  or v['request'].get('action')!='remove' for v in latest.values()):
                 raise RuntimeOperationError('complete distinct teardown intents required')
+            vm=True
         if previous and previous['phase']!='open':
             if previous['allowed']!=allowed:raise RuntimeOperationError('coordinator closure manifest changed')
             return previous
@@ -109,8 +110,13 @@ def begin(store,lab,keys):
         for job in store.db.execute("SELECT action,payload FROM public_requests WHERE lab=? AND phase='pending'",(lab,)):
             requests=json.loads(job['payload']).get('requests',{})
             payload=json.loads(job['payload']);children=[*requests.values(),*payload.get('link_requests',{}).values()]
+            def qualified(request):
+                if allowed.get(request['request_id'])==digest(request):return True
+                if not vm or not store.contains(lab,request['request_id']):return False
+                previous=store.get(lab,request['request_id'],private=True)
+                return previous['phase']=='completed' and previous['request']==request
             if job['action'] not in (('stop','remove') if vm else ('stop',)) or not requests or any(
-                    allowed.get(r['request_id'])!=digest(r) for r in children):
+                    not qualified(r) for r in children):
                 raise RuntimeOperationError('public native operation still pending')
         if any(owner==lab and key not in allowed for owner,key in store.pending()):
             raise RuntimeOperationError('lab has an intent outside qualified teardown')

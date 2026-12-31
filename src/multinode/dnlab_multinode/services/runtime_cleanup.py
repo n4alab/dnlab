@@ -1,12 +1,15 @@
 """Conservative VD cleanup delegation; topology/placement remain with multinode."""
 import re
+import json
+from copy import deepcopy
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 from dnlab_multinode.controllers.runtime_node import RuntimeNodeController
 from .custom_runtime import RuntimeClient
 from .paths import PATHS
-from .runtime_operations import OperationStore,RuntimeOperationError,digest
+from .runtime_operations import OperationStore,RuntimeOperationError,digest,encoded
 
 
 class CleanupBlocked(RuntimeOperationError):pass
@@ -102,6 +105,7 @@ def make_binding(store,lab,node,birth_request_id,view,*,stop_request_id=''):
 class Delegate:
     def __init__(self,state,clients,state_directory):
         self.state,self.clients=state,clients
+        self.state_directory=state_directory
         path=operation_directory(state_directory)
         if not (path/'operations.sqlite3').is_file():raise CleanupBlocked('private runtime intent ledger missing')
         self.store=OperationStore(path);self.entries={}
@@ -111,6 +115,7 @@ class Delegate:
     def preflight(self,artifacts):
         state=self.state
         bindings={name:r for name,r in {**state.retired_native_nodes,**state.node_runtime}.items() if r.runtime_binding}
+        if bindings and all(r.kind=='vm' for r in bindings.values()):return self._vm_preflight(bindings)
         if not bindings and self.store.db.execute('SELECT 1 FROM operations WHERE lab=?',(state.lab_name,)).fetchone():
             raise CleanupBlocked('runtime intents exist without qualified VD bindings')
         for node,runtime in bindings.items():
@@ -192,6 +197,7 @@ class Delegate:
         return self
 
     def fence(self):
+        if getattr(self,'vm',False):return self._vm_fence()
         from . import runtime_lab_closure as closure
         if not self.entries:return
         if any(not e['binding']['stop_request_id'] for e in self.entries.values()):
@@ -216,7 +222,8 @@ class Delegate:
         from . import runtime_lab_closure as closure
         if not self.verified():raise CleanupBlocked('lab closure cleanup not verified')
         lab=self.state.lab_name
-        for entry in self.entries.values():self.store.observe(lab,entry['key'],entry['receipt'])
+        if not getattr(self,'vm',False):
+            for entry in self.entries.values():self.store.observe(lab,entry['key'],entry['receipt'])
         for key,group in self.targets.items():
             entry=group['entry']
             remote=entry['client'].lab_closure(lab,'finish',{'closure_id':self.closure['closure_id'],'generation':self.closure['generation']})
@@ -224,6 +231,22 @@ class Delegate:
         closure.finish(self.store,lab,self.closure['closure_id'],self.targets)
 
     def advance(self):
+        if getattr(self,'vm',False):
+            # Every endpoint reaches its original stopped revision before any
+            # shared data bridge is retired. Future remove children are not
+            # submitted until their stop predecessors complete.
+            for node,entry in self.entries.items():
+                payload=entry['payload'];request=payload.get('requests',{}).get('0')
+                if request and not payload.get('0')=='completed':
+                    with self.store.executing(self.state.lab_name,'public-lifecycle:'+node):
+                        self.handler.refresh(node)
+                        self.handler.drive_vm(node,request)
+                    payload['0']='completed';self.handler.save_job(entry['job'],payload)
+            for node,entry in self.entries.items():
+                with self.store.executing(self.state.lab_name,'public-lifecycle:'+node):
+                    self.handler.execute(node,'remove',request_id=entry['job']['request_id'])
+            self.state=self.handler.state
+            return self.verified()
         # All entries have been checked before the first remote stage request.
         for entry in self.entries.values():
             if entry['done']:
@@ -234,6 +257,11 @@ class Delegate:
         return self.verified()
 
     def verified(self):
+        if getattr(self,'vm',False):
+            for node in self.entries:
+                view=self.handler.refresh(node)
+                if view.get('operation') or view['committed_state']!='removed' or view['observed_state']!='absent':return False
+            return bool(self.entries)
         if not self.entries or not all(e['done'] for e in self.entries.values()):return False
         for entry in self.entries.values():
             inventory=entry['view'].get('cleanup_inventory')
@@ -242,3 +270,120 @@ class Delegate:
                     or any(node not in self.entries for node in inventory['nodes'])):
                 raise CleanupBlocked('runtime journal contains unresolved or unqualified lab resources')
         return True
+
+    def _vm_preflight(self,bindings):
+        from .native_public import PublicLifecycle,source,client_for,inspect_owned
+        if self.state.realnets:raise CleanupBlocked('VM RealNet retirement requires its qualified data attachment coordinator')
+        self.vm=True
+        controller=SimpleNamespace(state=self.state,state_dir=self.state_directory,phase_callback=None)
+        self.handler=PublicLifecycle(controller,self.clients,self.store)
+        for node,runtime in sorted(bindings.items()):
+            if runtime.host not in self.clients:raise CleanupBlocked('VM cleanup host unavailable')
+            original=source(self.store,self.state,node);client=client_for(self.clients[runtime.host],original)
+            pending=[dict(r) for r in self.store.db.execute("SELECT * FROM public_requests WHERE lab=? AND node=? AND phase='pending'",(self.state.lab_name,node))]
+            if pending and (len(pending)!=1 or pending[0]['action']!='remove'):
+                raise CleanupBlocked('another VM public operation requires recovery')
+            if pending:
+                job=self.handler.existing_job(node,'remove',False,pending[0]['request_id'])
+                payload=json.loads(job['payload'])
+                for request in payload.get('requests',{}).values():
+                    if not self.store.contains(self.state.lab_name,request['request_id']):continue
+                    intent=self.store.get(self.state.lab_name,request['request_id'],private=True)
+                    if (intent['request']!=request or intent['target']!=original['target']
+                            or intent['journal_id']!=original['journal_id']
+                            or request.get('binding')!=payload['origin']['vm_binding']):
+                        raise CleanupBlocked('original VM retirement child provenance differs')
+                    if intent['phase']=='completed':continue
+                    receipt=client.find_node_request(request,verify_content=True)
+                    if receipt:self.store.observe(self.state.lab_name,request['request_id'],receipt)
+            view,_=inspect_owned(self.store,self.state,node,client)
+            caps=client.qualify_node(kind='vm',action='remove',request_controls=True)
+            if view['committed_state']=='running' and 'stop' not in caps.get('vm_actions',[]):
+                raise CleanupBlocked('ordinary VM shutdown unavailable before lab retirement')
+            if view['committed_state'] not in ('running','stopped','removed'):
+                raise CleanupBlocked('VM cleanup requires its original stable owner')
+            if view.get('operation'):
+                requests=json.loads(pending[0]['payload']).get('requests',{}) if pending else {}
+                if not any(self.store.contains(self.state.lab_name,r['request_id']) and
+                           self.store.get(self.state.lab_name,r['request_id'])['operation_id']==view['operation']['id']
+                           for r in requests.values()):
+                    raise CleanupBlocked('another native VM operation requires recovery')
+            self.entries[node]=dict(runtime=runtime,binding=deepcopy(runtime.runtime_binding),client=client,
+                                    view=view,target=original['target'])
+        return self
+
+    def _vm_fence(self):
+        from . import runtime_lab_closure as closure
+        from .native_public import source
+        lab=self.state.lab_name;previous=closure.get(self.store,lab)
+        epoch=previous['generation'] if previous else 1
+        # Stage durable ordinary public children in the existing job, never
+        # concurrent stop/remove reservations for the same VD.
+        for node,entry in self.entries.items():
+            view=self.handler.refresh(node)
+            key='retire-vm-'+digest(dict(lab=lab,node=node,epoch=epoch,
+                 creator=view['vm_binding']['creator_operation_id']))[:40]
+            pending=[r[0] for r in self.store.db.execute("SELECT request_id FROM public_requests WHERE lab=? AND node=? AND action='remove' AND phase='pending'",(lab,node))]
+            job=self.handler.job(node,'remove',False,pending[0] if pending else key)
+            payload=json.loads(job['payload']);self.handler.verify_job_generation(payload)
+            for index,step,revision in ((0,'stop',view['revision']),(1,'remove',view['revision']+(view['committed_state']=='running'))):
+                slot=str(index)
+                if slot in payload.get('requests',{}):continue
+                if step=='stop' and view['committed_state']!='running' or view['committed_state']=='removed':
+                    payload[slot]='completed';continue
+                original=source(self.store,self.handler.state,node)['request']
+                payload.setdefault('requests',{})[slot]={**deepcopy(original),'action':step,
+                    'binding':deepcopy(view['vm_binding']),'expected_revision':revision,
+                    'request_id':'public-'+digest(dict(job=job['request_id'],step=index))[:40]}
+            self.handler.save_job(job,payload);entry.update(job=job,payload=payload)
+            if view['committed_state']=='removed' and not payload.get('requests'):
+                # The authenticated native tombstone already establishes this
+                # VD's completed removal. Conclude only the empty public job;
+                # lab closure still verifies all native resources separately.
+                with self.store.transaction():
+                    self.store.db.execute("UPDATE public_requests SET phase='completed' WHERE lab=? AND request_id=?",
+                                          (lab,job['request_id']))
+                job['phase']='completed'
+        for link in self.handler.state.runtime_links:
+            a,b=link.endpoint_a.get('node'),link.endpoint_b.get('node')
+            if a not in self.entries or b not in self.entries:raise CleanupBlocked('VM link owner outside lab retirement')
+            entry=self.entries[min(a,b)];native=link.resource_identities.get('native_runtime') or {}
+            row=self.store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',(lab,native.get('request_id',''))).fetchone()
+            if (row is None or row['phase']!='completed' or row['operation_id']!=native.get('operation_id')
+                    or row['journal_id']!=entry['binding']['journal_id'] or row['target']!=encoded(entry['target'])):
+                raise CleanupBlocked('original VM bridge receipt unavailable before lab closure')
+            create=json.loads(row['payload'])
+            if create.get('kind')!='bridge' or create.get('action')!='create' or create['link_id']!=link.id:
+                raise CleanupBlocked('original VM bridge teardown identity differs')
+            if link.id not in entry['payload'].get('link_requests',{}):
+                endpoints=[]
+                for endpoint in create['endpoints']:
+                    owner=self.entries.get(endpoint['node_id'])
+                    if owner is None or owner['target']!=entry['target']:raise CleanupBlocked('VM local bridge owner target differs')
+                    removal=owner['payload'].get('requests',{}).get('1')
+                    if removal is None:raise CleanupBlocked('VM bridge endpoint retirement missing')
+                    endpoints.append({**endpoint,'expected_node_revision':removal['expected_revision']})
+                request={k:deepcopy(v) for k,v in create.items() if k not in ('spec','request_id','action','endpoints')}
+                request.update(action='delete',endpoints=endpoints,
+                    request_id='remove-link-'+digest(dict(job=entry['job']['request_id'],link=link.id))[:40])
+                entry['payload'].setdefault('link_requests',{})[link.id]=request
+                self.handler.save_job(entry['job'],entry['payload'])
+        keys=[]
+        for entry in self.entries.values():
+            for request in [*entry['payload'].get('requests',{}).values(),*entry['payload'].get('link_requests',{}).values()]:
+                if (not self.store.contains(lab,request['request_id']) or self.store.get(lab,request['request_id'])['phase']!='completed'):
+                    keys.append(request['request_id'])
+        if previous and previous['phase']!='open':keys=list(previous['allowed'])
+        self.closure=closure.begin(self.store,lab,keys);self.targets={}
+        for entry in self.entries.values():
+            key=digest(dict(target=entry['target'],journal_id=entry['binding']['journal_id']))
+            self.targets.setdefault(key,dict(entry=entry,stops=[]))
+        for key in keys:
+            intent=closure.teardown_intent(self.store,lab,key)
+            target=digest(dict(target=intent['target'],journal_id=intent['journal_id']))
+            self.targets[target]['stops'].append(intent['request'])
+        for group in self.targets.values():
+            entry=group['entry']
+            remote=entry['client'].lab_closure(lab,'close',dict(closure_id=self.closure['closure_id'],
+                generation=epoch,stops=sorted(group['stops'],key=lambda r:r['request_id'])))
+            closure.receipt(self.store,lab,self.closure['closure_id'],entry['target'],entry['binding']['journal_id'],remote)
