@@ -33,6 +33,7 @@ from .libvirt_provisioning import ProvisioningWindow
 from .libvirt_xml import render_domain
 from .qemu_process import validate_process_record
 from .vm_request import validate_request
+from .vm_application import retained_receipt,restart_receipt
 from .vm_template_assets import PublishedTemplateAssets
 
 
@@ -122,7 +123,7 @@ class NativeVMStartFactory:
         require(operation in self.controllers,'original application VM interface capabilities unavailable')
         controller=self.controllers[operation]
         saved=controller.initial.read(operation)
-        require(saved['phase']=='running' and saved['receipt']==receipt,
+        require(saved['phase']=='running' and retained_receipt(self.journal,operation)==receipt,
                 'original completed VM interface owner required')
         observed=self.observe(operation,receipt)
         require(observed['state'] in ('running','paused','stopped'),'original retained VM required for interface publication')
@@ -150,7 +151,7 @@ class NativeVMStartFactory:
     def management(self, operation, receipt, connection):
         require(operation in self.controllers,'original application VM capability unavailable')
         controller=self.controllers[operation];saved=controller.initial.read(operation)
-        require(saved['phase']=='running' and saved['receipt']==receipt,'original VM management owner differs')
+        require(saved['phase']=='running' and retained_receipt(self.journal,operation)==receipt,'original VM management owner differs')
         request=self.journal.get(operation,private=True)['payload']
         nics=saved['template']['hardware']['nics']
         index=next(i for i,nic in enumerate(nics) if nic['id']==request['spec']['management_port'])
@@ -164,7 +165,7 @@ class NativeVMStartFactory:
         require(operation in self.controllers,'original application console capability is unavailable')
         controller=self.controllers[operation]
         saved=controller.initial.read(operation)
-        require(saved['phase']=='running' and saved['receipt']==receipt,'original VM console owner differs')
+        require(saved['phase']=='running' and retained_receipt(self.journal,operation)==receipt,'original VM console owner differs')
         with ExitStack() as stack:
             with self.journal.vm_execution_lock(saved['birth']):
                 require(not getattr(controller,'user_console_active',False),'original VM console is already in use')
@@ -189,7 +190,7 @@ class NativeVMStartFactory:
 
     def _process(self, record):
         record = validate_process_record(record)
-        operation = record['birth']['creator_operation_id']
+        operation = (record['birth']['creator_operation_id'],fingerprint(record))
         with self.lock:
             prior = self.processes.get(operation)
             if prior is not None:
@@ -200,7 +201,7 @@ class NativeVMStartFactory:
             return original
 
     def _observer(self, reference, record):
-        operation = record['birth']['creator_operation_id']
+        operation = (record['birth']['creator_operation_id'],fingerprint(record))
         process = self._process(record)
         with self.lock:
             prior = self.observers.get(operation)
@@ -338,7 +339,7 @@ class NativeVMStartFactory:
                 and saved['tap_context']==context and saved['bundle_root']==assets.publication['directory']
                 and saved['template']==self.resolve_template(original['birth']['template_sha256'])
                 and fingerprint(original['boot']['process_record'])==request['binding']['process_record_sha256']
-                and saved['receipt']['process_record_sha256']==request['binding']['process_record_sha256'],
+                and retained_receipt(self.journal,creator)['process_record_sha256']==request['binding']['process_record_sha256'],
                 'original same-boot stopped VM receipts required; no process or ownership adoption')
         root=self.storage_root.read(self.storage_operation)['spec']['path']
         instance,taps,xml=plan_instance(saved['template'],original['birth'],request['spec'],root=root,
@@ -353,6 +354,24 @@ class NativeVMStartFactory:
                 'original stopped VM resources changed while reopening')
         self.definitions.preflight.register(VMResourcePreflight(storage,controller.taps))
         self.controllers[creator]=controller
+
+    def restart(self, operation, request):
+        """Ordinary start of a stopped VD, retaining its original allocation."""
+        from .vm_console import VMConsole
+        from .vm_console_endpoint import read as endpoint_receipt
+        creator,instance=self._lifecycle_instance(request,reopen_stopped=True)
+        require(not getattr(instance,'user_console_active',False),'original interactive console is still attached')
+        boot=instance.boot(creator)
+        boot.prepare_restart(creator,operation)
+        running=boot.apply(creator)
+        storage=instance.storage(creator)
+        console=VMConsole(boot,instance.directories,creator,pin_directory=storage.files._root)
+        with console.connect(timeout=1):pass
+        endpoint=endpoint_receipt(self.journal,running,instance.directories.read(creator))
+        require(endpoint is not None,'original restart console connection required')
+        self.definitions.preflight(running)
+        boot._instance(running,1,resources=False)
+        return restart_receipt(self.journal,operation,request)
 
     def stop(self, operation, request):
         with self.definitions.teardown(operation):return self._stop(operation,request)

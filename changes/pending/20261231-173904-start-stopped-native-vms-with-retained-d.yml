@@ -1,0 +1,13 @@
+id: 20261231-173904-start-stopped-native-vms-with-retained-d
+type: feature
+title: Start stopped native VMs with retained disks and authenticated boot history
+description: Connect application start to the existing native restart controller,
+  preserving original allocations and historical process and console receipts.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

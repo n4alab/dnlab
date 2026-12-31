@@ -114,7 +114,7 @@ def put(journal,lab,node,value):
 
 def available(journal,lab,node):
     value=assignment(journal,lab,node)
-    if value and value['phase']=='pending':raise Conflict('node management requires completion or recovery')
+    if value and value['phase'] in ('pending','detaching'):raise Conflict('node management requires completion or recovery')
 
 
 def reserve(handoff,request_id,container,source,expected_revision):

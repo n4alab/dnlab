@@ -105,6 +105,56 @@ def test_public_vm_lost_acceptance_recovers_same_stop_without_resubmission(publi
     assert len([r for r in client.requests.values() if r['action']=='stop'])==1
 
 
+def restart_client(client,monkeypatch):
+    submit=client.submit_node
+    def completed(request):
+        submit(request);client.complete()
+        if request['action']=='start' and request['expected_revision']:
+            binding=client.remote[request['request_id']]['vm_binding']
+            binding['process_record_sha256']=str(request['expected_revision']%10)*64
+            binding['console_endpoint_sha256']=str((request['expected_revision']+1)%10)*64
+        return deepcopy(client.remote[request['request_id']])
+    monkeypatch.setattr(client,'submit_node',completed)
+
+
+def test_public_stopped_start_and_restart_publish_new_incarnation_without_reallocation(published,tmp_path,monkeypatch):
+    controller,client=controller_for(published,tmp_path,monkeypatch);restart_client(client,monkeypatch)
+    handler=public.PublicLifecycle(controller,{'master':object()},published[1])
+    original=deepcopy(controller.state.node_runtime['R1'].runtime_binding)
+    other=deepcopy(controller.state.node_runtime['R2'])
+    handler.execute('R1','stop',request_id='stop-original')
+    first=handler.execute('R1','start',request_id='start-retained').node_runtime['R1']
+    assert first.state=='running' and first.runtime_binding['revision']==3
+    assert first.runtime_binding['vm_binding']['creator_operation_id']==original['vm_binding']['creator_operation_id']
+    assert first.runtime_binding['vm_binding']['process_record_sha256']!=original['vm_binding']['process_record_sha256']
+    second=handler.execute('R1','restart',request_id='ordinary-restart').node_runtime['R1']
+    assert second.state=='running' and second.runtime_binding['revision']==5
+    assert second.runtime_binding['vm_binding']['process_record_sha256']!=first.runtime_binding['vm_binding']['process_record_sha256']
+    assert controller.state.node_runtime['R2']==other
+    actions=[r['action'] for r in client.requests.values()]
+    assert actions==['start','start','stop','start','stop','start']
+    handler.execute('R1','restart',request_id='ordinary-restart')
+    assert [r['action'] for r in client.requests.values()]==actions
+    result=handler.execute('R1','remove',request_id='remove-restarted')
+    assert result.retired_native_nodes['R1'].state=='removed'
+
+
+def test_public_restart_lost_acceptance_reconciles_original_new_binding(published,tmp_path,monkeypatch):
+    controller,client=controller_for(published,tmp_path,monkeypatch);restart_client(client,monkeypatch)
+    submit=client.submit_node;lost=[]
+    def uncertain(request):
+        receipt=submit(request)
+        if request['action']=='start' and request['expected_revision'] and not lost:
+            lost.append(True);raise OSError('synthetic restart acknowledgement lost')
+        return receipt
+    monkeypatch.setattr(client,'submit_node',uncertain)
+    handler=public.PublicLifecycle(controller,{'master':object()},published[1])
+    with pytest.raises(OSError):handler.execute('R1','restart',request_id='original-restart')
+    result=handler.execute('R1','restart',request_id='original-restart')
+    assert result.node_runtime['R1'].state=='running' and result.node_runtime['R1'].runtime_binding['revision']==3
+    assert [r['action'] for r in client.requests.values()]==['start','start','stop','start']
+
+
 def test_independent_public_vm_operations_do_not_hold_global_lifecycle_gate(published,tmp_path,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace

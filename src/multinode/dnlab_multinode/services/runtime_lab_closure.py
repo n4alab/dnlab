@@ -71,10 +71,12 @@ def begin(store,lab,keys):
                 if request.get('schema_version')==2:
                     from .custom_runtime import validate_vm_binding
                     binding=request.get('binding');validate_vm_binding(binding,journal_id=current['journal_id'])
-                    rows=store.db.execute('SELECT request_id FROM operations WHERE lab=? AND node=? AND operation_id=?',
-                                           (lab,request['node_id'],binding['creator_operation_id'])).fetchall()
-                    if len(rows)!=1:raise RuntimeOperationError('original VM teardown birth missing')
-                    original=store.get(lab,rows[0][0],private=True)
+                    rows=store.db.execute("SELECT request_id FROM operations WHERE lab=? AND node=? AND phase='completed'",
+                                           (lab,request['node_id'])).fetchall()
+                    starts=[store.get(lab,r[0],private=True) for r in rows]
+                    matches=[v for v in starts if v['request'].get('action')=='start' and v['receipt'].get('vm_binding')==binding]
+                    if len(matches)!=1:raise RuntimeOperationError('original VM teardown birth missing')
+                    original=matches[0]
                     if (original['phase']!='completed' or original['request'].get('action')!='start'
                             or original['request'].get('spec')!=request.get('spec')
                             or original['receipt'].get('vm_binding')!=binding or original['target']!=current['target']

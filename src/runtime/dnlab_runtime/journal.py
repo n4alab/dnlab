@@ -185,7 +185,7 @@ class Journal:
             if request["action"] == "start" and current and current["state"] == "running" and fingerprint(current["spec"]) != fingerprint(request["spec"]):
                 raise Conflict("running node cannot be implicitly reconfigured")
             spec = request["spec"] if request["action"] == "start" else current["spec"]
-            if request['action']=='start':
+            if request['action']=='start' and request['schema_version']!=2:
                 from .management_authority import effective
                 proof=request.get('management_preflight')
                 if effective(self,request,spec) is not None and proof is None:
@@ -195,7 +195,7 @@ class Journal:
             from .manifest import check_management_identity
             check_management_identity(request,current)
             if request['schema_version'] == 2:
-                if request['action']=='start':
+                if request['action']=='start' and not request['expected_revision']:
                     from .backend_reservations import vm_reservations
                     if current is not None or vm_reservations(self,lab,node):
                         raise Conflict('initial VM start requires an unallocated node')
@@ -311,6 +311,11 @@ class Journal:
                     if state!='removed':raise Conflict('original removed VM state required')
                     release_removed_resources(self,operation_id,request,vm_completion)
                 else:verify_lifecycle_completion(self,operation_id,request,vm_completion,state)
+            elif request['schema_version'] == 2 and request['expected_revision']:
+                from .vm_application import lifecycle_owner,restart_receipt
+                lifecycle_owner(self,request)
+                if state!='running' or spec!=request['spec'] or vm_completion!=restart_receipt(self,operation_id,request):
+                    raise Conflict('original completed VM restart receipt required')
             elif request['schema_version'] == 2:
                 if (not isinstance(vm_completion,dict) or vm_completion.get('id')!=operation_id
                         or vm_completion.get('phase')!='running' or state!='running'

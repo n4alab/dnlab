@@ -208,11 +208,17 @@ class OperationStore:
             if current['request'].get('schema_version')==2 and receipt['phase']=='completed':
                 from .custom_runtime import validate_vm_binding,CustomRuntimeError
                 try:validate_vm_binding(receipt.get('vm_binding'),journal_id=current['journal_id'],
-                    operation_id=receipt['id'] if current['request']['action']=='start' else current['request']['binding']['creator_operation_id'],
+                    operation_id=receipt['id'] if current['request']['action']=='start' and not current['request']['expected_revision']
+                        else current['request']['binding']['creator_operation_id'],
                     template_sha256=current['request']['spec']['template_sha256'])
                 except CustomRuntimeError as error:raise RuntimeOperationError(str(error)) from error
                 if current['request']['action']!='start' and receipt['vm_binding']!=current['request']['binding']:
                     raise RuntimeOperationError('VM lifecycle completion differs from the original publication')
+                if current['request']['action']=='start' and current['request']['expected_revision']:
+                    before=current['request']['binding'];after=receipt['vm_binding']
+                    if (any(before[k]!=after[k] for k in before if k not in ('process_record_sha256','console_endpoint_sha256'))
+                            or before['process_record_sha256']==after['process_record_sha256']):
+                        raise RuntimeOperationError('VM restart must retain allocation and publish its new original process')
             receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified','vm_binding') if field in receipt}
             self.db.execute('UPDATE operations SET operation_id=?,receipt=?,phase=?,error=? WHERE lab=? AND request_id=?',
                 (receipt['id'],encoded(receipt),receipt['phase'],receipt.get('error',''),lab,key))

@@ -95,7 +95,7 @@ def client_for(ssh,original):
 def inspect_owned(store,state,node,client):
     original=source(store,state,node);b=runtime_for(state,node).runtime_binding
     if b.get('workload_type')=='vm':
-        view=client.inspect_vm(state.lab_name,node,original_binding=b['vm_binding'])
+        binding=deepcopy(b['vm_binding']);candidate=original
         revision=original['request']['expected_revision']+1
         records=[store.get(state.lab_name,row[0],private=True) for row in store.db.execute(
             'SELECT request_id FROM operations WHERE lab=? AND node=? ORDER BY rowid',(state.lab_name,node))]
@@ -105,18 +105,24 @@ def inspect_owned(store,state,node,client):
             if (value['phase']=='completed' and request.get('schema_version')==2
                     and request.get('expected_revision')==revision):
                 if (value['target']!=original['target'] or value['journal_id']!=original['journal_id']
-                        or request.get('binding')!=b['vm_binding'] or request.get('spec')!=original['request']['spec']):
+                        or request.get('binding')!=binding or request.get('spec')!=original['request']['spec']):
                     raise NativeOwnershipError('completed VM lifecycle provenance differs')
+                if request['action']=='start':
+                    next_binding=value['receipt']['vm_binding']
+                    if any(next_binding[k]!=binding[k] for k in binding if k not in ('process_record_sha256','console_endpoint_sha256')):
+                        raise NativeOwnershipError('restarted VM allocation identity differs')
+                    binding=deepcopy(next_binding);candidate=value
                 revision+=1
+        view=client.inspect_vm(state.lab_name,node,original_binding=binding)
         if view['revision']!=revision:raise NativeOwnershipError('VM revision lacks original lifecycle receipt')
         operation=view.get('operation')
         if operation:
             matches=[v for v in records if v['operation_id']==operation['id']
                      and v['target']==original['target'] and v['journal_id']==original['journal_id']
                      and v['request']['expected_revision']==revision
-                     and v['request']['action']==operation['action']]
+                     and v['request']['action']==operation['action'] and v['request'].get('binding')==binding]
             if len(matches)!=1:raise NativeOwnershipError('pending VM operation lacks original coordinator provenance')
-        return view,original
+        return view,candidate
     view=client.inspect_node(state.lab_name,node);birth=view.get('workload') or {}
     creator=birth.get('creator_operation_id');candidate=original
     if creator!=original['operation_id']:
@@ -245,9 +251,13 @@ class PublicLifecycle:
         if candidate.get('qualified_abort_receipt'):
             observe_abort(self.store,self.state.lab_name,candidate)
         if candidate['request_id']!=original['request_id'] and view.get('operation') is None and view['committed_state']=='running':
-            receipt=self.client.find_node_request(candidate['request'],verify_content=True)
-            self.store.observe(self.state.lab_name,candidate['request_id'],receipt)
-            runtime_for(self.state,node).runtime_binding=make_binding(self.store,self.state.lab_name,node,candidate['request_id'],view)
+            if runtime_for(self.state,node).kind=='vm':
+                runtime_for(self.state,node).runtime_binding=dict(workload_type='vm',journal_id=self.journal,
+                    birth_request_id=candidate['request_id'],revision=view['revision'],vm_binding=deepcopy(view['vm_binding']))
+            else:
+                receipt=self.client.find_node_request(candidate['request'],verify_content=True)
+                self.store.observe(self.state.lab_name,candidate['request_id'],receipt)
+                runtime_for(self.state,node).runtime_binding=make_binding(self.store,self.state.lab_name,node,candidate['request_id'],view)
         table=self.state.node_runtime if node in self.state.node_runtime else self.state.retired_native_nodes
         table[node]=projected(runtime_for(self.state,node),view)
         callback=getattr(self.ctrl,'phase_callback',None)
@@ -487,7 +497,15 @@ class PublicLifecycle:
             raise NativeOwnershipError('public operation generation target differs')
         if origin.get('workload_type')=='vm':
             if origin['vm_binding']!=self.view.get('vm_binding'):
-                raise NativeOwnershipError('public VM operation generation identity differs')
+                matches=[]
+                for request in payload.get('requests',{}).values():
+                    if request['action']!='start' or request.get('binding')!=origin['vm_binding']:continue
+                    if not self.store.contains(self.state.lab_name,request['request_id']):continue
+                    completed=self.store.get(self.state.lab_name,request['request_id'],private=True)
+                    if (completed['request']==request and completed['phase']=='completed'
+                            and completed['target']==self.target and completed['journal_id']==self.journal
+                            and completed['receipt'].get('vm_binding')==self.view.get('vm_binding')):matches.append(completed)
+                if len(matches)!=1:raise NativeOwnershipError('public VM operation generation identity differs')
             return
         birth=self.view['workload']
         if birth['generation']==origin['generation']:
@@ -604,9 +622,14 @@ class PublicLifecycle:
             fresh=state_svc.load_state(self.state.lab_name,self.ctrl.state_dir)
             if fresh is None:raise NativeOwnershipError('original VM public state missing')
             previous=runtime_for(fresh,node);observed=runtime_for(self.state,node)
-            if (previous.runtime_binding.get('vm_binding')!=observed.runtime_binding.get('vm_binding')
-                    or any(getattr(previous,k)!=getattr(observed,k) for k in ('host','kind','image','container'))):
+            if any(getattr(previous,k)!=getattr(observed,k) for k in ('host','kind','image','container')):
                 raise NativeOwnershipError('VM public owner changed before publication')
+            if previous.runtime_binding.get('vm_binding')!=observed.runtime_binding.get('vm_binding'):
+                latest=source(self.store,self.state,node)
+                if (latest['request'].get('binding')!=previous.runtime_binding.get('vm_binding')
+                        or latest['request']['expected_revision']!=previous.runtime_binding['revision']
+                        or latest['receipt'].get('vm_binding')!=observed.runtime_binding.get('vm_binding')):
+                    raise NativeOwnershipError('VM public owner changed before publication')
             if removed:
                 attached=[link for link in fresh.runtime_links if node in (link.endpoint_a.get('node'),link.endpoint_b.get('node'))]
                 if any(link.id not in getattr(self,'verified_removed_links',set()) for link in attached):
@@ -641,7 +664,7 @@ class PublicLifecycle:
 
     def execute_vm(self,node,action,*,force=False,request_id=None):
         if force:raise NativeOwnershipError('VM lifecycle does not permit implicit forced termination')
-        if action not in ('stop','remove'):
+        if action not in ('start','stop','restart','remove'):
             raise NativeOwnershipError('VM action is not yet available through the application lifecycle')
         original=source(self.store,self.state,node)
         self.journal,self.target=original['journal_id'],original['target']
@@ -661,12 +684,12 @@ class PublicLifecycle:
         job=self.job(node,action,force,request_id);payload=json.loads(job['payload']);self.current_job=job
         self.verify_job_generation(payload)
         links_checked=False
-        for index,step in enumerate(('stop','remove') if action=='remove' else ('stop',)):
+        for index,step in enumerate(('stop','remove') if action=='remove' else ('stop','start') if action=='restart' else (action,)):
             key=str(index)
             if payload.get(key)=='completed':continue
             view=self.refresh(node);self.verify_job_generation(payload)
             if step=='remove':self.remove_vm_links(node,job,payload);links_checked=True
-            wanted='stopped' if step=='stop' else 'removed'
+            wanted={'start':'running','stop':'stopped','remove':'removed'}[step]
             if key not in payload.get('requests',{}) and view['committed_state']==wanted and not view.get('operation'):
                 payload[key]='completed';self.save_job(job,payload);continue
             request=payload.setdefault('requests',{}).get(key)

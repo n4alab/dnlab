@@ -20,6 +20,10 @@ from .vm_template import template_digest, validate_template
 def completed_binding(journal, operation, request):
     """Publish the original VM identity from its authenticated completion only."""
     if request['action']!='start':return original_binding(journal,request)
+    if request['expected_revision']:
+        receipt=restart_receipt(journal,operation,request)
+        return {**request['binding'],'process_record_sha256':receipt['process_record_sha256'],
+                'console_endpoint_sha256':receipt['console_endpoint_sha256']}
     row = journal.db.execute('SELECT * FROM vm_initial_starts WHERE id=?', (operation,)).fetchone()
     if row is None:
         raise Conflict('original completed VM owner missing')
@@ -38,6 +42,69 @@ def completed_binding(journal, operation, request):
             'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}
 
 
+def restart_receipt(journal,operation,request):
+    """Read the existing boot history and serial receipt for this exact restart.
+
+    Historical start receipts are never overwritten by the next incarnation.
+    This performs no process discovery, native call or allocation admission.
+    """
+    from .vm_definition import VMDefinitionDriver
+    from .vm_console_endpoint import read as endpoint_receipt
+    from .vm_directories import VMDirectories
+    binding=original_binding(journal,request);creator=binding['creator_operation_id']
+    reader=VMDefinitionDriver.__new__(VMDefinitionDriver);reader.journal=journal
+    value=reader.read(creator);history=value.get('boot_history',[])
+    entries=[i for i,entry in enumerate(history) if entry['request_id']==operation]
+    if len(entries)!=1:raise Conflict('original application restart history required')
+    index=entries[0];entry=history[index]
+    from .vm_shutdown import _read as read_shutdown
+    shutdown=read_shutdown(journal,entry['shutdown_id'])
+    boot=value['boot'] if index==len(history)-1 else history[index+1]['boot']
+    if (fingerprint(entry['boot']['process_record'])!=binding['process_record_sha256']
+            or shutdown['phase']!='completed' or shutdown['birth']!=value['birth']
+            or shutdown['original']['boot']!=entry['boot'] or shutdown['proof']!=entry['shutdown']
+            or boot['phase']!='running' or boot['source_id']!=entry['next_source_id']
+            or boot['reference']['birth']!=value['birth'] or boot['process_record']['birth']!=value['birth']
+            or boot['process_record']==entry['boot']['process_record']):
+        raise Conflict('original restart process or source differs')
+    # The console authenticates the complete running definition at capture.
+    # Reconstruct that historical view from immutable boot history, including
+    # after subsequent shutdown/removal, without inventing a live process.
+    snapshot=deepcopy(value);snapshot.pop('retirement',None);snapshot['phase']='defined'
+    snapshot['boot']=deepcopy(boot);snapshot['boot_history']=deepcopy(history[:index+1])
+    row=journal.db.execute('SELECT * FROM vm_directory_intents WHERE id=?',(creator,)).fetchone()
+    if row is None:raise Conflict('original restart directory receipt required')
+    directory=json.loads(row['payload'])
+    if (fingerprint(directory)!=row['fingerprint'] or directory['id']!=creator
+            or directory['birth']!=value['birth'] or row['domain_uuid']!=value['birth']['uuid']
+            or directory['definition_sha256']!=value['request_fingerprint']
+            or row['path']!=directory['spec']['path'] or directory['phase']!='ready'):
+        raise Conflict('original restart directory lineage differs')
+    VMDirectories._proof(directory,directory['proof'])
+    endpoint=endpoint_receipt(journal,snapshot,directory)
+    if endpoint is None:raise Conflict('verified original restart console receipt required')
+    resources=dict(request_fingerprint=value['request_fingerprint'],session_sha256=value['session_sha256'],
+                   assets_verified=True,overlays_verified=True,endpoints_verified=True)
+    return dict(birth=deepcopy(value['birth']),definition_sha256=value['request_fingerprint'],
+                reference=deepcopy(boot['reference']),process_record_sha256=fingerprint(boot['process_record']),
+                resource_sha256=fingerprint(resources),console_endpoint_sha256=fingerprint(endpoint))
+
+
+def start_operations(journal,lab,node):
+    for row in journal.db.execute("SELECT id,payload,hash FROM operations WHERE lab=? AND node=? AND phase='completed' ORDER BY rowid DESC",(lab,node)).fetchall():
+        request=validate_request(json.loads(row['payload']))
+        if fingerprint(request)!=row['hash']:raise Conflict('original VM application start integrity differs')
+        if request['action']=='start':yield row['id'],request
+
+
+def retained_receipt(journal,creator):
+    original=journal.get(creator,private=True)['payload']
+    operation,request=next(start_operations(journal,original['lab_id'],original['node_id']))
+    if request['expected_revision']:return restart_receipt(journal,operation,request)
+    completed_binding(journal,operation,request)
+    return json.loads(journal.db.execute('SELECT payload FROM vm_initial_starts WHERE id=?',(creator,)).fetchone()[0])['receipt']
+
+
 def original_binding(journal, request):
     """Established ownership, without reopening allocation admission."""
     binding=request['binding']
@@ -47,9 +114,14 @@ def original_binding(journal, request):
     if (row['phase']!='completed' or original['action']!='start'
             or fingerprint(original)!=row['hash'] or row['lab']!=request['lab_id']
             or row['node']!=request['node_id'] or original['spec']!=request['spec']
-            or original['lab_generation']!=request['lab_generation']
-            or binding!=completed_binding(journal,row['id'],original)):
+            or original['lab_generation']!=request['lab_generation']):
         raise Conflict('original VM application binding differs')
+    # Only the preceding start owns this revision. Do not authenticate every
+    # unrelated historical incarnation during an ordinary observation.
+    prior=next(((operation,start) for operation,start in start_operations(journal,request['lab_id'],request['node_id'])
+                if start['expected_revision']<request['expected_revision']),None)
+    if prior is None or completed_binding(journal,*prior)!=binding:
+        raise Conflict('current VM incarnation binding required')
     return deepcopy(binding)
 
 
@@ -60,6 +132,9 @@ def lifecycle_owner(journal,request):
     if (node is None or node['revision']!=request['expected_revision']
             or node['spec']!=request['spec'] or node['state']!=expected):
         raise Conflict('VM lifecycle requires the original node revision and '+expected+' state')
+    starts=list(start_operations(journal,request['lab_id'],request['node_id']))
+    if not starts or completed_binding(journal,*starts[0])!=binding:
+        raise Conflict('current VM incarnation binding required')
     return binding
 
 
@@ -163,7 +238,7 @@ class VMApplication:
         validate_binding(binding)
         with self.journal.vm_execution_lock(dict(lab_id=lab,node_id=node)):
             current,value=self._committed(lab,node)
-            request=self.journal.get(value['id'],private=True)['payload']
+            operation,request=next(start_operations(self.journal,lab,node))
             from .lab_closure import check
             check(self.journal,request)
             if self.journal.db.execute("SELECT 1 FROM operations WHERE lab=? AND node=? AND phase NOT IN ('completed','cancelled','failed')",
@@ -171,7 +246,7 @@ class VMApplication:
                 raise Conflict('VM lifecycle operation is pending before management attachment')
             provider=getattr(self.prepare_start,'management',None)
             if (current['state'] not in ('running','stopped') or not callable(provider)
-                    or binding!=completed_binding(self.journal,value['id'],request)):
+                    or binding!=completed_binding(self.journal,operation,request)):
                 raise Conflict('original retained VM management capability required')
             attachment=provider(value['id'],deepcopy(value['receipt']),deepcopy(connection))
             return dict(journal_id=self.journal.identity,lab_id=lab,node_id=node,
@@ -189,9 +264,9 @@ class VMApplication:
         from .vm_request import validate_binding
         validate_binding(binding)
         current,value=self._committed(lab,node)
-        original=self.journal.get(value['id'],private=True)
+        operation,request=next(start_operations(self.journal,lab,node))
         provider=getattr(self.prepare_start,'console',None)
-        if (current['state']!='running' or binding!=completed_binding(self.journal,value['id'],original['payload'])
+        if (current['state']!='running' or binding!=completed_binding(self.journal,operation,request)
                 or not callable(provider)):
             raise Conflict('original running VM console capability required')
         return provider(value['id'],deepcopy(value['receipt']))
@@ -203,11 +278,13 @@ class VMApplication:
     def plan(self, raw):
         request = validate_request(raw)
         if request['action'] not in self.actions:raise Conflict('VM lifecycle action is not configured')
-        if request['action']!='start':
+        if request['action']!='start' or request['expected_revision']:
             from .lab_closure import check
             check(self.journal,request)
             prior=self.journal.find_matching_request(request)
             binding=original_binding(self.journal,request) if prior is not None and prior['phase']=='completed' else lifecycle_owner(self.journal,request)
+            if request['action']=='start' and not callable(getattr(self.prepare_start,'restart',None)):
+                raise Conflict('original stopped VM start capability is not configured')
             return dict(schema_version=2,workload_type='vm',request_fingerprint=fingerprint(request),
                 mutations_performed=False,affected_nodes=[request['node_id']],expected_revision=request['expected_revision'],
                 template_sha256=request['spec']['template_sha256'],binding=binding,operation=prior)
@@ -284,6 +361,10 @@ class VMApplication:
                         'stopped' if request['action']=='stop' else 'removed',
                         stop_finished=request['action']=='stop',vm_completion=completion)
                     return self.journal.get(operation)
+                if request['expected_revision']:
+                    completion=self.prepare_start.restart(operation,deepcopy(request))
+                    self.journal.finish(operation,request['spec'],'running',vm_completion=completion)
+                    return self.journal.get(operation)
                 initial = self.prepare_start(operation, deepcopy(request))
                 self._bound(initial, operation, request)
                 if self.journal.get(operation)['cancel_requested']:
@@ -313,6 +394,11 @@ class VMApplication:
                 or value['birth']['template_sha256'] != current['spec']['template_sha256']
                 or value['receipt']['birth'] != value['birth']):
             raise Conflict('original completed VM application receipt differs')
+        starts=list(start_operations(self.journal,lab,node))
+        if not starts:raise Conflict('original completed VM start missing')
+        operation,request=starts[0]
+        if request['expected_revision']:
+            value['receipt']=restart_receipt(self.journal,operation,request)
         return current,value
 
     def ports(self, lab, node):
@@ -336,9 +422,9 @@ class VMApplication:
                     or not isinstance(port['proof_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',port['proof_sha256'])):
                 raise Conflict('VM interface publication differs from original NIC identity')
             names.add(port['host_interface']);indices.add(port['ifindex'])
-        original=self.journal.get(value['id'],private=True)
+        original=self.journal.get(next(start_operations(self.journal,lab,node))[0],private=True)
         return dict(schema_version=2,journal_id=self.journal.identity,lab_id=lab,node_id=node,
-                    revision=current['revision'],vm_binding=completed_binding(self.journal,value['id'],original['payload']),
+                    revision=current['revision'],vm_binding=completed_binding(self.journal,original['id'],original['payload']),
                     **deepcopy(result))
 
     def inspect(self, lab, node):
@@ -367,7 +453,7 @@ class VMApplication:
                 'observed_state': observed['state'], 'domain_uuid': value['birth']['uuid'],
                 'generation': value['birth']['generation'],
                 'operation':operation,
-                'vm_binding':self.journal.get(value['id'])['vm_binding'],
+                'vm_binding':self.journal.get(next(start_operations(self.journal,lab,node))[0])['vm_binding'],
                 'template_sha256': value['birth']['template_sha256'],
                 'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}
 
@@ -389,7 +475,8 @@ class VMApplication:
                 raise Conflict('original VM guest exit is not verified')
             binding=view['vm_binding'];bindings[row['node']]=binding
             original=self.journal.get(binding['creator_operation_id'],private=True)['payload']
-            original_binding(self.journal,{**original,'spec':current['spec'],'binding':binding})
+            original_binding(self.journal,{**original,'action':'stop','expected_revision':current['revision'],
+                                          'spec':current['spec'],'binding':binding})
             if current['state']=='stopped':retained[row['node']]=binding['creator_operation_id']
             nodes[row['node']]={k:view[k] for k in ('revision','committed_state','vm_binding')}
         if any(retained.get(r['node'])!=r['operation_id'] for r in db.execute('SELECT node,operation_id FROM resources WHERE lab=?',(lab,))):

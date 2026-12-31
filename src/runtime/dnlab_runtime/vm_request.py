@@ -9,7 +9,8 @@ from .manifest import RuntimeErrorBase, canonical, identifier
 def validate_request(value):
     required = {'schema_version', 'request_id', 'lab_id', 'node_id',
                 'lab_generation', 'expected_revision', 'action', 'spec'}
-    if isinstance(value,dict) and value.get('action') in ('stop','remove'):
+    if isinstance(value,dict) and (value.get('action') in ('stop','remove')
+            or value.get('action')=='start' and value.get('expected_revision')!=0):
         required.add('binding')
     if not isinstance(value, dict) or set(value) != required:
         raise RuntimeErrorBase('complete VM application request required')
@@ -23,7 +24,7 @@ def validate_request(value):
         raise RuntimeErrorBase('nonnegative VM revision required')
     if value['action'] not in ('start','stop','remove'):
         raise RuntimeErrorBase('supported VM actions: start, stop, remove')
-    if value['action']!='start':validate_binding(value['binding'])
+    if 'binding' in required:validate_binding(value['binding'])
     spec = value['spec']
     if (not isinstance(spec, dict)
             or set(spec) != {'kind', 'template_sha256', 'management_port', 'interfaces'}
