@@ -1,0 +1,14 @@
+id: 20261231-171507-distinguish-vm-quiescence-from-laborator
+type: feature
+title: Distinguish VM quiescence from laboratory retirement
+description: Use original VM bindings and verified exits for offline management while
+  retaining stopped VM resources. Close laboratories through explicit ordinary shutdown,
+  bridge deletion and removal children using the existing durable fence.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

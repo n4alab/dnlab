@@ -31,6 +31,7 @@ def check(journal,lab):
 
 
 def stopped(engine,lab):
+    if engine.vm_application is not None:return engine.vm_application.offline(lab)
     from .lab_closure import clean
     clean(engine,lab)
     nodes={}

@@ -96,3 +96,19 @@ def test_invalid_saved_attachment_phase_is_not_rewritten_or_mutated(managed):
     before=e.taps.journal.db.total_changes
     with pytest.raises(RuntimeErrorBase,match='assignment phase differs'):e.taps.management(e.operation,m.name,m.binding)
     assert e.taps.journal.db.total_changes==before and m.writes==[101]
+
+
+def test_unrelated_management_growth_preserves_original_selected_bridge(managed):
+    m=managed;e=m.e
+    m.record['plan']=deepcopy(m.record['plan'])
+    m.record['plan']['segments']['another']={**m.record['plan']['segments']['default'],'bridge':'br-another','vxlan':'vx-another','vni':5678}
+    m.path.write_text(json.dumps(m.record))
+    assert e.taps.management(e.operation,m.name,m.binding)['phase']=='stable'
+    assert e.taps.observe(e.operation)['phase']=='retained'
+
+
+def test_changed_selected_segment_is_not_accepted_as_unrelated_growth(managed):
+    m=managed;m.record['plan']=deepcopy(m.record['plan']);m.record['plan']['segments']['default']['vni']+=1
+    m.path.write_text(json.dumps(m.record))
+    with pytest.raises(RuntimeErrorBase):m.e.taps.management(m.e.operation,m.name,m.binding)
+    assert not m.writes

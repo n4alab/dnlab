@@ -370,3 +370,59 @@ class VMApplication:
                 'vm_binding':self.journal.get(value['id'])['vm_binding'],
                 'template_sha256': value['birth']['template_sha256'],
                 'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}
+
+    def offline(self, lab, *, retired=False):
+        """Qualify this lab's quiescent owners, not physical resource absence."""
+        db=self.journal.db
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ('operations','link_operations'):
+            if table in tables and db.execute(
+                    f"SELECT 1 FROM {table} WHERE lab=? AND phase NOT IN ('completed','cancelled','failed')",(lab,)).fetchone():
+                raise Conflict('offline VM lab has an unresolved operation')
+        nodes={};retained={};bindings={}
+        for row in db.execute('SELECT node FROM nodes WHERE lab=? ORDER BY node',(lab,)).fetchall():
+            current=self.journal.node(lab,row['node'])
+            if current['spec'].get('kind')!='vm' or current['state'] not in (('removed',) if retired else ('stopped','removed')):
+                raise Conflict('offline VM lab requires verified stopped owners')
+            view=self.inspect(lab,row['node'])
+            if view.get('operation') or view['observed_state']!=('absent' if current['state']=='removed' else 'stopped'):
+                raise Conflict('original VM guest exit is not verified')
+            binding=view['vm_binding'];bindings[row['node']]=binding
+            original=self.journal.get(binding['creator_operation_id'],private=True)['payload']
+            original_binding(self.journal,{**original,'spec':current['spec'],'binding':binding})
+            if current['state']=='stopped':retained[row['node']]=binding['creator_operation_id']
+            nodes[row['node']]={k:view[k] for k in ('revision','committed_state','vm_binding')}
+        if any(retained.get(r['node'])!=r['operation_id'] for r in db.execute('SELECT node,operation_id FROM resources WHERE lab=?',(lab,))):
+            raise Conflict('offline VM lab contains orphan reservations')
+        if 'vm_definition_intents' in tables:
+            from .vm_definition import VMDefinitionDriver
+            reader=VMDefinitionDriver.__new__(VMDefinitionDriver);reader.journal=self.journal
+            for row in db.execute("SELECT id FROM vm_definition_intents WHERE json_extract(payload,'$.birth.lab_id')=?",(lab,)).fetchall():
+                definition=reader.read(row['id'])
+                if retained.get(definition['birth']['node_id'])==row['id']:continue
+                if definition['phase']!='retired':raise Conflict('offline VM lab contains an orphan definition')
+                completed_removal(self.journal,row['id'])
+        for row in db.execute('SELECT node,payload FROM management_assignments WHERE lab=?',(lab,)):
+            owner=json.loads(row['payload'])
+            if (row['node'] not in bindings or owner.get('workload_type')!='vm'
+                    or owner.get('phase') not in (('detached',) if retired or nodes[row['node']]['committed_state']=='removed'
+                                                else ('stable','detached'))
+                    or owner.get('tap',{}).get('operation')!=bindings[row['node']]['creator_operation_id']):
+                raise Conflict('offline VM management ownership requires recovery')
+        self.offline_networks(lab,retired=retired,owners=set(retained.values()))
+        if retired and 'committed_links' in tables and db.execute(
+                "SELECT 1 FROM committed_links WHERE lab=? AND state!='deleted'",(lab,)).fetchone():
+            raise Conflict('VM lab link retirement is incomplete')
+        return nodes
+
+    def offline_networks(self,lab,*,retired,owners):
+        db=self.journal.db
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ('local_bridges','local_vxlans'):
+            if table not in tables:continue
+            for row in db.execute(f"SELECT payload,phase FROM {table} WHERE phase!='cleaned'"):
+                payload=json.loads(row['payload']);owner=payload.get('lab_id')
+                if owner is None or owner==lab and (retired or row['phase']!='active' or table!='local_bridges'
+                        or not payload.get('config',{}).get('vm_ports')
+                        or any(p.get('operation') not in owners for p in payload['config']['vm_ports'].values())):
+                    raise Conflict('offline VM network resource requires retirement or recovery')

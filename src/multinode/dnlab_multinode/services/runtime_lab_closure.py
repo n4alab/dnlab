@@ -26,25 +26,89 @@ def check(store,request):
     raise RuntimeOperationError('coordinator lab is closing or closed')
 
 
+def teardown_intent(store,lab,key):
+    """Resolve existing node/link intents or a future child of a public job.
+
+    Future children stay in that job until their predecessor completes. They
+    must not defeat the existing one-unfinished-operation-per-VD constraint.
+    """
+    if store.contains(lab,key):return store.get(lab,key,private=True)
+    row=store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',(lab,key)).fetchone()
+    if row:return dict(request=json.loads(row['payload']),target=json.loads(row['target']),journal_id=row['journal_id'])
+    matches=[]
+    for job in store.db.execute("SELECT * FROM public_requests WHERE lab=? AND phase='pending'",(lab,)):
+        payload=json.loads(job['payload']);origin=payload.get('origin')
+        children=[*payload.get('requests',{}).values(),*payload.get('link_requests',{}).values()]
+        for request in children:
+            if request.get('request_id')!=key:continue
+            if (job['action'] not in ('stop','remove') or job['force'] or not origin
+                    or origin.get('workload_type')!='vm'
+                    or payload.get('origin_fingerprint')!=digest(dict(lab=lab,request_id=job['request_id'],
+                        node=job['node'],action=job['action'],force=False,origin=origin))
+                    or request.get('kind')!='bridge' and (request.get('node_id')!=job['node']
+                        or request.get('binding')!=origin['vm_binding'])):
+                raise RuntimeOperationError('original public VM teardown child differs')
+            matches.append(dict(request=request,node=request.get('node_id'),target=origin['target'],journal_id=origin['journal_id']))
+    if len(matches)!=1:raise RuntimeOperationError('original teardown intent missing or ambiguous')
+    return matches[0]
+
+
 def begin(store,lab,keys):
     with store.transaction():
         from .management_barrier import check as management_check
         management_check(store,lab)
         previous=get(store,lab);epoch=previous['generation'] if previous else 1;allowed={}
-        if not keys or len(set(keys))!=len(keys):raise RuntimeOperationError('complete distinct teardown intents required')
+        if len(set(keys))!=len(keys):raise RuntimeOperationError('complete distinct teardown intents required')
+        vm=False;node_requests=[];link_requests=[];node_targets={};link_targets={}
         for key in keys:
-            current=store.get(lab,key,private=True);request=current['request']
-            if request.get('action')!='stop' or request.get('stop_mode')!='coordinated' or request.get('lab_generation',1)!=epoch:
+            current=teardown_intent(store,lab,key);request=current['request']
+            if request.get('kind')=='bridge':
+                link_requests.append(request);link_targets[key]=(encoded(current['target']),current['journal_id'])
+                if request.get('action')!='delete':
+                    raise RuntimeOperationError('only original bridge deletion is allowed during teardown')
+            else:
+                node_requests.append(request)
+                if request.get('schema_version')==2:
+                    from .custom_runtime import validate_vm_binding
+                    binding=request.get('binding');validate_vm_binding(binding,journal_id=current['journal_id'])
+                    rows=store.db.execute('SELECT request_id FROM operations WHERE lab=? AND node=? AND operation_id=?',
+                                           (lab,request['node_id'],binding['creator_operation_id'])).fetchall()
+                    if len(rows)!=1:raise RuntimeOperationError('original VM teardown birth missing')
+                    original=store.get(lab,rows[0][0],private=True)
+                    if (original['phase']!='completed' or original['request'].get('action')!='start'
+                            or original['request'].get('spec')!=request.get('spec')
+                            or original['receipt'].get('vm_binding')!=binding or original['target']!=current['target']
+                            or original['journal_id']!=current['journal_id'] or request.get('action') not in ('stop','remove')):
+                        raise RuntimeOperationError('original VM teardown owner differs')
+                    vm=True;node_targets[request['node_id']]=(encoded(current['target']),current['journal_id'])
+                elif request.get('action')!='stop' or request.get('stop_mode')!='coordinated':
+                    raise RuntimeOperationError('qualified current-generation teardown intent required')
+            if request.get('lab_id')!=lab or request.get('request_id')!=key or request.get('lab_generation',1)!=epoch:
                 raise RuntimeOperationError('qualified current-generation teardown intent required')
             allowed[key]=digest(request)
+        if link_requests and not vm or vm and any(r.get('schema_version')!=2 for r in node_requests):
+            raise RuntimeOperationError('consistent VM-only teardown manifest required')
+        for request in link_requests:
+            if any(node_targets.get(e.get('node_id'))!=link_targets[request['request_id']] for e in request['endpoints']):
+                raise RuntimeOperationError('VM teardown bridge target or owner differs')
+        if not keys:
+            latest={}
+            for row in store.db.execute('SELECT node,request_id FROM operations WHERE lab=? ORDER BY rowid DESC',(lab,)):
+                if row['node'] not in latest:latest[row['node']]=store.get(lab,row['request_id'],private=True)
+            if not latest or any(v['phase']!='completed' or v['request'].get('schema_version')!=2
+                                 or v['request'].get('action')!='remove' for v in latest.values()):
+                raise RuntimeOperationError('complete distinct teardown intents required')
         if previous and previous['phase']!='open':
             if previous['allowed']!=allowed:raise RuntimeOperationError('coordinator closure manifest changed')
             return previous
-        if store.db.execute("SELECT 1 FROM public_link_requests WHERE lab=? AND phase NOT IN ('completed','failed','cancelled')",(lab,)).fetchone():
-            raise RuntimeOperationError('public native link recovery still pending')
+        for row in store.db.execute("SELECT request_id,payload FROM public_link_requests WHERE lab=? AND phase NOT IN ('completed','failed','cancelled')",(lab,)):
+            if allowed.get(row['request_id'])!=digest(json.loads(row['payload'])):
+                raise RuntimeOperationError('public native link recovery still pending')
         for job in store.db.execute("SELECT action,payload FROM public_requests WHERE lab=? AND phase='pending'",(lab,)):
             requests=json.loads(job['payload']).get('requests',{})
-            if job['action']!='stop' or not requests or any(r['request_id'] not in allowed for r in requests.values()):
+            payload=json.loads(job['payload']);children=[*requests.values(),*payload.get('link_requests',{}).values()]
+            if job['action'] not in (('stop','remove') if vm else ('stop',)) or not requests or any(
+                    allowed.get(r['request_id'])!=digest(r) for r in children):
                 raise RuntimeOperationError('public native operation still pending')
         if any(owner==lab and key not in allowed for owner,key in store.pending()):
             raise RuntimeOperationError('lab has an intent outside qualified teardown')

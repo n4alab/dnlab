@@ -55,7 +55,12 @@ def infrastructure_bridge(binding, *, inventory, read_context, directory='/var/l
             require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o600
                     and info.st_size<=1024*1024,'management record ownership differs')
             record=json.load(stream)
-        require(record['plan']==plan and record['context']==scope and record['phase']=='active'
+        current=record['plan'];selected=current['segments'].get(binding['segment'])
+        require({k:v for k,v in current.items() if k!='segments'}=={k:v for k,v in plan.items() if k!='segments'}
+                and selected is not None
+                and {k:v for k,v in selected.items() if k!='remotes'}=={k:v for k,v in segment.items() if k!='remotes'}
+                and set(segment['remotes'])<=set(selected['remotes'])
+                and record['context']==scope and record['phase']=='active'
                 and binding['segment'] not in record.get('cleaned_segments',[]),
                 'original active infrastructure generation differs')
         rows=inventory();selected={}

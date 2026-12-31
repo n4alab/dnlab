@@ -99,6 +99,21 @@ def test_vm_port_is_rechecked_after_the_attach_checkpoint(native_bridge,monkeypa
     assert e.vm.state['deletes']==0
 
 
+def test_closing_lab_can_observe_original_ports_without_authorizing_tap_mutations(native_bridge):
+    from dnlab_runtime.lab_closure import put
+    e=native_bridge;lab=e.retained['birth']['lab_id'];journal=e.vm.definitions.journal
+    put(journal,lab,dict(closure_id='a'*32,generation=1,phase='closing',stops={}))
+    calls=deepcopy(e.linux.calls)
+    assert e.vm.taps.observe(e.vm.operation)==e.retained
+    assert e.vm.taps.bridge_ports(lab,e.sources)
+    with pytest.raises(RuntimeErrorBase,match='closing'):
+        e.vm.taps._local(e.retained)
+    assert e.linux.calls==calls and e.vm.state['deletes']==0
+    put(journal,lab,dict(closure_id='a'*32,generation=2,phase='open',stops={}))
+    with pytest.raises(RuntimeErrorBase,match='generation'):
+        e.vm.taps.observe(e.vm.operation)
+
+
 def test_bridge_replacement_during_port_observation_is_rejected(native_bridge):
     e=native_bridge;e.manager.create(e.identity,sources=e.sources);observe=e.vm.kernel.observe
     def changed(*args,**kwargs):

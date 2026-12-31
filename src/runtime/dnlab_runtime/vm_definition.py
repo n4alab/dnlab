@@ -6,6 +6,9 @@ unexpected libvirt rewrite keeps the original domain and journal in recovery,
 without boot or cleanup.
 """
 import json
+from copy import deepcopy
+from contextlib import contextmanager
+from contextvars import ContextVar
 from xml.etree import ElementTree as ET
 
 from .libvirt_observer import xml_fingerprint, definition_fingerprint
@@ -38,6 +41,7 @@ class VMDefinitionDriver:
                 'qualified VM preflight and structured missing-domain code required')
         self.journal, self.connection, self.session = journal, connection, session
         self.preflight, self.missing = preflight, no_domain_code
+        self._teardown_parent=ContextVar('vm_definition_teardown_parent',default=None)
         with journal.transaction():
             journal.db.execute('CREATE TABLE IF NOT EXISTS vm_definition_intents (id TEXT PRIMARY KEY,lab TEXT NOT NULL,node TEXT NOT NULL,request_id TEXT NOT NULL,domain_uuid TEXT NOT NULL UNIQUE,domain_name TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,UNIQUE(lab,request_id),UNIQUE(lab,node))')
             journal.db.execute('CREATE INDEX IF NOT EXISTS vm_definition_live_ids '
@@ -136,10 +140,44 @@ class VMDefinitionDriver:
 
     def _fence(self, value):
         from .lab_closure import check
+        scope=getattr(self,'_teardown_parent',None)
+        parent=scope.get() if scope is not None else None
+        if parent is not None and parent['birth']==value['birth']:
+            # The original request is admitted once under the same per-VD
+            # gate. Refresh the actual lab fence, not its complete lineage,
+            # at each child boundary.
+            check(self.journal,parent['request'])
+            return
         # This is a definition/start mutation, never a qualified teardown
         # child. The original lab epoch is distinct from VM birth generation.
         check(self.journal, {'lab_id': value['birth']['lab_id'], 'node_id': value['birth']['node_id'],
             'request_id': value['request_id'], 'action': 'vm-define', 'lab_generation': value['lab_generation']})
+
+    @contextmanager
+    def teardown(self, operation):
+        """Delegate the existing closing fence to one explicit VM child.
+
+        This is request-local authority, not a bypass or a new operation.
+        Other VDs/threads and ordinary start/definition paths keep their fence.
+        """
+        from .vm_request import validate_request,lifecycle_matches
+        parent=self.journal.get(operation,private=True);request=validate_request(parent['payload'])
+        require(request['action'] in ('stop','remove') and parent['phase']=='applying',
+                'original applying VM teardown request required')
+        value=self.read(request['binding']['creator_operation_id'])
+        require(lifecycle_matches(self.journal,value['birth'],operation),'original VM teardown binding differs')
+        with self.journal.vm_execution_lock(value['birth']):
+            current=self.journal.get(operation,private=True)
+            require(current['phase']=='applying' and current['hash']==parent['hash'],
+                    'original applying VM teardown parent changed before admission')
+            token=self._teardown_parent.set(dict(birth=deepcopy(value['birth']),request=deepcopy(request)))
+            try:
+                self._fence(value)
+                yield
+                current=self.journal.get(operation,private=True)
+                require(current['phase']=='applying' and current['hash']==parent['hash'],
+                        'original applying VM teardown parent changed')
+            finally:self._teardown_parent.reset(token)
 
     def _session(self, value):
         from .vm_managed_save import host_restore_binding

@@ -107,7 +107,7 @@ class RuntimeClient:
         if (action not in ('plan','acquire','activate','cancel','release') or self.expected_journal_id is None
                 or not isinstance(lab,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}',lab)):
             raise CustomRuntimeError('management barrier requires bound runtime context')
-        caps=self.qualify_node(inspection=True)
+        caps=self.invoke('capabilities')
         if (caps.get('journal_id')!=self.expected_journal_id
                 or caps.get('management_barrier')!='offline workload fence v2; read-only preflight; acquisition cancellation tombstones; provisioning seal'):
             raise CustomRuntimeError('runtime lacks offline management barrier')
@@ -125,8 +125,9 @@ class RuntimeClient:
         if action not in ('close','finish','reopen') or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}',lab):
             raise CustomRuntimeError('invalid lab closure context')
         if self.expected_journal_id is None:raise CustomRuntimeError('lab closure requires journal binding')
-        caps=self.qualify_node(cleanup=True)
-        if caps.get('lab_closure')!='durable closing fence; qualified stop children only; explicit generation reopen':
+        caps=self.invoke('capabilities')
+        if (caps.get('journal_id')!=self.expected_journal_id
+                or caps.get('lab_closure')!='durable closing fence; qualified stop children only; explicit generation reopen'):
             raise CustomRuntimeError('runtime lacks durable lab closure')
         value=self.invoke('lab-'+action,lab,payload=payload)
         expected_generation=payload['generation']+(action=='reopen')

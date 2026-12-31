@@ -355,6 +355,9 @@ class NativeVMStartFactory:
         self.controllers[creator]=controller
 
     def stop(self, operation, request):
+        with self.definitions.teardown(operation):return self._stop(operation,request)
+
+    def _stop(self, operation, request):
         from .vm_console import VMConsole
         from .vm_shutdown import VMShutdownDriver
         from tools.openwrt_vm_probe import OpenWrtSerialShutdown
@@ -389,6 +392,9 @@ class NativeVMStartFactory:
             time.sleep(.1)
 
     def remove(self, operation, request):
+        with self.definitions.teardown(operation):return self._remove(operation,request)
+
+    def _remove(self, operation, request):
         from .vm_application_retirement import StoppedVMRemoval
         creator,instance=self._lifecycle_instance(request,reopen_stopped=True)
         from .management_authority import assignment

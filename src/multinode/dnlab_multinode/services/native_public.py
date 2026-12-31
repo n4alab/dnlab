@@ -330,7 +330,9 @@ class PublicLifecycle:
             prior=self.store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',(lab,key)).fetchone()
             if prior and (prior['payload']!=encoded(request) or prior['target']!=target or prior['journal_id']!=self.journal):
                 raise NativeOwnershipError('native link restoration intent differs')
-            if not prior:self.store.db.execute('INSERT INTO public_link_requests VALUES(?,?,?,?,?,?,?)',(lab,key,encoded(request),target,self.journal,'prepared',''))
+            if not prior:
+                closure.check(self.store,request)
+                self.store.db.execute('INSERT INTO public_link_requests VALUES(?,?,?,?,?,?,?)',(lab,key,encoded(request),target,self.journal,'prepared',''))
         self.store.sync_directory()
         receipt=self.client.invoke('link-status',prior['operation_id']) if prior and prior['operation_id'] else self.client.submit(request)
         if (receipt.get('lab')!=lab or receipt.get('request_id')!=key or prior and prior['operation_id'] and prior['operation_id']!=receipt['id']):

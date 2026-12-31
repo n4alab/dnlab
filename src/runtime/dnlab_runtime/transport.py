@@ -19,6 +19,8 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from .execution import ExecutionBusy
+from .management_barrier import CONTRACT as MANAGEMENT_CONTRACT
+from .lab_closure import CONTRACT as CLOSURE_CONTRACT
 from .backend import UnixConnection
 from .manifest import Conflict, RuntimeErrorBase, capabilities, identifier
 
@@ -221,6 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                         'vm_interfaces':vm.interface_bindings is not None,
                         'vm_console':callable(getattr(vm.prepare_start,'console',None)),
                         'vm_management':callable(getattr(vm.prepare_start,'management',None)),
+                        'management_barrier':MANAGEMENT_CONTRACT,
+                        'lab_closure':CLOSURE_CONTRACT,
                         'link_actions':['create','delete','recover'] if vm.local_bridges else [],
                         'link_kinds':['bridge'] if vm.local_bridges else [],
                         'link_endpoint_ownership':'original VM UUID, generation and retained TAP kernel identity',

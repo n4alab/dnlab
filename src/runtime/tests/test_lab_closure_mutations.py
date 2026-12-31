@@ -26,6 +26,7 @@ def test_management_handoff_is_rejected_before_any_mutation_while_closing(manage
 
 def test_link_and_direct_bridge_creation_cannot_cross_closure(fixture):
     links,linux,engine,verified=fixture
+    engine.vm_application=None
     control(engine,'lab','close',{'closure_id':'c'*32,'generation':1,'stops':[shutdown('vd1'),shutdown('vd2')]})
     before=deepcopy(linux.records);calls=list(linux.calls)
     with pytest.raises(Conflict,match='closing or closed'):links.submit(request())

@@ -564,7 +564,7 @@ class PersistentVMTaps(VMTaps):
                         value=self.read(row['id'])
                         matches.extend((value,item) for item in value['items'] if item['spec']['tap']['name']==source['ifname'])
                 require(len(matches)==1,'original VM bridge port intent missing or ambiguous')
-                value,item=matches[0];self._local(value)
+                value,item=matches[0];self._local(value,observe=True)
                 require(value['phase']=='retained' and value['birth']['lab_id']==lab_id
                         and item['proof'] is not None,'retained VM port in the original lab required')
                 proof=item['proof'];link=proof['link']
@@ -576,7 +576,7 @@ class PersistentVMTaps(VMTaps):
                 result[source['ifname']]=self._bridge_port(value,item)
             return result
 
-    def _local(self, value, *, held=True):
+    def _local(self, value, *, held=True, observe=False):
         require(self.kernel is self._kernel and self.endpoints is self.kernel,
                 'original persistent TAP kernel capability changed')
         if held:
@@ -597,7 +597,11 @@ class PersistentVMTaps(VMTaps):
         definition=self.definitions.read(value['id'])
         require(definition['birth']==value['birth']
                 and definition['request_fingerprint']==value['definition_sha256'], 'original TAP definition changed')
-        self.definitions._fence(definition)
+        if observe:
+            from .lab_closure import generation
+            require(generation(self.journal,value['birth']['lab_id'])==definition['lab_generation'],
+                    'original VM TAP lab generation changed')
+        else:self.definitions._fence(definition)
         verify_tap_reservations(self.journal,value['birth'],definition['xml'])
         expected=set() if value['phase']=='removed' else {
             (item['birth']['kernel']['link']['ifindex'],item['spec']['tap']['name'])
@@ -751,10 +755,10 @@ class PersistentVMTaps(VMTaps):
         assets or the host provisioning window.
         """
         value=self.read(operation)
-        definition=self._local(value)
+        definition=self._local(value,observe=True)
         require(value['phase']=='retained', 'complete persistent TAP set required')
         for item in value['items']:self._observe_item(value,item)
-        require(self._local(value)==definition, 'VM changed during persistent TAP observation')
+        require(self._local(value,observe=True)==definition, 'VM changed during persistent TAP observation')
         return value
 
     def verify_attachment(self, definition):

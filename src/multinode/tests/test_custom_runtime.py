@@ -301,7 +301,7 @@ def test_node_inspection_checks_runtime_journal_before_read():
 
 @pytest.mark.parametrize('field,value',[('journal_id','b'*32),('lab_id','other'),('closure_id','b'*32),('generation',True),('generation',2),('phase','open')])
 def test_lab_closure_refuses_unbound_receipt(field,value):
-    caps={**NODE_CAPS,'runtime_cleanup':'verified exited local stop; durable coordinator intent; no generic removal',
+    caps={**NODE_CAPS,'journal_id':ID,'runtime_cleanup':'verified exited local stop; durable coordinator intent; no generic removal',
           'lab_closure':'durable closing fence; qualified stop children only; explicit generation reopen'}
     receipt={'lab_id':'lab','journal_id':ID,'closure_id':ID,'generation':1,'phase':'closing'}
     receipt[field]=value
