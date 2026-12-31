@@ -264,8 +264,15 @@ class PublicLifecycle:
             for name,iface in ((link.source,link.source_iface),(link.target,link.target_iface)):
                 original=source(self.store,self.state,name)
                 if original['target']!=self.target:raise NativeOwnershipError('cross-host native public link is not qualified')
-                inspect_owned(self.store,self.state,name,client_for(self.clients[self.target['host']],original))
-                matches=[e for e in original['request']['spec'].get('endpoints',[]) if e['node_interface']==iface]
+                client=client_for(self.clients[self.target['host']],original)
+                inspect_owned(self.store,self.state,name,client)
+                if original['request'].get('schema_version')==2:
+                    ports=client.vm_interfaces(self.state.lab_name,name,original_binding=runtime_for(self.state,name).runtime_binding['vm_binding'])
+                    if iface==original['request']['spec']['management_port']:
+                        raise NativeOwnershipError('VM management port cannot be used by a data link')
+                    matches=[e for e in ports['interfaces'] if e['id']==iface]
+                else:
+                    matches=[e for e in original['request']['spec'].get('endpoints',[]) if e['node_interface']==iface]
                 if len(matches)!=1:raise NativeOwnershipError('native desired link lacks its qualified endpoint mapping')
                 endpoints.append({'node_id':name,'host_interface':matches[0]['host_interface']})
                 mtus.append(matches[0].get('mtu',1500))
@@ -284,7 +291,8 @@ class PublicLifecycle:
             for edge in desired['endpoints']:
                 intent=source(self.store,self.state,edge['node_id'])
                 view,_=inspect_owned(self.store,self.state,edge['node_id'],client_for(self.clients[self.target['host']],intent))
-                if view['committed_state']!='running' or view['container_state']!='running' or view['operation']:break
+                actual=view.get('observed_state') if intent['request'].get('schema_version')==2 else view['container_state']
+                if view['committed_state']!='running' or actual!='running' or view.get('operation'):break
                 endpoints.append({**edge,'expected_node_revision':view['revision']})
             if len(endpoints)!=2:continue
             request={'schema_version':1,'kind':'bridge','lab_id':lab,'link_id':desired['link_id'],
@@ -292,23 +300,7 @@ class PublicLifecycle:
                 'action':'create','endpoints':endpoints,'spec':desired['spec']}
             epoch=source(self.store,self.state,node)['request'].get('lab_generation',1)
             if epoch!=1:request['lab_generation']=epoch
-            key=request['request_id'];target=encoded(self.target)
-            with self.store.transaction():
-                prior=self.store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',(lab,key)).fetchone()
-                if prior and (prior['payload']!=encoded(request) or prior['target']!=target or prior['journal_id']!=self.journal):
-                    raise NativeOwnershipError('native link restoration intent differs')
-                if not prior:self.store.db.execute('INSERT INTO public_link_requests VALUES(?,?,?,?,?,?,?)',(lab,key,encoded(request),target,self.journal,'prepared',''))
-            self.store.sync_directory()
-            receipt=self.client.submit(request)
-            if (receipt.get('lab')!=lab or receipt.get('request_id')!=key or prior and prior['operation_id'] and prior['operation_id']!=receipt['id']):
-                raise NativeOwnershipError('native link receipt identity differs')
-            with self.store.transaction():self.store.db.execute('UPDATE public_link_requests SET phase=?,operation_id=? WHERE lab=? AND request_id=?',(receipt['phase'],receipt['id'],lab,key))
-            deadline=time.monotonic()+30
-            while receipt['phase'] not in ('completed','failed','cancelled','recovery_required'):
-                if time.monotonic()>=deadline:raise NativeOwnershipError('native link restoration pending; recovery retained')
-                receipt=self.client.invoke('link-status',receipt['id']);time.sleep(.1)
-            with self.store.transaction():self.store.db.execute('UPDATE public_link_requests SET phase=? WHERE lab=? AND request_id=?',(receipt['phase'],lab,key))
-            if receipt['phase']!='completed':raise NativeOwnershipError('native link restoration requires recovery')
+            receipt=self.link_request(request)
             for edge in endpoints:
                 actual=self.client.invoke('link-inspect',lab,desired['link_id'],edge['host_interface'])
                 if (actual.get('lab_id')!=lab or actual.get('node_id')!=edge['node_id'] or actual.get('committed_state')!='active'
@@ -319,8 +311,42 @@ class PublicLifecycle:
                 (a,ia),(b,ib)=desired['logical']
                 entry=RuntimeLinkState(id=desired['link_id'],link_type='local',lab_name=lab,endpoint_a={'node':a,'iface':ia},endpoint_b={'node':b,'iface':ib},host_a=self.target['host'],host_b=self.target['host'])
                 self.state.runtime_links.append(entry)
-            entry.state='up';entry.resource_identities['native_runtime']={'journal_id':self.journal,'request_id':key,'operation_id':receipt['id']}
-            state_svc.save_state(self.state,self.ctrl.state_dir)
+            entry.state='up';entry.resource_identities['native_runtime']={'journal_id':self.journal,'request_id':request['request_id'],'operation_id':receipt['id']}
+            if runtime_for(self.state,node).kind=='vm':
+                with self.store.executing(lab,'public-lifecycle',wait=True):
+                    fresh=state_svc.load_state(lab,self.ctrl.state_dir)
+                    if fresh is None or any(runtime_for(fresh,e['node_id']).runtime_binding['vm_binding']!=
+                                            runtime_for(self.state,e['node_id']).runtime_binding['vm_binding'] for e in endpoints):
+                        raise NativeOwnershipError('original VM owners changed before link publication')
+                    fresh.runtime_links=[r for r in fresh.runtime_links if r.id!=entry.id]+[deepcopy(entry)]
+                    state_svc.save_state(fresh,self.ctrl.state_dir);self.ctrl.state=self.state=fresh
+            else:state_svc.save_state(self.state,self.ctrl.state_dir)
+
+
+    def link_request(self,request):
+        lab=request['lab_id']
+        key=request['request_id'];target=encoded(self.target)
+        with self.store.transaction():
+            prior=self.store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',(lab,key)).fetchone()
+            if prior and (prior['payload']!=encoded(request) or prior['target']!=target or prior['journal_id']!=self.journal):
+                raise NativeOwnershipError('native link restoration intent differs')
+            if not prior:self.store.db.execute('INSERT INTO public_link_requests VALUES(?,?,?,?,?,?,?)',(lab,key,encoded(request),target,self.journal,'prepared',''))
+        self.store.sync_directory()
+        receipt=self.client.invoke('link-status',prior['operation_id']) if prior and prior['operation_id'] else self.client.submit(request)
+        if (receipt.get('lab')!=lab or receipt.get('request_id')!=key or prior and prior['operation_id'] and prior['operation_id']!=receipt['id']):
+            raise NativeOwnershipError('native link receipt identity differs')
+        if prior and prior['phase']=='completed':
+            if receipt['phase']!='completed':raise NativeOwnershipError('completed original link receipt changed')
+            return receipt
+        with self.store.transaction():self.store.db.execute('UPDATE public_link_requests SET phase=?,operation_id=? WHERE lab=? AND request_id=?',(receipt['phase'],receipt['id'],lab,key))
+        if receipt['phase']=='completed':return receipt
+        deadline=time.monotonic()+30
+        while receipt['phase'] not in ('completed','failed','cancelled','recovery_required'):
+            if time.monotonic()>=deadline:raise NativeOwnershipError('native link restoration pending; recovery retained')
+            receipt=self.client.invoke('link-status',receipt['id']);time.sleep(.1)
+        with self.store.transaction():self.store.db.execute('UPDATE public_link_requests SET phase=? WHERE lab=? AND request_id=?',(receipt['phase'],lab,key))
+        if receipt['phase']!='completed':raise NativeOwnershipError('native link restoration requires recovery')
+        return receipt
 
     def drive(self,node,request):
         if request.get('schema_version')==2:return self.drive_vm(node,request)
@@ -580,6 +606,10 @@ class PublicLifecycle:
                     or any(getattr(previous,k)!=getattr(observed,k) for k in ('host','kind','image','container'))):
                 raise NativeOwnershipError('VM public owner changed before publication')
             if removed:
+                attached=[link for link in fresh.runtime_links if node in (link.endpoint_a.get('node'),link.endpoint_b.get('node'))]
+                if any(link.id not in getattr(self,'verified_removed_links',set()) for link in attached):
+                    raise NativeOwnershipError('original VM data link retirement receipt missing')
+                fresh.runtime_links=[link for link in fresh.runtime_links if link not in attached]
                 fresh.node_runtime.pop(node,None);fresh.retired_native_nodes[node]=deepcopy(observed)
                 fresh.webui_allocations.pop(node,None)
                 for schedule in fresh.scheduling.values():schedule.vd=[v for v in schedule.vd if v!=node]
@@ -626,15 +656,14 @@ class PublicLifecycle:
                     self.driver.advance(self.state.lab_name,request['request_id'])
         self.refresh(node)
         if previous and previous['phase']=='completed':return self.state
-        if action=='remove' and any(node in (link.endpoint_a.get('node'),link.endpoint_b.get('node'))
-                                    for link in self.state.runtime_links):
-            raise NativeOwnershipError('original application data links must be retired before VM removal')
         job=self.job(node,action,force,request_id);payload=json.loads(job['payload']);self.current_job=job
         self.verify_job_generation(payload)
+        links_checked=False
         for index,step in enumerate(('stop','remove') if action=='remove' else ('stop',)):
             key=str(index)
             if payload.get(key)=='completed':continue
             view=self.refresh(node);self.verify_job_generation(payload)
+            if step=='remove':self.remove_vm_links(node,job,payload);links_checked=True
             wanted='stopped' if step=='stop' else 'removed'
             if key not in payload.get('requests',{}) and view['committed_state']==wanted and not view.get('operation'):
                 payload[key]='completed';self.save_job(job,payload);continue
@@ -647,11 +676,49 @@ class PublicLifecycle:
                 payload['requests'][key]=request;self.save_job(job,payload)
             self.drive_vm(node,request)
             payload[key]='completed';self.save_job(job,payload)
+        if action=='remove' and not links_checked:self.remove_vm_links(node,job,payload)
         self.refresh(node);self.save_vm_node(node,removed=action=='remove')
         with self.store.transaction():
             self.store.db.execute("UPDATE public_requests SET phase='completed',payload=? WHERE lab=? AND request_id=?",
                                   (encoded(payload),self.state.lab_name,job['request_id']))
         return self.state
+
+    def remove_vm_links(self,node,job,payload):
+        """Retire the application's original bridges before their VM TAPs."""
+        lab=self.state.lab_name;self.verified_removed_links=set()
+        for link in self.state.runtime_links:
+            if node not in (link.endpoint_a.get('node'),link.endpoint_b.get('node')):continue
+            native=link.resource_identities.get('native_runtime') or {}
+            row=self.store.db.execute('SELECT * FROM public_link_requests WHERE lab=? AND request_id=?',
+                                      (lab,native.get('request_id',''))).fetchone()
+            if (row is None or row['phase']!='completed' or row['operation_id']!=native.get('operation_id')
+                    or row['journal_id']!=self.journal or native.get('journal_id')!=self.journal
+                    or row['target']!=encoded(self.target)):
+                raise NativeOwnershipError('original VM application link receipt missing')
+            create=json.loads(row['payload'])
+            if (create.get('kind')!='bridge' or create.get('action')!='create' or create['link_id']!=link.id
+                    or {e['node_id'] for e in create['endpoints']}!={link.endpoint_a['node'],link.endpoint_b['node']}):
+                raise NativeOwnershipError('original VM bridge ownership differs')
+            request=payload.setdefault('link_requests',{}).get(link.id)
+            if request is None:
+                endpoints=[]
+                for edge in create['endpoints']:
+                    original=source(self.store,self.state,edge['node_id'])
+                    if original['target']!=self.target:raise NativeOwnershipError('local VM bridge target differs')
+                    view,_=inspect_owned(self.store,self.state,edge['node_id'],self.client)
+                    if view.get('operation'):raise NativeOwnershipError('VM bridge endpoint lifecycle is pending')
+                    endpoints.append({**edge,'expected_node_revision':view['revision']})
+                request={k:deepcopy(v) for k,v in create.items() if k not in ('spec','request_id','action','endpoints')}
+                request.update(action='delete',endpoints=endpoints,
+                               request_id='remove-link-'+digest({'job':job['request_id'],'link':link.id})[:40])
+                payload['link_requests'][link.id]=request;self.save_job(job,payload)
+            self.link_request(request)
+            for edge in request['endpoints']:
+                observed=self.client.invoke('link-inspect',lab,link.id,edge['host_interface'])
+                if (observed.get('node_id')!=edge['node_id'] or observed.get('committed_state')!='deleted'
+                        or observed.get('runtime_phase')!='cleaned' or observed.get('kernel_state')!='absent'):
+                    raise NativeOwnershipError('original VM bridge removal is not verified')
+            self.verified_removed_links.add(link.id)
 
     def save_job(self,job,payload):
         with self.store.transaction():

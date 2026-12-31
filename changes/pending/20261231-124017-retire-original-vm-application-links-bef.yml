@@ -1,0 +1,14 @@
+id: 20261231-124017-retire-original-vm-application-links-bef
+type: feature
+title: Retire original VM application links before endpoint removal
+description: Use the existing native bridge requests and authenticated application
+  ownership receipts to detach data links before removing VM TAPs. Reuse completed
+  link operations through readonly status and preserve peers.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

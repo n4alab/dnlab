@@ -150,3 +150,76 @@ def test_explicit_public_reconcile_uses_only_original_vm_child_without_force(pub
     result=public.run(controller,'reconcile','R1')
     assert result.node_runtime['R1'].state=='stopped'
     assert len(actions)==1 and len([r for r in client.requests.values() if r['action']=='stop'])==1
+
+
+def test_public_vm_removal_retires_original_bridge_before_native_taps(published,tmp_path,monkeypatch):
+    from dnlab_multinode.models.state import RuntimeLinkState
+    from dnlab_multinode.services import state as state_svc
+    from dnlab_multinode.services.runtime_operations import encoded
+    controller,client=controller_for(published,tmp_path,monkeypatch);store=published[1]
+    original=public.source(store,controller.state,'R1');events=[];receipts={}
+    create=dict(schema_version=1,kind='bridge',lab_id='lab',link_id='data',request_id='original-data',action='create',
+        endpoints=[dict(node_id=node,host_interface='tap-'+node,expected_node_revision=1) for node in ('R1','R2')],spec=dict(mtu=1500))
+    with store.transaction():store.db.execute('INSERT INTO public_link_requests VALUES(?,?,?,?,?,?,?)',
+        ('lab',create['request_id'],encoded(create),encoded(original['target']),original['journal_id'],'completed','a'*32))
+    controller.state.runtime_links=[RuntimeLinkState(id='data',link_type='local',lab_name='lab',host_a='master',host_b='master',
+        endpoint_a=dict(node='R1',iface='p1'),endpoint_b=dict(node='R2',iface='p1'),state='up',
+        resource_identities=dict(native_runtime=dict(journal_id=original['journal_id'],request_id=create['request_id'],operation_id='a'*32)))]
+    state_svc.save_state(controller.state,tmp_path)
+    submit=client.submit_node
+    def completed(request):
+        events.append(request['action'])
+        if request['action']=='remove':assert events[-2]=='delete-bridge'
+        submit(request);client.complete();return deepcopy(client.remote[request['request_id']])
+    def link(request):
+        assert request['action']=='delete' and 'spec' not in request
+        assert [e['host_interface'] for e in request['endpoints']]==['tap-R1','tap-R2']
+        assert [e['expected_node_revision'] for e in request['endpoints']]==[2,1]
+        events.append('delete-bridge')
+        value=dict(id='b'*32,lab='lab',request_id=request['request_id'],phase='completed')
+        receipts[value['id']]=value;return value
+    def observe(action,*args):
+        if action=='link-status':return receipts[args[0]]
+        assert action=='link-inspect'
+        return dict(node_id=args[2].removeprefix('tap-'),committed_state='deleted',runtime_phase='cleaned',kernel_state='absent')
+    monkeypatch.setattr(client,'submit_node',completed)
+    monkeypatch.setattr(client,'submit',link,raising=False);monkeypatch.setattr(client,'invoke',observe,raising=False)
+    handler=public.PublicLifecycle(controller,{'master':object()},store)
+    result=handler.execute('R1','remove',request_id='remove-with-data')
+    assert events==['stop','delete-bridge','remove']
+    assert result.retired_native_nodes['R1'].state=='removed' and not result.runtime_links
+    assert result.node_runtime['R2'].state=='running'
+
+
+def test_vm_data_link_uses_original_published_endpoints_and_reuses_completed_receipt(published,tmp_path,monkeypatch):
+    from dnlab_multinode.models.topology import Link
+    controller,client=controller_for(published,tmp_path,monkeypatch);created=[];receipts={}
+    controller.topo.links=[Link('R1','p1','R2','p1')]
+    def interfaces(lab,node,*,original_binding):
+        owner=controller.state.node_runtime[node].runtime_binding
+        assert original_binding==owner['vm_binding']
+        spec=public.source(published[1],controller.state,node)['request']['spec']
+        return dict(interfaces=[dict(id=port,host_interface={'R1':'kernel-a','R2':'kernel-b'}[node]+'-'+str(i),
+                                    **nic) for i,(port,nic) in enumerate(spec['interfaces'].items())])
+    def create(request):
+        assert request['action']=='create'
+        created.append(request)
+        result=dict(id='c'*32,lab='lab',request_id=request['request_id'],phase='completed')
+        receipts[result['id']]=result;return result
+    def observe(action,*args):
+        if action=='link-status':return receipts[args[0]]
+        assert action=='link-inspect'
+        return dict(lab_id='lab',node_id='R1' if args[2].startswith('kernel-a') else 'R2',
+                    committed_state='active',runtime_phase='active',kernel_state='present')
+    monkeypatch.setattr(client,'vm_interfaces',interfaces,raising=False)
+    monkeypatch.setattr(client,'submit',create,raising=False);monkeypatch.setattr(client,'invoke',observe,raising=False)
+    handler=public.PublicLifecycle(controller,{'master':object()},published[1]);handler.refresh('R1')
+    handler.restore_links('R1','original-application-deploy')
+    assert [e['host_interface'] for e in created[0]['endpoints']]==['kernel-a-1','kernel-b-1']
+    assert len(controller.state.runtime_links)==1
+    handler.restore_links('R1','original-application-deploy')
+    assert len(created)==1  # readonly original operation on replay
+    controller.topo.links=[Link('R1','p0','R2','p1')]
+    with pytest.raises(public.NativeOwnershipError,match='management port'):
+        handler.restore_links('R1','management-is-not-data')
+    assert len(created)==1

@@ -56,6 +56,7 @@ def batch(tmp_path):
     for i,name in enumerate(('R1','R2')):
         request=deepcopy(REQUEST);request.update(node_id=name,request_id='start-'+name)
         request['spec']['interfaces']['p0']['mac']='02:00:00:00:00:'+format(i+1,'02x')
+        request['spec']['interfaces']['p1']=dict(mac='02:00:00:01:00:'+format(i+1,'02x'),mtu=1500,link_state='up')
         members.append(dict(request=request,target=dict(host='master',socket_path='/run/native.sock',container_name=None)))
     yield driver,client,store,members
     store.close()
