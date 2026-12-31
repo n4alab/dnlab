@@ -31,6 +31,7 @@ import ipaddress
 import json
 import logging
 from pathlib import Path
+from contextlib import nullcontext
 import shlex
 import threading
 from types import SimpleNamespace
@@ -60,6 +61,15 @@ class _LocalNodeStart:
 
 
 _local_node_starts: dict[tuple[str, str], _LocalNodeStart] = {}
+
+
+def _is_native_vm(controller, node):
+    state = getattr(controller, "state", None)
+    if state is None:
+        return False
+    from dnlab_multinode.services.native_public import backend, runtime_for
+
+    return backend(state, node) == "custom" and runtime_for(state, node).kind == "vm"
 
 
 class MultinodeServiceError(Exception):
@@ -613,11 +623,9 @@ class MultinodeService:
         return await asyncio.to_thread(_clean)
 
     async def wipe_node_persist_dir(self, lab: ResolvedLab, node_name: str) -> dict:
-        """Remove one VD persistent directory on every host.
+        """Reset native VM disks through their original lifecycle owner.
 
-        Persistence lives at ``<persist_root>/<netname>/<vd>``. We wipe all
-        hosts because placement may have changed across deploys, leaving a
-        stale overlay away from the current scheduler choice.
+        Historical container persistence retains its all-host directory cleanup.
         """
         topo_path = _require_file(lab)
         if self._use_api:
@@ -627,6 +635,15 @@ class MultinodeService:
             )
 
         def _wipe() -> dict:
+            from dnlab_multinode.services.config import parse_topology
+            topo=parse_topology(str(topo_path),hosts_file=self._hosts_file)
+            node=topo.nodes.get(node_name)
+            if node is not None and node.kind=='vm':
+                from dnlab_multinode import NodeLifecycleController
+                controller=NodeLifecycleController(str(topo_path),hosts_file=self._hosts_file)
+                state=controller.wipe(node_name);runtime=state.node_runtime[node_name]
+                return dict(workload_type='vm',storage_generation=runtime.runtime_status.get('storage_generation'),
+                            results={runtime.host:'ok'})
             cfg = _load_hosts_config_or_raise(self._hosts_file)
 
             from dnlab_multinode.services.ssh import SSHClient
@@ -721,19 +738,14 @@ class MultinodeService:
         operation = _LocalNodeStart(threading.Event(), asyncio.Event())
         _local_node_starts[key] = operation
         try:
-            async with _deploy_lock:
-                def _phase(value: str) -> None:
-                    operation.phase = value
-
+            def _phase(value: str) -> None:operation.phase=value
+            def _controller():
+                from dnlab_multinode import NodeLifecycleController
+                return NodeLifecycleController(str(topo_path),hosts_file=self._hosts_file,
+                        cancel_event=operation.cancel,phase_callback=_phase)
+            controller=await asyncio.to_thread(_controller);operation.controller=controller
+            async with nullcontext() if _is_native_vm(controller,node_name) else _deploy_lock:
                 def _start() -> dict:
-                    from dnlab_multinode import NodeLifecycleController
-
-                    controller = NodeLifecycleController(
-                        str(topo_path), hosts_file=self._hosts_file,
-                        cancel_event=operation.cancel,
-                        phase_callback=_phase,
-                    )
-                    operation.controller=controller
                     state=controller.start(node_name)
                     result = state.to_dict() if hasattr(state, "to_dict") else {}
                     result["_operation_outcome"] = (
@@ -761,9 +773,7 @@ class MultinodeService:
                 self._lab_payload(lab, topology_file=topo_path, node=node_name, force=force),
             )
         operation = _local_node_starts.get((lab.netname, node_name))
-        cancelled_start = False
         if operation and not operation.done.is_set():
-            cancelled_start = True
             controller=operation.controller
             if controller is not None and callable(getattr(controller,'request_cancel',None)):controller.request_cancel()
             else:operation.cancel.set()
@@ -776,18 +786,7 @@ class MultinodeService:
             if runtime and getattr(runtime,'runtime_binding',{}):
                 return {"_operation_outcome":"cancellation_requested","cancelled":False}
             return {"_operation_outcome": "cancelled", "cancelled": True}
-        async with _deploy_lock:
-            def _stop() -> dict:
-                from dnlab_multinode import NodeLifecycleController
-
-                state = NodeLifecycleController(
-                    str(topo_path), hosts_file=self._hosts_file,
-                ).stop(node_name, force=force)
-                result = state.to_dict() if hasattr(state, "to_dict") else {}
-                if cancelled_start:
-                    result["cancelled"] = True
-                return result
-            return await asyncio.to_thread(_stop)
+        return await self._local_node_mutation(topo_path,node_name,'stop',force=force)
 
     async def node_restart(self, lab: ResolvedLab, node_name: str) -> dict:
         topo_path = _require_file(lab)
@@ -796,15 +795,7 @@ class MultinodeService:
                 "/labs/nodes/restart",
                 self._lab_payload(lab, topology_file=topo_path, node=node_name),
             )
-        async with _deploy_lock:
-            def _restart() -> dict:
-                from dnlab_multinode import NodeLifecycleController
-
-                state = NodeLifecycleController(
-                    str(topo_path), hosts_file=self._hosts_file,
-                ).restart(node_name)
-                return state.to_dict() if hasattr(state, "to_dict") else {}
-            return await asyncio.to_thread(_restart)
+        return await self._local_node_mutation(topo_path,node_name,'restart')
 
     async def node_remove(self, lab: ResolvedLab, node_name: str, *, force: bool = False) -> dict:
         topo_path = _require_file(lab)
@@ -813,15 +804,16 @@ class MultinodeService:
                 "/labs/nodes/remove",
                 self._lab_payload(lab, topology_file=topo_path, node=node_name, force=force),
             )
-        async with _deploy_lock:
-            def _remove() -> dict:
-                from dnlab_multinode import NodeLifecycleController
+        return await self._local_node_mutation(topo_path,node_name,'remove',force=force)
 
-                state = NodeLifecycleController(
-                    str(topo_path), hosts_file=self._hosts_file,
-                ).remove(node_name, force=force)
-                return state.to_dict() if hasattr(state, "to_dict") else {}
-            return await asyncio.to_thread(_remove)
+    async def _local_node_mutation(self,topo_path,node_name,action,**options):
+        def create():
+            from dnlab_multinode import NodeLifecycleController
+            return NodeLifecycleController(str(topo_path),hosts_file=self._hosts_file)
+        controller=await asyncio.to_thread(create)
+        async with nullcontext() if _is_native_vm(controller,node_name) else _deploy_lock:
+            state=await asyncio.to_thread(lambda:getattr(controller,action)(node_name,**options))
+            return state.to_dict() if hasattr(state,'to_dict') else {}
 
     async def node_reconcile(self, lab: ResolvedLab, node_name: str | None = None) -> dict:
         topo_path = _require_file(lab)

@@ -194,7 +194,7 @@ def projected(runtime,view):
     if result.kind=='vm':
         observed=view['observed_state'];committed=view['committed_state']
         if operation:
-            result.state='error' if operation['phase']=='recovery_required' else {'stop':'stopping','remove':'removing'}.get(operation['action'],'starting')
+            result.state='error' if operation['phase']=='recovery_required' else {'stop':'stopping','remove':'removing','wipe':'wiping'}.get(operation['action'],'starting')
         elif (committed,observed) in (('running','running'),('stopped','stopped'),('removed','absent')):
             result.state=committed
         elif committed=='running' and observed=='paused':result.state='paused'
@@ -203,6 +203,7 @@ def projected(runtime,view):
         result.runtime_binding['revision']=view['revision']
         result.runtime_status={k:deepcopy(view.get(k)) for k in ('journal_id','revision','committed_state',
             'observed_state','domain_uuid','generation','template_sha256','operation','guest_readiness')}
+        if 'storage_generation' in view:result.runtime_status['storage_generation']=view['storage_generation']
         result.runtime_status.update(backend='custom',workload_type='vm',qualified=True)
         return result
     if operation:
@@ -674,7 +675,7 @@ class PublicLifecycle:
 
     def execute_vm(self,node,action,*,force=False,request_id=None):
         if force:raise NativeOwnershipError('VM lifecycle does not permit implicit forced termination')
-        if action not in ('start','stop','restart','remove'):
+        if action not in ('start','stop','restart','remove','wipe'):
             raise NativeOwnershipError('VM action is not yet available through the application lifecycle')
         original=source(self.store,self.state,node)
         self.journal,self.target=original['journal_id'],original['target']
@@ -694,13 +695,14 @@ class PublicLifecycle:
         job=self.job(node,action,force,request_id);payload=json.loads(job['payload']);self.current_job=job
         self.verify_job_generation(payload)
         links_checked=False
-        for index,step in enumerate(('stop','remove') if action=='remove' else ('stop','start') if action=='restart' else (action,)):
+        for index,step in enumerate(('stop','remove') if action=='remove' else ('stop','start') if action=='restart'
+                                    else ('stop','wipe') if action=='wipe' else (action,)):
             key=str(index)
             if payload.get(key)=='completed':continue
             view=self.refresh(node);self.verify_job_generation(payload)
             if step=='remove':self.remove_vm_links(node,job,payload);links_checked=True
-            wanted={'start':'running','stop':'stopped','remove':'removed'}[step]
-            if key not in payload.get('requests',{}) and view['committed_state']==wanted and not view.get('operation'):
+            wanted={'start':'running','stop':'stopped','remove':'removed','wipe':'stopped'}[step]
+            if step!='wipe' and key not in payload.get('requests',{}) and view['committed_state']==wanted and not view.get('operation'):
                 payload[key]='completed';self.save_job(job,payload);continue
             request=payload.setdefault('requests',{}).get(key)
             if request is None:

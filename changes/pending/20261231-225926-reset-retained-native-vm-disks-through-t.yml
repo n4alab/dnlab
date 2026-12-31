@@ -1,0 +1,15 @@
+id: 20261231-225926-reset-retained-native-vm-disks-through-t
+type: feature
+title: Reset retained native VM disks through the application lifecycle
+description: Create an authenticated pristine disk baseline before the first guest
+  boot and use the existing storage worker and journal for explicit wipe, preserving
+  VM, overlay inode and network identities. Expose wipe through the existing application
+  and GUI paths without global VM lifecycle serialization.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

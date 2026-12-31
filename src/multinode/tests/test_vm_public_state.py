@@ -117,6 +117,25 @@ def restart_client(client,monkeypatch):
     monkeypatch.setattr(client,'submit_node',completed)
 
 
+def test_public_wipe_stops_then_resets_retained_disks_without_removing_bindings(published,tmp_path,monkeypatch):
+    controller,client=controller_for(published,tmp_path,monkeypatch)
+    client.actions.append('wipe');restart_client(client,monkeypatch)
+    handler=public.PublicLifecycle(controller,{'master':object()},published[1])
+    original=deepcopy(controller.state.node_runtime['R1'].runtime_binding)
+    other=deepcopy(controller.state.node_runtime['R2'])
+    result=handler.execute('R1','wipe',request_id='explicit-wipe').node_runtime['R1']
+    assert result.state=='stopped' and result.runtime_status['storage_generation']==2
+    assert result.runtime_binding['vm_binding']==original['vm_binding']
+    assert controller.state.node_runtime['R2']==other
+    actions=[r['action'] for r in client.requests.values()]
+    assert actions==['start','start','stop','wipe']
+    handler.execute('R1','wipe',request_id='explicit-wipe')
+    assert [r['action'] for r in client.requests.values()]==actions
+    started=handler.execute('R1','start',request_id='start-after-wipe').node_runtime['R1']
+    assert started.state=='running'
+    assert started.runtime_binding['vm_binding']['domain_uuid']==original['vm_binding']['domain_uuid']
+
+
 def test_public_stopped_start_and_restart_publish_new_incarnation_without_reallocation(published,tmp_path,monkeypatch):
     controller,client=controller_for(published,tmp_path,monkeypatch);restart_client(client,monkeypatch)
     handler=public.PublicLifecycle(controller,{'master':object()},published[1])

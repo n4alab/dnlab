@@ -460,6 +460,12 @@ class NodeLifecycleController:
         self.stop(node)
         return self.start(node)
 
+    def wipe(self,node: str,*,request_id: str | None = None) -> DeploymentState:
+        """Explicit retained-disk reset through the original native owner."""
+        result=self._native('wipe',node,request_id=request_id)
+        if result is None:raise NodeLifecycleError('Native disk wipe requires an original VM deployment binding')
+        return result
+
     def remove(self, node: str, *, force: bool = False, request_id: str | None = None) -> DeploymentState:
         """Stop a VD and remove its runtime bookkeeping from a live lab."""
         if type(force) is not bool:

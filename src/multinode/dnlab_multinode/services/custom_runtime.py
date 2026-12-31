@@ -189,7 +189,7 @@ class RuntimeClient:
         if (type(value.get('schema_version')) is not int or value['schema_version']!=2
                 or type(value.get('vm_request_schema')) is not int or value['vm_request_schema']!=2
                 or not isinstance(actions,list) or any(type(a) is not str for a in actions)
-                or len(set(actions))!=len(actions) or not set(actions)<={'start','stop','remove'}
+                or len(set(actions))!=len(actions) or not set(actions)<={'start','stop','remove','wipe'}
                 or not actions or action is not None and action not in actions or value.get('persistent_operations') is not True
                 or not isinstance(value.get('journal_id'),str)
                 or not re.fullmatch('[0-9a-f]{32}',value['journal_id'])
@@ -259,6 +259,7 @@ class RuntimeClient:
                 or value.get('committed_state') not in ('running','stopped','removed')
                 or value.get('observed_state') not in ('running','paused','stopped','absent')
                 or value.get('guest_readiness')!='unknown' or 'container_id' in value
+                or 'storage_generation' in value and (type(value['storage_generation']) is not int or value['storage_generation']<1)
                 or value.get('vm_binding')!=original_binding
                 or any(value.get(key)!=original_binding[key]
                        for key in ('domain_uuid','generation','template_sha256','console_endpoint_sha256'))):

@@ -214,12 +214,14 @@ class OperationStore:
                 except CustomRuntimeError as error:raise RuntimeOperationError(str(error)) from error
                 if current['request']['action']!='start' and receipt['vm_binding']!=current['request']['binding']:
                     raise RuntimeOperationError('VM lifecycle completion differs from the original publication')
+                if current['request']['action']=='wipe' and (type(receipt.get('storage_generation')) is not int or receipt['storage_generation']<2):
+                    raise RuntimeOperationError('original completed VM disk reset generation required')
                 if current['request']['action']=='start' and current['request']['expected_revision']:
                     before=current['request']['binding'];after=receipt['vm_binding']
                     if (any(before[k]!=after[k] for k in before if k not in ('process_record_sha256','console_endpoint_sha256'))
                             or before['process_record_sha256']==after['process_record_sha256']):
                         raise RuntimeOperationError('VM restart must retain allocation and publish its new original process')
-            receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified','vm_binding') if field in receipt}
+            receipt={field:receipt[field] for field in ('id','lab','node','request_id','phase','cancel_requested','recovery_force','error','created','updated','stop_stage','shutdown_verified','vm_binding','storage_generation') if field in receipt}
             self.db.execute('UPDATE operations SET operation_id=?,receipt=?,phase=?,error=? WHERE lab=? AND request_id=?',
                 (receipt['id'],encoded(receipt),receipt['phase'],receipt.get('error',''),lab,key))
         return self.get(lab,key)

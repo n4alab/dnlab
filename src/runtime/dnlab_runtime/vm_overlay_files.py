@@ -19,10 +19,10 @@ from .libvirt_account_runner import open_resource
 from .libvirt_install_files import MARKER as DIRECTORY_MARKER
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint, identifier
-from .qcow2_header import inspect_header
+from .qcow2_header import inspect_header,disk_snapshot
 from .qemu_process import validate_process_record
 from .vm_bundle import metadata
-from .vm_overlay_worker import MARKER, command_plan, file_identity, validate_command
+from .vm_overlay_worker import MARKER, command_plan, snapshot_command, file_identity, validate_command
 from .vm_template import digest, fields, require
 
 
@@ -235,11 +235,25 @@ class OverlayFiles:
             require(os.getxattr(fd, MARKER) == fingerprint(value['request']).encode('ascii'),
                     'original overlay marker changed')
 
-    def _chain(self, fd, spec, *, allow_dirty):
+    def _chain(self, fd, spec, *, allow_dirty, snapshot=None):
         base_size = self._base(spec)
-        info = inspect_header(fd, allow_dirty=allow_dirty)
+        info = inspect_header(fd, allow_dirty=allow_dirty,snapshot=snapshot)
         require(info['backing_path'] == spec['base_path'] and info['backing_format'] == spec['base_format']
                 and info['virtual_size'] == base_size, 'original VM overlay backing/size differs')
+
+    def _baseline(self,item,operation):
+        if self.journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='vm_storage_intents'").fetchone() is None:return None
+        row=self.journal.db.execute('SELECT payload,fingerprint FROM vm_storage_intents WHERE id=?',(operation,)).fetchone()
+        if row is None:return None
+        value=json.loads(row['payload'])
+        require(fingerprint(value)==row['fingerprint'],'original storage baseline journal differs')
+        items=[v for v in value['items'] if v['nonce']==item['nonce']]
+        require(len(items)==1 and items[0]['spec']==item['spec'],'original overlay baseline owner differs')
+        record=items[0].get('baseline')
+        if record is None:return None
+        require(record['phase']=='completed' and record['proof'] is not None,
+                'original disk baseline requires completion before use')
+        return record['proof']['snapshot']
 
     @staticmethod
     def _proof(value):
@@ -259,7 +273,7 @@ class OverlayFiles:
             if value['phase'] != 'ready':raise Conflict('original overlay requires durability/formatter recovery')
             before = self._guard(item, operation, mutating=False, parent=parent)
             with self._file(parent, item, value) as fd:
-                self._chain(fd, item['spec'], allow_dirty=bool(before))
+                self._chain(fd, item['spec'], allow_dirty=bool(before),snapshot=self._baseline(item,operation))
                 if self._guard(item, operation, mutating=False, parent=parent) != before:raise Conflict('overlay writer changed during observation')
             return deepcopy(value['proof'])
 
@@ -347,3 +361,66 @@ class OverlayFiles:
                 os.fsync(fd);os.fsync(parent)
                 value.update(proof=self._proof(value), phase='ready');self._save(value)
             return self.observe(item, operation)
+
+    def snapshot(self,item,operation,record,*,save,preflight,baseline=None):
+        """One fixed native disk snapshot command, through the original runner.
+
+        The parent storage intent owns the record and stopped/never-started
+        authority. This adapter retains the original inode, marker and base;
+        QEMU image locking remains enabled. No snapshot is adopted by name.
+        """
+        require(not self.readonly and callable(save) and callable(preflight)
+                and re.fullmatch('[0-9a-f]{32}',record['id']),'original disk snapshot intent required')
+        with self.operation_lock,self._root() as parent:
+            value=self._load(item,operation)
+            require(value is not None and value['phase']=='ready' and value['proof']==item['proof'],
+                    'original ready overlay required for disk reset')
+            with self._file(parent,item,value,writable=True) as fd:
+                self._base(item['spec'])
+                preflight()
+                if record['phase']=='completed':
+                    require(record['proof']['inode']==self._expected(value)
+                            and disk_snapshot(fd)==record['proof']['snapshot'],
+                            'original completed disk snapshot differs')
+                    return deepcopy(record)
+                if record['phase']=='prepared':
+                    record.update(command=snapshot_command(value['request'],self.binary,fd,self._expected(value),
+                        operation=record['id'],baseline=baseline),phase='arming_requested')
+                    save()
+                    preflight()
+                    key=record['command']['request_sha256']
+                    if key not in self.runners:self.runners[key]=self.runner_factory()
+                    runner=self.runners[key]
+                    record.update(reference=runner.arm(record['command']),phase='armed');save()
+                command=record['command']
+                require(command==snapshot_command(value['request'],self.binary,command['target']['fd'],
+                    self._expected(value),operation=record['id'],baseline=baseline),'original disk snapshot command changed')
+                key=command['request_sha256']
+                if key not in self.runners:self.runners[key]=self.runner_factory()
+                runner=self.runners[key]
+                if record['phase']=='arming_requested':
+                    record['reference']=runner.original_reference(command)
+                    require(record['reference'] is not None,'original snapshot worker unavailable; no second arm')
+                    record['phase']='armed';save()
+                if record['phase']=='armed':
+                    preflight();record['phase']='release_requested';save()
+                    preflight();runner.release(record['reference'])
+                if record['phase']=='release_requested':
+                    if runner._read(record['reference'])['phase']=='armed':
+                        preflight();runner.release(record['reference'])
+                    outcome=runner.outcome(record['reference'])
+                    require(outcome is not None and outcome['reference']==record['reference']
+                            and type(outcome['exit_code']) is int and outcome['exit_code']==0
+                            and outcome['stdout']==outcome['stderr']=='',
+                            'original successful snapshot completion required; no resend')
+                    record.update(outcome=outcome,phase='formatted');save()
+                require(record['phase']=='formatted','original disk snapshot phase differs')
+                preflight()
+                self._chain(fd,item['spec'],allow_dirty=False,
+                    snapshot=baseline if baseline is not None else 'dnlab-pristine-'+item['nonce'])
+                result=disk_snapshot(fd,pristine=True,active=True)
+                os.fsync(fd);os.fsync(parent)
+                record.update(phase='completed',proof=dict(snapshot=result,inode=self._expected(value),
+                    worker_reference_sha256=fingerprint(record['reference']),exit_code=0,pristine_disk=True))
+                save()
+                return deepcopy(record)

@@ -15,6 +15,7 @@ import shlex
 import subprocess
 import threading
 from collections import defaultdict, deque
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -417,21 +418,13 @@ async def lab_node_start(req: NodeRequest) -> dict[str, Any]:
     operation = _ActiveNodeStart(threading.Event(), asyncio.Event())
     _active_node_starts[key] = operation
     try:
-        async with _mutating_lock:
-            def _phase(value: str) -> None:
-                operation.phase = value
-
-            def _run():
-                ctrl = NodeLifecycleController(
-                    req.topology_file,
-                    hosts_file=req.hosts_file,
-                    cancel_event=operation.cancel,
-                    phase_callback=_phase,
-                )
-                operation.controller = ctrl
-                return ctrl.start(req.node,**({"request_id":req.request_id} if req.request_id else {}))
-
-            state = await asyncio.to_thread(_run)
+        def _phase(value: str) -> None:operation.phase=value
+        ctrl=await asyncio.to_thread(lambda:NodeLifecycleController(req.topology_file,hosts_file=req.hosts_file,
+                            cancel_event=operation.cancel,phase_callback=_phase))
+        operation.controller=ctrl
+        native_vm=_is_native_vm(ctrl,req.node)
+        async with nullcontext() if native_vm else _mutating_lock:
+            state = await asyncio.to_thread(lambda:ctrl.start(req.node,**({"request_id":req.request_id} if req.request_id else {})))
             result = state.to_dict()
             result["_operation_outcome"] = (
                 "cancelled" if operation.cancel.is_set() else "completed"
@@ -609,6 +602,16 @@ async def lab_persistence_clean(req: LabRequest) -> dict[str, Any]:
 
 @app.post("/labs/persistence/wipe-node")
 async def lab_persistence_wipe_node(req: NodeRequest) -> dict[str, Any]:
+    try:topo=await asyncio.to_thread(lambda:parse_topology(req.topology_file,hosts_file=req.hosts_file))
+    except Exception as exc:raise HTTPException(422,str(exc)) from exc
+    if topo.nodes.get(req.node) is not None and topo.nodes[req.node].kind=='vm':
+        try:
+            ctrl=await asyncio.to_thread(lambda:NodeLifecycleController(req.topology_file,hosts_file=req.hosts_file))
+            state=await asyncio.to_thread(lambda:ctrl.wipe(req.node,**({'request_id':req.request_id} if req.request_id else {})))
+            runtime=state.node_runtime[req.node]
+            return dict(workload_type='vm',storage_generation=runtime.runtime_status.get('storage_generation'),
+                        results={runtime.host:'ok'})
+        except Exception as exc:raise HTTPException(422,str(exc)) from exc
     async with _mutating_lock:
         try:
             return await asyncio.to_thread(_wipe_node_persist_dir, req)
@@ -637,10 +640,10 @@ async def events_ws(ws: WebSocket, topic: str) -> None:
 async def _node_mutation(
     req: NodeRequest, action: str, *, force: bool = False,
 ) -> dict[str, Any]:
-    async with _mutating_lock:
-        try:
+    try:
+        ctrl=await asyncio.to_thread(lambda:NodeLifecycleController(req.topology_file,hosts_file=req.hosts_file))
+        async with nullcontext() if _is_native_vm(ctrl,req.node) else _mutating_lock:
             def _run():
-                ctrl = NodeLifecycleController(req.topology_file, hosts_file=req.hosts_file)
                 if action == "start":
                     return ctrl.start(req.node,**({"request_id":req.request_id} if req.request_id else {}))
                 if action == "stop":
@@ -653,8 +656,14 @@ async def _node_mutation(
 
             state = await asyncio.to_thread(_run)
             return state.to_dict()
-        except Exception as exc:
-            raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _is_native_vm(controller,node):
+    from .services.native_public import backend,runtime_for
+    state=getattr(controller,'state',None)
+    return state is not None and backend(state,node)=='custom' and runtime_for(state,node).kind=='vm'
 
 
 def _progress(req: LabRequest):

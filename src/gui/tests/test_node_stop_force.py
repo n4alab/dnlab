@@ -61,6 +61,23 @@ def test_gui_service_default_does_not_force(lab, monkeypatch, action):
     assert service._api_post.call_args.args[1]['force'] is False
 
 
+def test_vm_local_wipe_uses_native_controller_and_preserves_placement(lab,monkeypatch):
+    import dnlab_multinode
+    from dnlab_multinode.services import config
+    service=MultinodeService();service._api_url='';calls=[]
+    monkeypatch.setattr(config,'parse_topology',lambda *a,**k:SimpleNamespace(nodes={'a':SimpleNamespace(kind='vm')}))
+    class Controller:
+        def __init__(self,*a,**k):pass
+        def wipe(self,node):
+            calls.append(node)
+            return SimpleNamespace(node_runtime={node:SimpleNamespace(host='master',runtime_status={'storage_generation':2})})
+    monkeypatch.setattr(dnlab_multinode,'NodeLifecycleController',Controller)
+    before=lab.yaml_path.read_bytes()
+    result=asyncio.run(service.wipe_node_persist_dir(lab,'a'))
+    assert result==dict(workload_type='vm',storage_generation=2,results={'master':'ok'})
+    assert calls==['a'] and lab.yaml_path.read_bytes()==before
+
+
 @pytest.mark.parametrize('value', ['false', 'true', 0, 1, None, [], {}])
 def test_force_requires_a_boolean(value):
     with pytest.raises(ValueError):

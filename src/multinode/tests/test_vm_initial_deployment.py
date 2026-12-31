@@ -42,9 +42,11 @@ class VMClient:
                 creator_operation_id=value['id'],domain_uuid=f'12345678-1234-4234-8234-{i+1:012x}',generation=1,
                 template_sha256='b'*64,process_record_sha256='c'*64,console_endpoint_sha256='d'*64)
             value.update(phase='completed',vm_binding=deepcopy(binding))
-            state={'start':'running','stop':'stopped','remove':'removed'}[request['action']]
+            state={'start':'running','stop':'stopped','wipe':'stopped','remove':'removed'}[request['action']]
+            if request['action']=='wipe':value['storage_generation']=self.states[value['node']].get('storage_generation',1)+1
             self.states[value['node']]=dict(revision=request['expected_revision']+1,committed_state=state,
                                            observed_state='absent' if state=='removed' else state)
+            if request['action']=='wipe':self.states[value['node']]['storage_generation']=value['storage_generation']
 
 
 

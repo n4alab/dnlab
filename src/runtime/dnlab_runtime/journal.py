@@ -120,6 +120,9 @@ class Journal:
                     raise Conflict('VM application request integrity differs')
                 from .vm_application import completed_binding
                 out['vm_binding']=completed_binding(self,operation_id,request)
+                if request['action']=='wipe':
+                    from .vm_application import completed_wipe
+                    out['storage_generation']=completed_wipe(self,operation_id,request)['generation']
         with self.lock:
             session = self.db.execute('SELECT payload FROM stop_sessions WHERE operation_id=?', (operation_id,)).fetchone()
         if session:
@@ -335,7 +338,8 @@ class Journal:
             self.db.execute("INSERT INTO nodes VALUES(?,?,?,?,?) ON CONFLICT(lab,node) DO UPDATE SET revision=excluded.revision,spec=excluded.spec,state=excluded.state", (operation["lab"], operation["node"], revision + 1, canonical(spec), state))
             self.db.execute("UPDATE operations SET phase='completed',updated=unixepoch() WHERE id=?", (operation_id,))
             if operation["cancel_requested"] and stop_finished:
-                self.db.execute("UPDATE operations SET error=? WHERE id=?", ("cancellation arrived after process exit; stop completed", operation_id))
+                message='cancellation arrived after disk reset; wipe completed' if request['action']=='wipe' else 'cancellation arrived after process exit; stop completed'
+                self.db.execute("UPDATE operations SET error=? WHERE id=?", (message, operation_id))
             from .management_authority import assignment,put
             management=assignment(self,operation['lab'],operation['node'])
             if management and management.get('workload_type')=='vm':

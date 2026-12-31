@@ -8,6 +8,7 @@ from .libvirt_account_worker import ENVIRONMENT, binary_proof, frame
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint
 from .vm_template import digest, fields, require
+from .qcow2_header import inspect_header,disk_snapshot,pristine_map
 
 MARKER = 'user.dnlab.vm.overlay'
 
@@ -21,7 +22,7 @@ def validate_command(command):
     fields(command, ('request_sha256', 'binary', 'argv', 'environment', 'target'), 'VM format command')
     binary, target = command['binary'], command['target']
     fields(binary, ('path', 'sha256'), 'VM format binary')
-    fields(target, ('fd', 'identity', 'base_path', 'base_format'), 'VM format target')
+    fields(target, ('fd', 'identity', 'base_path', 'base_format',*(['snapshot'] if 'snapshot' in target else [])), 'VM format target')
     require(binary['path'] == '/usr/bin/qemu-img' and digest(binary['sha256']) and digest(command['request_sha256'])
             and command['environment'] == ENVIRONMENT and type(target['fd']) is int and 3 <= target['fd'] < 2**20,
             'pinned qemu-img and original inherited target required')
@@ -33,6 +34,16 @@ def validate_command(command):
             and identity['inode'] > 0 and identity['mode'] == 0o600, 'original private VM format inode required')
     expected = [binary['path'], 'create', '-q', '-f', 'qcow2', '-F', target['base_format'],
                 '-o', 'compat=1.1,lazy_refcounts=off', '-b', target['base_path'], f'/proc/self/fd/{target["fd"]}']
+    if 'snapshot' in target:
+        value=target['snapshot']
+        fields(value,('action','name','marker_sha256','baseline'),'original disk snapshot command')
+        require(value['action'] in ('create','apply') and digest(value['marker_sha256'])
+                and re.fullmatch('dnlab-pristine-[0-9a-f]{32}',value['name'])
+                and (value['baseline'] is None if value['action']=='create'
+                     else isinstance(value['baseline'],dict) and value['baseline'].get('name')==value['name']),
+                'original pristine disk snapshot required')
+        expected=[binary['path'],'snapshot','-q','-f','qcow2',
+                  '-c' if value['action']=='create' else '-a',value['name'],f'/proc/self/fd/{target["fd"]}']
     require(command['argv'] == expected, 'fixed VM overlay create command required')
     return command
 
@@ -54,6 +65,17 @@ def command_plan(request, binary, target_fd, identity):
     return validate_command(command)
 
 
+def snapshot_command(request,binary,target_fd,identity,*,operation,baseline=None):
+    command=command_plan(request,binary,target_fd,identity)
+    require(isinstance(operation,str) and re.fullmatch('[0-9a-f]{32}',operation),'original disk operation required')
+    action='create' if baseline is None else 'apply'
+    name='dnlab-pristine-'+request['nonce']
+    command['target']['snapshot']=dict(action=action,name=name,marker_sha256=fingerprint(request),baseline=deepcopy(baseline))
+    command['request_sha256']=fingerprint(dict(overlay=request,operation=operation,baseline=baseline))
+    command['argv']=[binary['path'],'snapshot','-q','-f','qcow2','-c' if baseline is None else '-a',name,f'/proc/self/fd/{target_fd}']
+    return validate_command(command)
+
+
 def serve(source, sink, binary_fd, target_fd, *, execute):
     packet = frame(source)
     fields(packet, ('token', 'command'), 'VM format worker packet')
@@ -65,6 +87,15 @@ def serve(source, sink, binary_fd, target_fd, *, execute):
 
     def empty_original():
         info = os.fstat(target_fd)
+        snapshot=command['target'].get('snapshot')
+        if snapshot is not None:
+            require(file_identity(info)==command['target']['identity'] and info.st_size>=104
+                    and os.getxattr(target_fd,MARKER)==snapshot['marker_sha256'].encode('ascii'),
+                    'original disk snapshot inode/marker differs')
+            inspect_header(target_fd,snapshot=snapshot['baseline'])
+            if snapshot['action']=='create':pristine_map(target_fd)
+            else:disk_snapshot(target_fd,pristine=True)
+            return
         require(file_identity(info) == command['target']['identity'] and info.st_size == 0
                 and os.getxattr(target_fd, MARKER) == command['request_sha256'].encode('ascii'),
                 'original empty VM overlay inode/marker differs')

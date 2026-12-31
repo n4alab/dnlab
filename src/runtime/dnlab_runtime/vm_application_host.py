@@ -277,12 +277,13 @@ class NativeVMStartFactory:
             verify_scope=self.verify_scope, tap_inventory=current.inventory, feed=current.feed,
             qemu_sdk=current.qemu_sdk, qemu=self.qemu, policy=current.policy,
             verify_qemu=self.verify_qemu, formatter=self.formatter, image_binary=self.image_binary,
-            verify_formatter=self.verify_formatter, events=self.events, process_factory=self._process)
+            verify_formatter=self.verify_formatter, events=self.events, process_factory=self._process,disk_baseline=True)
         tap_context = dict(boot_id=self.context['boot_id'], **self.context['namespaces']['net'])
         controller.arguments = (operation, template, assets.publication['directory'], tap_context, taps)
         return controller
 
     def observe(self, operation, receipt):
+        from .vm_storage import storage_generation
         original = self.definitions.read(operation)
         boot = original.get('boot')
         require(boot is not None and boot['process_record'] is not None,
@@ -290,6 +291,7 @@ class NativeVMStartFactory:
         record = boot['process_record']
         require(fingerprint(record) == receipt['process_record_sha256'],
                 'original application QEMU process receipt changed')
+        generation=storage_generation(self.journal,original['birth'])
         if original['phase']=='retired':
             from .vm_application import completed_removal
             removal=completed_removal(self.journal,operation)
@@ -300,18 +302,18 @@ class NativeVMStartFactory:
             except FileNotFoundError:pass
             else:require(False,'retired application directory reappeared')
             return dict(domain_uuid=original['birth']['uuid'],state='absent',
-                        process_record_sha256=fingerprint(record))
+                        process_record_sha256=fingerprint(record),storage_generation=generation)
         domain = self.definitions.connection.lookupByUUIDString(original['birth']['uuid'])
         state = domain.state()[0]
         if state==5:
             from .vm_shutdown import stopped_proof
             stopped_proof(self.definitions,original)
             return dict(domain_uuid=original['birth']['uuid'],state='stopped',
-                        process_record_sha256=fingerprint(record))
+                        process_record_sha256=fingerprint(record),storage_generation=generation)
         require(state in (1, 3), 'VM state requires original-controller reconciliation')
         self._observer(boot['reference'], record)(deepcopy(original['birth']))
         return dict(domain_uuid=original['birth']['uuid'], state='running' if state == 1 else 'paused',
-                    process_record_sha256=fingerprint(record))
+                    process_record_sha256=fingerprint(record),storage_generation=generation)
 
     def _lifecycle_instance(self, request, *, reopen_stopped=False):
         from .vm_application import lifecycle_owner
@@ -354,6 +356,11 @@ class NativeVMStartFactory:
                 'original stopped VM resources changed while reopening')
         self.definitions.preflight.register(VMResourcePreflight(storage,controller.taps))
         self.controllers[creator]=controller
+
+    def wipe(self,operation,request):
+        creator,instance=self._lifecycle_instance(request,reopen_stopped=True)
+        require(not getattr(instance,'user_console_active',False),'original interactive console is still attached')
+        return instance.storage(creator).wipe(operation,creator)
 
     def restart(self, operation, request):
         """Ordinary start of a stopped VD, retaining its original allocation."""
@@ -444,7 +451,7 @@ def assemble_initial(*, definitions, native, runtime, context, read_context, pro
              storage_root, storage_operation, files, window, assets, template,
              bundle_root, scope_sha256, verify_scope, tap_inventory,
              feed, qemu_sdk, qemu, policy, verify_qemu, formatter, image_binary,
-             verify_formatter, events=None, process_factory=PinnedQEMUProcess):
+             verify_formatter, events=None, process_factory=PinnedQEMUProcess,disk_baseline=False):
     """Wire original controllers; creates only controller journal tables.
 
     storage_root is the live readonly original VMStorageRoot capability. Native
@@ -491,6 +498,7 @@ def assemble_initial(*, definitions, native, runtime, context, read_context, pro
     storage = VMLocalStorageFactory(directories, taps, runtime, assets=assets,
         writers=writers, formatter=formatter, binary=image_binary,
         verify_formatter=verify_formatter)
+    storage.baseline_enabled=disk_baseline
     def observer(reference, record):
         return LibvirtDomainObserver(definitions.connection, reference,
             xml_inactive_flag=2, process=PinnedQEMUProcess(record))

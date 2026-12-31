@@ -40,6 +40,7 @@ class VMLocalStorageFactory:
         self.formatter,self.binary = deepcopy(formatter),deepcopy(binary)
         self.profile_sha256 = fingerprint(dict(formatter=formatter,binary=binary))
         self.epoch = fingerprint(runtime.check());self._storage = {}
+        self.baseline_enabled=False
         self._guard()
 
     def _guard(self):
@@ -79,6 +80,7 @@ class VMLocalStorageFactory:
                 self._storage[operation] = DirectoryVMStorage(self.directories,operation,
                     assets=self._assets,writers=self.writers,binary=deepcopy(self.binary),runner_factory=lambda:self._runner(operation))
             storage = self._storage[operation]
+            storage.baseline_enabled=self.baseline_enabled
             require(storage.directories is self.directories and storage.operation == operation
                     and storage.directory == directory and storage.writers is self.writers,
                     'original VM storage factory capability changed')

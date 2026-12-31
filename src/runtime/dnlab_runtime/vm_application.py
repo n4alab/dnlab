@@ -163,6 +163,10 @@ def owned_domain_uuids(journal,host_id):
 def verify_lifecycle_completion(journal,operation,request,value,state):
     """Authenticate the exact native completion already verified by its owner."""
     binding=original_binding(journal,request)
+    if request['action']=='wipe':
+        if state!='stopped' or value!=completed_wipe(journal,operation,request):
+            raise Conflict('original completed disk reset required')
+        return
     if request['action']=='stop':
         from .vm_shutdown import _read
         original=_read(journal,operation)
@@ -183,6 +187,29 @@ def verify_lifecycle_completion(journal,operation,request,value,state):
             or value['birth']['template_sha256']!=binding['template_sha256']
             or value['birth']['lab_id']!=request['lab_id'] or value['birth']['node_id']!=request['node_id']):
         raise Conflict('original native VM lifecycle completion required')
+
+
+def completed_wipe(journal,operation,request):
+    from .vm_storage import VMStorage
+    from .vm_shutdown import _read as read_shutdown
+    binding=original_binding(journal,request);creator=binding['creator_operation_id']
+    row=journal.db.execute('SELECT * FROM vm_storage_intents WHERE id=?',(creator,)).fetchone()
+    if row is None:raise Conflict('original VM storage reset receipt missing')
+    value=json.loads(row['payload']);birth=value['birth']
+    if (fingerprint(value)!=row['fingerprint'] or value['id']!=creator or birth['creator_operation_id']!=creator
+            or birth['uuid']!=row['domain_uuid'] or birth['uuid']!=binding['domain_uuid']
+            or birth['lab_id']!=request['lab_id'] or birth['node_id']!=request['node_id']
+            or birth['template_sha256']!=binding['template_sha256'] or birth['generation']!=binding['generation']):
+        raise Conflict('original VM disk reset owner differs')
+    reader=VMStorage.__new__(VMStorage);reader.journal=journal
+    wipe=reader.read_wipe(operation,value)
+    if (wipe['phase']!='completed' or wipe['proof']!=VMStorage._wipe_proof(value,wipe)
+            or len(wipe['items'])!=len(value['items'])):raise Conflict('original VM disk reset receipt differs')
+    shutdown=read_shutdown(journal,wipe['shutdown_id'])
+    if not (shutdown['phase']=='completed' and shutdown['birth']==birth and fingerprint(shutdown['proof'])==wipe['shutdown_sha256']
+            and fingerprint(shutdown['original']['boot']['process_record'])==binding['process_record_sha256']):
+        raise Conflict('original disk reset shutdown proof differs')
+    return deepcopy(wipe['proof'])
 
 
 def release_removed_resources(journal,operation,request,completion):
@@ -273,7 +300,8 @@ class VMApplication:
 
     @property
     def actions(self):
-        return ['start']+(['stop'] if self.stop is not None else [])+(['remove'] if self.remove is not None else [])
+        return ['start']+(['stop'] if self.stop is not None else [])+(['remove'] if self.remove is not None else [])+(
+            ['wipe'] if callable(getattr(self.prepare_start,'wipe',None)) else [])
 
     def plan(self, raw):
         request = validate_request(raw)
@@ -356,10 +384,11 @@ class VMApplication:
                     return self.journal.get(operation)
                 self.journal.phase(operation, 'applying')
                 if request['action']!='start':
-                    completion=getattr(self,request['action'])(operation,deepcopy(request))
+                    callback=self.prepare_start.wipe if request['action']=='wipe' else getattr(self,request['action'])
+                    completion=callback(operation,deepcopy(request))
                     self.journal.finish(operation,request['spec'],
-                        'stopped' if request['action']=='stop' else 'removed',
-                        stop_finished=request['action']=='stop',vm_completion=completion)
+                        'removed' if request['action']=='remove' else 'stopped',
+                        stop_finished=request['action'] in ('stop','wipe'),vm_completion=completion)
                     return self.journal.get(operation)
                 if request['expected_revision']:
                     completion=self.prepare_start.restart(operation,deepcopy(request))
@@ -431,7 +460,9 @@ class VMApplication:
         current,value=self._committed(lab,node)
         observed = self.observe(value['id'], deepcopy(value['receipt']))
         if (not isinstance(observed, dict)
-                or set(observed) != {'domain_uuid', 'state', 'process_record_sha256'}
+                or set(observed) not in ({'domain_uuid', 'state', 'process_record_sha256'},
+                                        {'domain_uuid','state','process_record_sha256','storage_generation'})
+                or 'storage_generation' in observed and (type(observed['storage_generation']) is not int or observed['storage_generation']<1)
                 or observed['domain_uuid'] != value['birth']['uuid']
                 or observed['process_record_sha256'] != value['receipt']['process_record_sha256']
                 or observed['state'] not in ('running', 'paused', 'stopped', 'absent')):
@@ -447,7 +478,7 @@ class VMApplication:
                     raise Conflict('pending VM operation differs from committed owner')
                 operation={k:saved[k] for k in ('id','request_id','phase','cancel_requested')}
                 operation['action']=request['action']
-        return {'lab_id': lab, 'node_id': node, 'revision': current['revision'],
+        result={'lab_id': lab, 'node_id': node, 'revision': current['revision'],
                 'journal_id': self.journal.identity, 'guest_readiness': 'unknown',
                 'workload_type': 'vm', 'committed_state': current['state'],
                 'observed_state': observed['state'], 'domain_uuid': value['birth']['uuid'],
@@ -456,6 +487,8 @@ class VMApplication:
                 'vm_binding':self.journal.get(next(start_operations(self.journal,lab,node))[0])['vm_binding'],
                 'template_sha256': value['birth']['template_sha256'],
                 'console_endpoint_sha256': value['receipt']['console_endpoint_sha256']}
+        if 'storage_generation' in observed:result['storage_generation']=observed['storage_generation']
+        return result
 
     def offline(self, lab, *, retired=False):
         """Qualify this lab's quiescent owners, not physical resource absence."""
@@ -481,6 +514,16 @@ class VMApplication:
             nodes[row['node']]={k:view[k] for k in ('revision','committed_state','vm_binding')}
         if any(retained.get(r['node'])!=r['operation_id'] for r in db.execute('SELECT node,operation_id FROM resources WHERE lab=?',(lab,))):
             raise Conflict('offline VM lab contains orphan reservations')
+        if 'vm_storage_intents' in tables:
+            for row in db.execute("SELECT payload,fingerprint FROM vm_storage_intents WHERE json_extract(payload,'$.birth.lab_id')=?",(lab,)):
+                storage=json.loads(row['payload'])
+                if fingerprint(storage)!=row['fingerprint']:
+                    raise Conflict('offline VM disk reset requires original recovery')
+                if 'wipe_id' in storage:
+                    from .vm_storage import VMStorage
+                    reader=VMStorage.__new__(VMStorage);reader.journal=self.journal
+                    if reader.read_wipe(storage['wipe_id'],storage)['phase']!='completed':
+                        raise Conflict('offline VM disk reset requires original recovery')
         if 'vm_definition_intents' in tables:
             from .vm_definition import VMDefinitionDriver
             reader=VMDefinitionDriver.__new__(VMDefinitionDriver);reader.journal=self.journal

@@ -15,7 +15,27 @@ from .backend_reservations import verify_tap_reservations
 from .libvirt_xml import absolute
 from .manifest import Conflict, canonical, fingerprint
 from .qemu_process import validate_process_record
+from .libvirt_account_commands import reference_proof
+from .vm_overlay_worker import snapshot_command,validate_command
 from .vm_template import digest, fields, require, template_digest, validate_template
+
+
+def storage_generation(journal,birth):
+    """Current original disk metadata, without reopening physical admission."""
+    row=journal.db.execute('SELECT * FROM vm_storage_intents WHERE id=?',(birth['creator_operation_id'],)).fetchone()
+    require(row is not None,'original VM storage publication missing')
+    value=json.loads(row['payload'])
+    require(fingerprint(value)==row['fingerprint'] and value['id']==birth['creator_operation_id']
+            and value['birth']==birth and row['domain_uuid']==birth['uuid'] and value['phase']=='ready',
+            'original VM storage publication differs')
+    generation=value.get('generation',1)
+    require(type(generation) is int and generation>=1,'original storage generation required')
+    if 'wipe_id' in value:
+        reader=VMStorage.__new__(VMStorage);reader.journal=journal
+        wipe=reader.read_wipe(value['wipe_id'],value)
+        require(generation==wipe['previous_generation']+(wipe['phase']=='completed'),'original storage generation receipt differs')
+    else:require(generation==1,'original storage reset publication missing')
+    return generation
 
 
 def disk_plan(definition, template, bundle_root, session_profile):
@@ -49,9 +69,13 @@ class VMStorage:
                 'qualified VM asset, overlay and writer providers required')
         self.definitions, self.journal = definitions, definitions.journal
         self.assets, self.files, self.writers = assets, files, writers
+        self.baseline_enabled=False
         with self.journal.transaction():
             self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_storage_intents '
                 '(id TEXT PRIMARY KEY,domain_uuid TEXT UNIQUE NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL)')
+            self.journal.db.execute('CREATE TABLE IF NOT EXISTS vm_storage_wipes '
+                '(id TEXT PRIMARY KEY,definition_id TEXT NOT NULL,previous_generation INTEGER NOT NULL,'
+                'payload TEXT NOT NULL,fingerprint TEXT NOT NULL,UNIQUE(definition_id,previous_generation))')
 
     def _plan(self, definition, template, bundle_root):
         return disk_plan(definition,template,bundle_root,self.definitions.session.profile)
@@ -77,6 +101,7 @@ class VMStorage:
                 raise Conflict('original VM overlay intent differs')
             if item['phase'] == 'ready':self._proof(value, item, item['proof'])
             elif item['proof'] is not None:raise Conflict('unexpected VM overlay proof')
+            if 'baseline' in item:self._snapshot_record(value,item,item['baseline'])
         phases = [item['phase'] for item in value['items']]
         pending = [phase for phase in phases if phase != 'ready']
         if (phases != ['ready'] * (len(phases) - len(pending)) + pending
@@ -84,7 +109,158 @@ class VMStorage:
             raise Conflict('VM storage creation order differs')
         if value['phase'] == 'ready' and any(item['phase'] != 'ready' for item in value['items']):
             raise Conflict('incomplete VM storage set marked ready')
+        generation=value.get('generation',1)
+        require(type(generation) is int and generation>=1,'original VM storage generation differs')
+        if 'wipe_id' in value:
+            wipe=self.read_wipe(value['wipe_id'],value)
+            require(generation==wipe['previous_generation']+(wipe['phase']=='completed'),
+                    'original current storage reset generation differs')
+        else:require(generation==1,'original storage reset receipt missing')
         return value
+
+    def read_wipe(self,operation,value):
+        """One original operation; ordinary admission never scans wipe history."""
+        row=self.journal.db.execute('SELECT * FROM vm_storage_wipes WHERE id=?',(operation,)).fetchone()
+        require(row is not None,'original disk reset intent missing')
+        wipe=json.loads(row['payload'])
+        fields(wipe,('id','previous_generation','shutdown_id','shutdown_sha256','phase','items','proof'),'original VM disk reset')
+        require(fingerprint(wipe)==row['fingerprint'] and wipe['id']==row['id']==operation
+                and row['definition_id']==value['id'] and type(wipe['previous_generation']) is int
+                and wipe['previous_generation']==row['previous_generation'] and wipe['previous_generation']>=1
+                and isinstance(operation,str) and len(operation)==32 and all(c in '0123456789abcdef' for c in operation)
+                and isinstance(wipe['shutdown_id'],str) and wipe['shutdown_id']
+                and digest(wipe['shutdown_sha256']) and wipe['phase'] in ('pending','completed')
+                and len(wipe['items'])==len(value['items']),'original VM disk reset lineage differs')
+        for item,record in zip(value['items'],wipe['items']):
+            require(record['id']==uuid.uuid5(uuid.UUID(hex=operation),item['nonce']).hex,'original disk reset token differs')
+            require(item.get('baseline',{}).get('phase')=='completed','original pristine disk baseline missing')
+            self._snapshot_record(value,item,record,baseline=item['baseline']['proof']['snapshot'])
+        expected=self._wipe_proof(value,wipe) if wipe['phase']=='completed' else None
+        require(wipe['proof']==expected and (expected is None or all(r['phase']=='completed' for r in wipe['items'])),
+                'original disk reset completion differs')
+        return wipe
+
+    def _save_wipe(self,value,wipe):
+        self.journal.db.execute('UPDATE vm_storage_wipes SET payload=?,fingerprint=? WHERE id=? AND definition_id=?',
+                                (canonical(wipe),fingerprint(wipe),wipe['id'],value['id']))
+
+    @staticmethod
+    def _snapshot_record(value,item,record,*,baseline=None):
+        fields(record,('id','phase','command','reference','outcome','proof'),'original disk snapshot operation')
+        expected_id=uuid.uuid5(uuid.UUID(hex=value['id']),item['nonce']).hex if baseline is None else record['id']
+        require(isinstance(record['id'],str) and len(record['id'])==32
+                and all(c in '0123456789abcdef' for c in record['id']) and record['id']==expected_id
+                and record['phase'] in ('prepared','arming_requested','armed','release_requested','formatted','completed'),
+                'original disk snapshot phase or identity differs')
+        state=record['phase'];command=record['command'];reference=record['reference'];outcome=record['outcome'];proof=record['proof']
+        require(tuple(v is not None for v in (command,reference,outcome,proof))=={
+            'prepared':(False,False,False,False),'arming_requested':(True,False,False,False),
+            'armed':(True,True,False,False),'release_requested':(True,True,False,False),
+            'formatted':(True,True,True,False),'completed':(True,True,True,True)}[state],
+            'original disk snapshot receipts inconsistent')
+        if command is not None:
+            validate_command(command)
+            request=dict(operation_id=value['id'],nonce=item['nonce'],spec=item['spec'])
+            require(command==snapshot_command(request,command['binary'],command['target']['fd'],item['proof']['identity'],
+                operation=record['id'],baseline=baseline),'original disk snapshot command differs')
+        if reference is not None:reference_proof(reference,command)
+        if outcome is not None:
+            require(type(outcome.get('exit_code')) is int and outcome==dict(reference=reference,exit_code=0,stdout='',stderr=''),
+                    'original disk snapshot outcome differs')
+        if proof is not None:
+            fields(proof,('snapshot','inode','worker_reference_sha256','exit_code','pristine_disk'),'original disk snapshot proof')
+            require(proof['inode']==item['proof']['identity'] and proof['worker_reference_sha256']==fingerprint(reference)
+                    and type(proof['exit_code']) is int and proof['exit_code']==0 and proof['pristine_disk'] is True
+                    and proof['snapshot']['name']=='dnlab-pristine-'+item['nonce']
+                    and (baseline is None or proof['snapshot']==baseline),'original disk snapshot completion differs')
+
+    @staticmethod
+    def _new_snapshot(operation):
+        return dict(id=operation,phase='prepared',command=None,reference=None,outcome=None,proof=None)
+
+    @staticmethod
+    def _wipe_proof(value,wipe):
+        return dict(operation_id=wipe['id'],creator_operation_id=value['id'],birth_sha256=fingerprint(value['birth']),
+                    previous_generation=wipe['previous_generation'],generation=wipe['previous_generation']+1,
+                    shutdown_id=wipe['shutdown_id'],shutdown_sha256=wipe['shutdown_sha256'],
+                    disks=[fingerprint(r['proof']) for r in wipe['items']])
+
+    def _baseline_source(self,value):
+        definition=self.definitions.read(value['id'])
+        self.definitions._fence(definition);self.definitions._session(definition)
+        require(definition['phase']=='prepared' and definition.get('boot') is None
+                and definition.get('creation_ack') is None and not self._writer_state(value),
+                'disk baseline must precede original definition and every guest writer')
+        require(self.read(value['id'])==value,'original disk baseline intent changed')
+
+    def _baselines(self,operation):
+        value=self.read(operation)
+        def save():
+            with self.journal.transaction():self._save(value)
+        for item in value['items']:
+            if item.get('baseline',{}).get('phase')=='completed':continue
+            self._baseline_source(value)
+            if 'baseline' not in item:
+                item['baseline']=self._new_snapshot(uuid.uuid5(uuid.UUID(hex=operation),item['nonce']).hex)
+                with self.journal.transaction():self._save(value)
+            self.files.snapshot(deepcopy(item),operation,item['baseline'],save=save,
+                                preflight=lambda:self._baseline_source(value))
+        return self.read(operation)
+
+    def wipe(self,operation,creator):
+        """Reset retained disks to their original pre-boot native baselines."""
+        from .vm_application import lifecycle_owner
+        from .vm_shutdown import stopped_proof
+        with self.journal.vm_execution_lock(self.definitions.read(creator)['birth']):
+            request=self.journal.get(operation,private=True)['payload']
+            binding=lifecycle_owner(self.journal,request)
+            require(request['action']=='wipe' and binding['creator_operation_id']==creator,'original disk wipe parent required')
+            value=self.read(creator);definition=self.definitions.read(creator)
+            shutdown=stopped_proof(self.definitions,definition)
+            prior=self.journal.db.execute('SELECT id FROM vm_storage_wipes WHERE id=?',(operation,)).fetchone()
+            if prior:
+                wipe=self.read_wipe(operation,value)
+                if wipe['phase']=='completed':return deepcopy(wipe['proof'])
+                require(value.get('wipe_id')==operation,'original pending disk reset owner differs')
+            else:
+                self.observe(creator)
+                require(all(item.get('baseline',{}).get('phase')=='completed' for item in value['items']),
+                        'original pre-boot disk baseline unavailable; no reset adoption')
+                stop=self.journal.db.execute('SELECT id FROM vm_shutdown_intents WHERE definition_id=? AND boot_source_id=?',
+                    (creator,definition['boot']['source_id'])).fetchone()
+                require(stop is not None,'original disk reset shutdown reference missing')
+                wipe=dict(id=operation,previous_generation=value.get('generation',1),shutdown_id=stop['id'],shutdown_sha256=fingerprint(shutdown),
+                          phase='pending',items=[self._new_snapshot(uuid.uuid5(uuid.UUID(hex=operation),item['nonce']).hex)
+                                                for item in value['items']],proof=None)
+                value['wipe_id']=operation
+                with self.journal.transaction():
+                    self.journal.db.execute('INSERT INTO vm_storage_wipes VALUES(?,?,?,?,?)',
+                        (operation,creator,wipe['previous_generation'],canonical(wipe),fingerprint(wipe)))
+                    self._save(value)
+            def preflight():
+                current=self.journal.get(operation,private=True)
+                require(current['phase']=='applying' and current['payload']==request
+                        and lifecycle_owner(self.journal,request)==binding and self.read(creator)==value
+                        and self.read_wipe(operation,value)==wipe,
+                        'original applying disk reset parent changed')
+                original=self.definitions.read(creator)
+                self.definitions._fence(original);self.definitions._session(original)
+                require(original==definition and stopped_proof(self.definitions,original)==shutdown
+                        and not self._writer_state(value),'original stopped disk writer or shutdown changed')
+                domain=self.definitions.connection.lookupByUUIDString(value['birth']['uuid'])
+                require(domain.hasManagedSaveImage(0)==0,'saved RAM must not survive a disk reset')
+            preflight()
+            def save():
+                with self.journal.transaction():self._save_wipe(value,wipe)
+            for item,record in zip(value['items'],wipe['items']):
+                self.files.snapshot(deepcopy(item),creator,record,save=save,preflight=preflight,
+                                    baseline=item['baseline']['proof']['snapshot'])
+            preflight();wipe.update(phase='completed',proof=self._wipe_proof(value,wipe))
+            value['generation']=wipe['previous_generation']+1
+            with self.journal.transaction():
+                self._save_wipe(value,wipe);self._save(value)
+            self.observe(creator)
+            return deepcopy(wipe['proof'])
 
     def _save(self, value):
         self.journal.db.execute('UPDATE vm_storage_intents SET payload=?,fingerprint=? WHERE id=?',
@@ -162,6 +338,7 @@ class VMStorage:
                 value = self.read(operation)
                 if value['template'] != template or value['bundle_root'] != bundle_root:
                     raise Conflict('original VM storage request differs')
+                if any(i.get('baseline',{}).get('phase','completed')!='completed' for i in value['items']):return value
                 return self.observe(operation)
             value = dict(id=operation, birth=deepcopy(definition['birth']), definition_sha256=definition['request_fingerprint'],
                          template=deepcopy(template), bundle_root=bundle_root, storage_type=storage_type, phase='prepared',
@@ -177,6 +354,8 @@ class VMStorage:
 
     def observe(self, operation):
         value = self.read(operation)
+        require('wipe_id' not in value or self.read_wipe(value['wipe_id'],value)['phase']=='completed',
+                'original disk wipe remains pending; no guest start authorized')
         definition = self.definitions.read(operation)
         writers = self._check(value, mutate=False)
         # Uncertain creates are excluded from ordinary physical admission
@@ -206,7 +385,9 @@ class VMStorage:
     def apply(self, operation):
         with self.journal.vm_execution_lock(self.definitions.read(operation)['birth']):
             value = self.read(operation)
-            if value['phase'] == 'ready':return self.observe(operation)
+            if value['phase'] == 'ready':
+                if self.baseline_enabled:self._baselines(operation)
+                return self.observe(operation)
             for item in value['items']:
                 self._check(value, mutate=True)
                 if item['phase'] == 'ready':
@@ -230,4 +411,5 @@ class VMStorage:
                 with self.journal.transaction():self._save(value)
             value['phase'] = 'ready'
             with self.journal.transaction():self._save(value)
+            if self.baseline_enabled:self._baselines(operation)
             return self.observe(operation)

@@ -24,6 +24,7 @@ class _FakeJumphost:
 
 
 class _FakeRuntime:
+    kind = 'linux'
     node = "r1"
     host = "worker1"
     container = "clab-demo-r1"
@@ -179,6 +180,38 @@ def test_node_start_endpoint_reports_completed_operation(monkeypatch):
     assert result["_operation_outcome"] == "completed"
 
 
+def test_vm_persistence_wipe_dispatches_original_controller_without_legacy_deletion(monkeypatch):
+    from types import SimpleNamespace
+    calls=[]
+    monkeypatch.setattr(api,'parse_topology',lambda *a,**k:SimpleNamespace(nodes={'r1':SimpleNamespace(kind='vm')}))
+    class Controller:
+        def __init__(self,*a,**k):pass
+        def wipe(self,node,**options):
+            calls.append((node,options))
+            return SimpleNamespace(node_runtime={node:SimpleNamespace(host='master',runtime_status={'storage_generation':2})})
+    monkeypatch.setattr(api,'NodeLifecycleController',Controller)
+    monkeypatch.setattr(api,'_wipe_node_persist_dir',lambda *a:pytest.fail('legacy deletion is forbidden for VM disks'))
+    result=asyncio.run(api.lab_persistence_wipe_node(api.NodeRequest(topology_file='fixture.yml',node='r1',request_id='original-wipe')))
+    assert result==dict(workload_type='vm',storage_generation=2,results={'master':'ok'})
+    assert calls==[('r1',{'request_id':'original-wipe'})]
+
+
+def test_independent_native_node_actions_do_not_wait_for_legacy_global_lock(monkeypatch):
+    import threading
+    entered=threading.Barrier(2);calls=[]
+    class Controller:
+        def __init__(self,*a,**k):pass
+        def restart(self,node):
+            entered.wait(timeout=5);calls.append(node);return _FakeState()
+    monkeypatch.setattr(api,'NodeLifecycleController',Controller)
+    monkeypatch.setattr(api,'_is_native_vm',lambda *a:True)
+    async def exercise():
+        async with api._mutating_lock:
+            await asyncio.wait_for(asyncio.gather(*[api._node_mutation(api.NodeRequest(topology_file='fixture.yml',node=n),'restart') for n in ('a','b')]),timeout=8)
+    asyncio.run(exercise())
+    assert sorted(calls)==['a','b']
+
+
 def test_duplicate_start_is_rejected_while_operation_is_registered():
     async def exercise():
         req = api.NodeRequest(topology_file="/tmp/demo.yml", node="r1")
@@ -275,6 +308,7 @@ def test_runtime_relay_endpoint_resolves_new_node_alias(monkeypatch):
         node: str
         host: str
         container: str
+        kind: str = 'linux'
 
     class State:
         node_runtime = {
