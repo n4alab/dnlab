@@ -52,8 +52,7 @@ def compile_service_intent(topo,model,configs,*,extra_dns_entries=()):
         dhcp=compile_dhcp(topo,model,services,dns['ip'])
         if jump['dhcp']!=dhcp:
             raise SegmentError('DHCP config differs from original management intent')
-        # Publish both the VD's logical name and its existing native container
-        # name; reject contradictory aliases before touching any service.
+        # VM DNS names are logical identities, never invented Docker names.
         entries=[];aliases={}
         def add(entry):
             if (not isinstance(entry,HostEntry) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,252}',entry.name)
@@ -65,7 +64,8 @@ def compile_service_intent(topo,model,configs,*,extra_dns_entries=()):
                 raise SegmentError('management DNS alias conflicts with resolved VD')
             if key not in aliases:aliases[key]=entry.ip;entries.append(entry)
         for name,node in sorted(topo.nodes.items()):
-            for alias in dict.fromkeys((name,micro_vd_container_name(topo.name,name))):
+            aliases_for_node=(name,) if node.kind=='vm' else (name,micro_vd_container_name(topo.name,name))
+            for alias in dict.fromkeys(aliases_for_node):
                 add(HostEntry(alias,node.mgmt_ipv4,'A'))
                 if node.mgmt_ipv6:add(HostEntry(alias,node.mgmt_ipv6,'AAAA'))
         for entry in extra_dns_entries:add(entry)

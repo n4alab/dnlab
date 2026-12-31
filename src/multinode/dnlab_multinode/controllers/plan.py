@@ -62,11 +62,12 @@ class PlanController:
                 f"Lab '{self.topo.name}' has a pending teardown. Restore all hosts and "
                 "wait for lab-cleanup to finish, or run destroy again before deploying it."
             )
+        vm=any(node.kind=='vm' for node in self.topo.nodes.values())
         if self.native_management or self.topo.native_management:
             from dnlab_multinode.services.management_segments import resolve, SegmentError
             if previous_state is not None and not previous_state.management_plan:
                 raise SegmentError("Native segment planning refuses implicit legacy state conversion")
-            self.topo, _ = resolve(self.topo, previous_state.management_plan if previous_state else None)
+            if not vm:self.topo, _ = resolve(self.topo, previous_state.management_plan if previous_state else None)
         else:
             previous_reservations = (
                 previous_state.mgmt_ip_reservations if previous_state is not None else {}
@@ -116,6 +117,24 @@ class PlanController:
                 self.runtime_targets={host:dict(host=host,socket_path='/run/dnlab-runtime/runtime.sock',container_name=None)
                                       for host in clients}
                 self.vd_resources,eligible=vm_resources(self.topo.nodes,self.vm_catalogs)
+                if self.native_management or self.topo.native_management:
+                    from dnlab_multinode.services.vm_catalog import templates_by_host,image_digest
+                    from dnlab_multinode.services.management_segments import resolve
+                    available=templates_by_host(self.vm_catalogs)
+                    previous=previous_state.management_plan if previous_state else None
+                    raw_nodes=self.topo.raw.get('topology',{}).get('nodes',{})
+                    for name,node in self.topo.nodes.items():
+                        retained=(previous or {}).get('assignments',{}).get(name)
+                        descriptor=next(values[image_digest(node.image)] for values in available.values()
+                                        if image_digest(node.image) in values)
+                        if 'management_port' not in raw_nodes.get(name,{}):
+                            if retained:node.management_port=retained['port']
+                            elif descriptor['management']['mode']=='oob':
+                                node.management_port=descriptor['management']['eligible_ports'][0]
+                            else:raise PlanError('VM selected-data management requires an explicit qualified port')
+                        if node.management_port not in descriptor['management']['eligible_ports']:
+                            raise PlanError('VM management port differs from the qualified template')
+                    self.topo,_=resolve(self.topo,previous)
             missing = {} if vm else check_images_on_hosts(unique_images, clients)
             if missing:
                 lines = []

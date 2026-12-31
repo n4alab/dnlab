@@ -1,0 +1,16 @@
+id: 20261231-231035-resolve-vm-deployment-inputs-from-placem
+type: change
+title: Resolve VM deployment inputs from placement and template ports
+description: Scope management preparation to assigned hosts and the infrastructure
+  master, derive stable VM NIC identities through the existing identity function,
+  and select template OOB ports before management ledger resolution. Managed VM batches
+  consume these inputs and DNS publishes logical VM names. Completed VM binding
+  observations reuse authenticated admission instead of querying capabilities again.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

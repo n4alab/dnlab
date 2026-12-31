@@ -92,6 +92,11 @@ class RuntimeInitialDeployment:
                     or 'journal_id' in member and member['journal_id']!=owner['journal_id']):
                 raise RuntimeOperationError('initial deployment runtime differs from original management parent')
         if observe:
+            if all(m['request'].get('schema_version')==2 for m in members):
+                # The sealed release already authenticates these targets.
+                # Original VM/interface observations and management usage own
+                # fresh continuity; polling must not readmit every backend.
+                return
             # Include original hosts without a VD in this batch. This is a
             # read-only observation outside the local admission transaction.
             for host,owner in sorted(original['targets'].items()):
@@ -108,6 +113,13 @@ class RuntimeInitialDeployment:
         """Consume the existing coordinator's release, placement and ledger."""
         parent,original=self.released_parent(topo.name,management_key)
         model=original['plan']['services']['management_plan']
+        if all(n.kind=='vm' for n in topo.nodes.values()) and 'nic_identities' not in options:
+            from ..services.runtime_manifest import vm_deployment_inputs
+            prepared=vm_deployment_inputs(topo,plan,catalogs=options['catalogs'],
+                targets={h:v['target'] for h,v in original['targets'].items()},management_plan=model)
+            if options['targets']!=prepared['targets']:raise RuntimeOperationError('assigned VM targets differ from original management parent')
+            topo,plan=prepared['topology'],prepared['plan']
+            options={**options,'targets':prepared['targets'],'nic_identities':prepared['nic_identities']}
         if 'management_plan' in options and options['management_plan']!=model:
             raise RuntimeOperationError('requested initial ledger differs from original management parent')
         if 'lab_generation' in options and options['lab_generation']!=parent['generation']:
@@ -230,6 +242,7 @@ class RuntimeInitialDeployment:
 
     def client(self,value):
         client=self.factory(value['target']).bound_to(value['journal_id'])
+        if value['request'].get('schema_version')==2:return client
         caps=client.qualify_node(kind=value['request']['spec']['kind'],inspection=True,request_controls=True,resource_preflight=True,management_identity=bool(value['request'].get('spec',{}).get('management')),data_endpoints=bool(value['request'].get('spec',{}).get('endpoints')))
         if caps.get('journal_id')!=value['journal_id']:raise RuntimeOperationError('initial deployment runtime journal changed')
         return client

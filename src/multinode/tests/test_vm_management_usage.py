@@ -1,5 +1,6 @@
 """VM batches hand off the existing released infrastructure ownership proof."""
 from copy import deepcopy
+import pytest
 
 from tests.test_runtime_initial_deploy import world
 from tests.test_native_lifecycle_parser import segmented
@@ -9,7 +10,8 @@ from tests.test_vm_initial_deployment import VMClient
 from dnlab_multinode.controllers.runtime_deploy import RuntimeInitialDeployment
 
 
-def test_vm_batch_uses_original_management_parent_without_container_network_fields(managed,catalog):
+@pytest.mark.parametrize('explicit_identities',[True,False])
+def test_vm_batch_uses_original_management_parent_without_container_network_fields(managed,catalog,explicit_identities):
     world,topo,schedule,options=managed
     old,store,clients,engines,_=world
     hosts={host:VMClient() for host in clients}
@@ -32,6 +34,7 @@ def test_vm_batch_uses_original_management_parent_without_container_network_fiel
         identities[node.name]={'eth0':dict(mac=node.mgmt_mac,mtu=1500,link_state='up')}
     options={**options,'catalogs':{h:{**descriptor,'journal_id':c.journal} for h,c in hosts.items()},
              'nic_identities':identities}
+    if not explicit_identities:options.pop('nic_identities')
     batch.prepare_managed_topology(topo,schedule,'vm-deploy','management',**options)
     assert batch.advance('demo','vm-deploy')['phase']=='applying' and not calls
     for client in hosts.values():client.complete()

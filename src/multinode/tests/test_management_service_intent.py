@@ -127,3 +127,12 @@ def test_health_record_is_original_and_bound_even_without_vds(topo_factory):
     assert [record['address'],record['name']] in [line.split() for line in result['dns']['content'].splitlines()]
     with pytest.raises(SegmentError,match='alias conflicts'):
         compile_service_intent(topo,model,configs,extra_dns_entries=[HostEntry(record['name'],'192.0.2.55','A')])
+
+
+def test_vm_service_dns_uses_logical_names_without_container_aliases(topo_factory):
+    topo,model,configs=inputs(topo_factory(num_workers=0))
+    for node in topo.nodes.values():node.kind='vm'
+    result=compile_service_intent(topo,model,configs)
+    names={line.split()[1] for line in result['dns']['content'].splitlines() if line.strip() and not line.startswith('#')}
+    assert set(topo.nodes)<=names
+    assert all(micro_vd_container_name(topo.name,name) not in names for name in topo.nodes)

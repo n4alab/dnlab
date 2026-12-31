@@ -27,6 +27,57 @@ def identifier(value,field):
 def edge_key(a,ia,b,ib):return tuple(sorted(((a,ia),(b,ib))))
 
 
+def vm_deployment_inputs(topo,plan,*,catalogs,targets,management_plan=None):
+    """Resolve normal deployment inputs using placement and existing identities.
+
+    The resulting NIC map is persisted by the initial batch before allocation.
+    No host interface name is inferred here. Unassigned workers do not enter
+    management preparation merely because they occur in the hosts file.
+    """
+    from .config import _identity_digest
+    from .management_segments import resolve
+    from .vm_catalog import image_digest,templates_by_host
+    from .custom_runtime import CustomRuntimeError
+    topo,plan=deepcopy((topo,plan))
+    assigned={host for host,row in plan.assignments.items() if row.vd_names}
+    if not topo.nodes or any(n.kind!='vm' for n in topo.nodes.values()):
+        raise NativeManifestError('native deployment requires a VM-only topology')
+    selected=assigned|{'master'}
+    if not selected<=set(topo.all_hosts) or not selected<=set(targets):
+        raise NativeManifestError('assigned and infrastructure hosts require original runtime targets')
+    topo.workers={h:v for h,v in topo.workers.items() if h in selected}
+    plan.assignments={h:v for h,v in plan.assignments.items() if h in selected}
+    node_targets={h:deepcopy(targets[h]) for h in assigned}
+    placement=_placement(topo,plan,node_targets)
+    try:available=templates_by_host({h:catalogs[h] for h in assigned})
+    except (CustomRuntimeError,KeyError) as exc:raise NativeManifestError('assigned immutable VM catalogs required') from exc
+    # Resolve the selected template port before the common management compiler
+    # applies its historical eth0 default.
+    descriptors={}
+    for name,node in topo.nodes.items():
+        descriptor=available[placement[name]].get(image_digest(node.image))
+        if descriptor is None:raise NativeManifestError('assigned host lacks original immutable VM template')
+        if not node.management_port and descriptor['management']['mode']=='oob':
+            node.management_port=descriptor['management']['eligible_ports'][0]
+        if node.management_port not in descriptor['management']['eligible_ports']:
+            raise NativeManifestError('explicit qualified VM management port required')
+        descriptors[name]=descriptor
+    topo,model=resolve(topo,management_plan,prepare_probes=management_plan is None)
+    identities={}
+    for name,node in sorted(topo.nodes.items()):
+        ports={}
+        for nic in descriptors[name]['hardware']['nics']:
+            seed=_identity_digest(topo.name,node,'vm-nic:'+nic['id'])
+            mac=node.mgmt_mac if nic['id']==node.management_port else ':'.join(['02']+[f'{v:02x}' for v in seed[:5]])
+            ports[nic['id']]=dict(mac=mac,mtu=1500,link_state='up')
+        identities[name]=ports
+    # The existing initial compiler validates the full map and reserves it in
+    # the batch before allocation; input resolution does not repeat admission.
+    return dict(topology=topo,plan=plan,management_plan=model,nic_identities=identities,
+                targets=node_targets,management_targets={h:deepcopy(targets[h]) for h in selected},
+                catalogs={h:deepcopy(catalogs[h]) for h in assigned})
+
+
 def compile_vm_initial(topo,plan,*,batch_id,targets,catalogs,nic_identities,
                        lab_generation=1,management_plan=None,management_services=None):
     """Compile existing placement into native VM intents and logical links.

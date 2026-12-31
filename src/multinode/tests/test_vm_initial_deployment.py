@@ -70,7 +70,6 @@ def test_vm_batch_admits_all_before_dispatch_and_submits_independent_vds_before_
     assert not client.remote and store.db.execute('SELECT count(*) FROM operations').fetchone()[0]==2
     assert driver.advance('lab','deploy')['phase']=='applying'
     assert client.calls==['start-R1','start-R2']
-
     assert all(value['phase']=='queued' for value in client.remote.values())
     client.complete()
     assert driver.advance('lab','deploy')['phase']=='completed'
@@ -78,6 +77,13 @@ def test_vm_batch_admits_all_before_dispatch_and_submits_independent_vds_before_
     assert set(bindings)=={'R1','R2'}
     assert all(binding['workload_type']=='vm' and 'container_id' not in binding for binding in bindings.values())
     assert client.calls==['start-R1','start-R2']
+
+
+def test_completed_vm_binding_observation_does_not_repeat_capability_admission(batch,monkeypatch):
+    driver,client,store,members=batch
+    driver.prepare('lab','deploy',members);driver.advance('lab','deploy');client.complete();driver.advance('lab','deploy')
+    monkeypatch.setattr(client,'qualify_node',lambda **options:pytest.fail('completed binding polling must not readmit the backend'))
+    assert set(driver.bindings('lab','deploy'))=={'R1','R2'}
 
 
 def test_vm_publication_uses_template_and_ledger_without_container_fields(batch):

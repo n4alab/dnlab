@@ -81,6 +81,34 @@ def test_vm_resources_use_exact_template_and_existing_scheduler_eligibility(vm_t
     assert value['management_attachments'][0]['mac']==vm_topology.nodes['R1'].mgmt_mac
 
 
+def test_normal_vm_inputs_scope_management_to_placement_and_keep_original_nic_identities(vm_topology,catalog,host_factory):
+    from dnlab_multinode.services.runtime_manifest import vm_deployment_inputs
+    vm_topology.raw['management_networks']={'default':{'ipv4-subnet':'192.0.2.0/24','ipv4-gw':'192.0.2.254'}}
+    before=deepcopy(vm_topology)
+    _,plan=compiled(vm_topology,catalog,host_factory)
+    targets={h:dict(host=h,socket_path='/run/native.sock',container_name=None) for h in vm_topology.all_hosts}
+    inputs=vm_deployment_inputs(vm_topology,plan,catalogs={'master':catalog},targets=targets)
+    assert set(inputs['topology'].all_hosts)==set(inputs['management_targets'])=={'master'}
+    assert inputs['topology'].nodes['R1'].management_port=='p00'
+    assert inputs['nic_identities']['R1']['p00']['mac']==vm_topology.nodes['R1'].mgmt_mac
+    assert set(inputs['nic_identities']['R1'])=={'p00','p01','p02'}
+    assert 'host_interface' not in json.dumps(inputs['nic_identities'])
+    retry=vm_deployment_inputs(inputs['topology'],inputs['plan'],catalogs=inputs['catalogs'],
+        targets=inputs['management_targets'],management_plan=inputs['management_plan'])
+    assert retry['nic_identities']==inputs['nic_identities'] and retry['management_plan']==inputs['management_plan']
+    assert vm_topology==before
+
+
+def test_management_only_master_is_retained_when_all_vms_are_placed_on_worker(vm_topology,catalog,host_factory):
+    from dnlab_multinode.services.runtime_manifest import vm_deployment_inputs
+    vm_topology.raw['management_networks']={'default':{'ipv4-subnet':'192.0.2.0/24','ipv4-gw':'192.0.2.254'}}
+    requirements,eligible=vm_resources(vm_topology.nodes,{'worker1':catalog})
+    plan=compute_schedule(vm_topology,requirements,host_factory({'master':(0,0),'worker1':(8,4096)}),eligible_hosts=eligible)
+    targets={h:dict(host=h,socket_path='/run/native.sock',container_name=None) for h in vm_topology.all_hosts}
+    inputs=vm_deployment_inputs(vm_topology,plan,catalogs={'worker1':catalog},targets=targets)
+    assert set(inputs['targets'])=={'worker1'} and set(inputs['management_targets'])=={'master','worker1'}
+
+
 @pytest.mark.parametrize('fault',['tag','container','unavailable','conflicting-hardware'])
 def test_template_resource_requirements_never_use_docker_defaults(vm_topology,catalog,fault):
     catalogs={'master':catalog}
@@ -116,11 +144,13 @@ def test_host_eligibility_is_complete_and_cannot_be_bypassed_by_sticky_placement
 
 
 @pytest.mark.parametrize('offline',[None,'worker1','all'])
-def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,catalog,host_factory,monkeypatch,offline):
+@pytest.mark.parametrize('native',[False,True])
+def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,catalog,host_factory,monkeypatch,offline,native):
     from dnlab_multinode.controllers import plan as module
     from dnlab_multinode.services import custom_runtime
     vm_topology.mgmt.ipv4_subnet='192.0.2.0/24';vm_topology.mgmt.ipv4_gw='192.0.2.1'
     vm_topology.mgmt.ipv6_subnet='2001:db8:20::/64';vm_topology.mgmt.ipv6_gw='2001:db8:20::1'
+    vm_topology.native_management=native
     class SSHHost:
         def __init__(self,host):self.host=host;self.connected=False;self.closed=False
         def connect(self):
@@ -151,6 +181,7 @@ def test_normal_plan_uses_vm_catalog_instead_of_image_extraction(vm_topology,cat
     assert plan.assignments['master'].vd_names==['R1','R2']
     assert planner.vd_resources['R1'].cpu==2 and planner.vd_resources['R1'].ram_mb==256
     assert planner.runtime_targets['master']['container_name'] is None
+    if native:assert planner.topo.nodes['R1'].management_port=='p00'
     assert all(c.closed for c in original_clients.values())
     if offline=='worker1':assert set(planner.vm_catalogs)==set(plan.assignments)=={'master'}
 
