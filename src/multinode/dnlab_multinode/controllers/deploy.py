@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
+from types import SimpleNamespace
+import ipaddress
+import re
+import shlex
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -69,10 +74,7 @@ class DeployController:
         plan = planner.run()
         topo = planner.topo
         if any(node.kind=='vm' for node in topo.nodes.values()):
-            # The normal VM integration must complete authenticated network
-            # attachment/publication before this entry can start a lab. Never
-            # pass a VM topology into the historical Containerlab pipeline.
-            raise DeployError('Native VM network and application publication integration is not yet available; Containerlab fallback refused')
+            return self._deploy_vms(planner,plan)
         self._progress.emit(
             "plan", "ok",
             detail=f"{len(topo.nodes)} VDs on {len(topo.all_hosts)} hosts, "
@@ -169,6 +171,158 @@ class DeployController:
         finally:
             for client in self._clients.values():
                 client.close()
+
+    def _vm_service_configs(self,topo,model,master,original):
+        """Bind existing helper configuration before the offline prepare."""
+        from ..services.management_services import compile_services
+        from ..services.management_dhcp import compile_dhcp
+        from ..services.hostsfile import get_upstream_dns
+        from ..services.images import image_for
+        from ..services.mgmt_network import _expected_network
+        if original:
+            bundle=original['plan'].get('services')
+            if not bundle or bundle['management_plan']!=model:raise DeployError('Original management service inputs differ')
+            return dict(jumphost=deepcopy(bundle['jumphost']),dns=deepcopy(bundle['dns']['config']))
+        external=dict(network=topo.jumphost_net.network,bridge=topo.jumphost_net.bridge,
+                      subnet=topo.jumphost_net.ipv4_subnet,gateway=topo.jumphost_net.ipv4_gw)
+        services=compile_services(model,external)
+        network={('name' if k=='network' else k):v for k,v in external.items()}
+        observed=jumphost.ensure_jumphost_network(master,topo.jumphost_net,action='preflight')
+        if observed['network_id'] is None:
+            free=(str(ip) for ip in ipaddress.ip_network(external['subnet']).hosts() if str(ip)!=external['gateway'])
+            resolver,address=next(free),next(free)
+        else:
+            resolver=jumphost.allocate_jumphost_ip(master,topo.jumphost_net).split('/')[0]
+            address=jumphost.allocate_jumphost_ip(master,topo.jumphost_net,exclude=[resolver]).split('/')[0]
+        def image(component):
+            value=master.run("docker image inspect --format '{{.Id}}' "+shlex.quote(image_for(component))).strip()
+            if not re.fullmatch('sha256:[0-9a-f]{64}',value):raise DeployError('Original immutable management helper image required')
+            return value
+        dns=dict(lab=topo.name,name=services['dns']['container_name'],generation=uuid.uuid4().hex,
+                 image=image('dns'),network=deepcopy(network),ip=resolver,upstream=get_upstream_dns(master))
+        env=dict(JUMPHOST_PASSWORD=jumphost.generate_password(),JUMPHOST_LAB_NAME=topo.name,
+                 JUMPHOST_VD_LIST=' '.join(sorted(topo.nodes)),
+                 JUMPHOST_AUTHORIZED_KEYS=jumphost.collect_authorized_pubkeys(master))
+        jump=dict(lab=topo.name,name=services['jumphost']['container_name'],generation=uuid.uuid4().hex,
+                  image=image('jumphost'),network=network,ip=address,env=env,bind_ip=topo.jumphost_net.ssh_bind_ip,
+                  port=jumphost.allocate_jumphost_ssh_port(master,topo.jumphost_net.ssh_bind_ip,topo.jumphost_net.ssh_port_range),
+                  dns=[resolver],binds=[],attachment=deepcopy(services['jumphost']['attachments']['default']['config']),
+                  management_intent=_expected_network(topo,'master'),dhcp=compile_dhcp(topo,model,services,resolver))
+        return dict(jumphost=jump,dns=dns)
+
+    def _deploy_vms(self,planner,plan):
+        """Normal application deployment, delegating to the existing VM owners."""
+        from .management_prepare import ManagementPreparation
+        from .runtime_deploy import RuntimeInitialDeployment
+        from .runtime_publication import publish
+        from ..services.runtime_manifest import vm_deployment_inputs
+        from ..services.custom_runtime import RuntimeClient
+        from ..services.runtime_operations import OperationStore
+        from ..services.runtime_cleanup import operation_directory
+        from ..services import management_barrier,runtime_lab_closure,native_public
+        directory=Path(self.topology_file).parent;existing=state_svc.load_state(planner.topo.name,directory)
+        if existing and (existing.runtime_mode!='custom' or existing.teardown_requested or existing.dnlab_deployed):
+            raise DeployError('Original native deployment requires resume or node lifecycle; Containerlab fallback refused')
+        inputs=vm_deployment_inputs(planner.topo,plan,catalogs=planner.vm_catalogs,targets=planner.runtime_targets,
+            management_plan=(existing.management_plan if existing else None))
+        topo,plan,model=inputs['topology'],inputs['plan'],inputs['management_plan']
+        if plan.cross_host_links or topo.real_net_links:
+            raise DeployError('Native distributed data and RealNet application attachment require their qualified integration')
+        self._clients=create_clients(topo.all_hosts);store=None
+        try:
+            for client in self._clients.values():client.connect()
+            store=OperationStore(operation_directory(directory))
+            def runtime(target):return RuntimeClient(self._clients[target['host']],socket_path=target['socket_path'],container_name=target['container_name'])
+            with store.executing(topo.name,'application-deploy'):
+                previous=runtime_lab_closure.get(store,topo.name)
+                if previous and previous['phase'] in ('closed','reopening') and existing is None:
+                    previous=runtime_lab_closure.reopen(store,topo.name,previous['closure_id'],
+                        'application-deploy-'+str(previous['generation']+1),runtime,deployment_state_absent=True)
+                if previous and previous['phase']!='open':raise DeployError('Original lab closure requires completion')
+                epoch=previous['generation'] if previous else 1
+                self._state=existing or DeploymentState(lab_name=topo.name,topology_file=self.topology_file,
+                    runtime_mode='custom',dnlab_deployed=False,vrf_table_id=plan.vrf_table_id,
+                    deployed_at=datetime.now().isoformat(timespec='seconds'),management_plan=deepcopy(model))
+                expected={h:HostScheduleState(host=topo.all_hosts[h].host,topology_file=self.topology_file,vd=list(row.vd_names),
+                    resources_used=dict(cpu=row.cpu_used,ram_mb=row.ram_mb_used)) for h,row in plan.assignments.items() if row.vd_names}
+                if existing and (existing.scheduling!=expected or existing.management_plan!=model):
+                    raise DeployError('Original native deployment placement or management model changed')
+                self._state.scheduling=expected
+                def checkpoint():
+                    current=state_svc.load_state(topo.name,directory)
+                    if current and current.teardown_requested:raise DeployError('Original deployment is being retired')
+                    state_svc.save_state(self._state,directory)
+                checkpoint()
+                self._phase('underlay','Resolving selected management hosts',self._resolve_underlay_ips,topo)
+                parent=management_barrier.get(store,topo.name)
+                if parent and parent['generation']!=epoch:parent=None
+                configs=self._phase('management-inputs','Preparing original management services',
+                    self._vm_service_configs,topo,model,self._clients['master'],parent)
+                owner=ManagementPreparation(store,runtime)
+                management_key=parent['request_id'] if parent else 'application-management-'+str(epoch)
+                batch_key='application-deploy-'+str(epoch)
+                original_targets={h:dict(target=target,journal_id=planner.vm_catalogs[h]['journal_id'])
+                                  for h,target in inputs['management_targets'].items()}
+                self._phase('management','Provisioning original management resources',owner.apply,management_key,
+                    topo,plan,self._underlay_ips,original_targets,self._state,self._clients,checkpoint,
+                    lab_generation=epoch,service_configs=configs)
+                if owner.driver.original(topo.name,management_key)['phase']!='released':
+                    self._phase('management-services','Provisioning management services',owner.provision_services,
+                        management_key,topo.name,self._state,self._clients,checkpoint)
+                    self._phase('management-probes','Verifying management services',owner.probe_services,
+                        management_key,topo.name,self._state,self._clients,checkpoint)
+                    self._phase('management-packets','Verifying management attachment traffic',owner.qualify_probe_packets,
+                        management_key,topo.name,self._state,self._clients,checkpoint)
+                    self._phase('management-dns','Verifying management DNS clients',owner.qualify_dns_clients,
+                        management_key,topo.name,self._state,self._clients,checkpoint)
+                    self._phase('management-routing','Verifying management routing',owner.qualify_routing,
+                        management_key,topo.name,self._state,self._clients,checkpoint)
+                    self._phase('management-release','Releasing original management fence',owner.release_network_services,
+                        management_key,topo.name,self._state,self._clients)
+                bundle=owner.driver.original(topo.name,management_key)['plan']['services'];jump=bundle['jumphost'];dns=bundle['dns']['config']
+                self._state.jumphost=JumphostState(node='master',container=jump['name'],mgmt_ip=topo.mgmt.ipv4_gw,
+                    host_ip=jump['ip'],ext_network=jump['network']['name'],password=jump['env']['JUMPHOST_PASSWORD'],
+                    resolver=dns['ip'],ssh_port=jump['port'],ssh_bind_ip=jump['bind_ip'],generation=jump['generation'])
+                receipt=owner.driver.original(topo.name,management_key)['services']['receipt']
+                self._state.dns=DnsState(node='master',container=dns['name'],mgmt_ip=dns['ip'],upstream=dns['upstream'],
+                    generation=dns['generation'],hosts_file=dns_svc.hosts_file_path(topo.name,receipt['dns']['nonce']))
+                checkpoint()
+                self._phase('jumphost-access','Verifying original jumphost SSH publication',jumphost._verify_jumphost_ssh_publish,
+                    self._clients['master'],container=receipt['jumphost']['container_id'],ssh_bind_ip=jump['bind_ip'],ssh_port=jump['port'])
+                batch=RuntimeInitialDeployment(store,runtime,management_clients=self._clients)
+                self._phase('vm-prepare','Preparing original VM batch',batch.prepare_managed_topology,topo,plan,
+                    batch_key,management_key,targets=inputs['targets'],catalogs=inputs['catalogs'],nic_identities=inputs['nic_identities'])
+                if batch.get(topo.name,batch_key)['phase']=='recovery_required':
+                    self._phase('vm-recovery','Observing original deployment outcome',batch.recover,topo.name,batch_key)
+                def start():
+                    deadline=time.monotonic()+300
+                    while True:
+                        current=state_svc.load_state(topo.name,directory)
+                        if current is None or current.teardown_requested:raise DeployError('Original native deployment cancelled or being retired')
+                        result=batch.advance(topo.name,batch_key)
+                        if result['phase']=='completed':return
+                        if result['phase'] not in ('prepared','applying') or time.monotonic()>=deadline:
+                            raise DeployError('Original VM deployment remains pending; use normal resume or destroy')
+                        time.sleep(.1)
+                self._phase('vm-start','Starting independent native virtual devices',start)
+                self._state=self._phase('vm-publication','Publishing original VM bindings',publish,batch,topo.name,batch_key,
+                    self._state,lambda:state_svc.load_state(topo.name,directory),lambda value:state_svc.save_state(value,directory))
+                controller=SimpleNamespace(state=self._state,state_dir=directory,topo=topo,phase_callback=None)
+                links=native_public.PublicLifecycle(controller,self._clients,store)
+                for node in sorted(topo.nodes):
+                    links.refresh(node);self._phase('runtime-links','Attaching original VM data ports',links.restore_links,node,batch_key)
+                self._state=links.state;self._state.dnlab_deployed=True;checkpoint()
+                persistence_svc.save_placement_history(topo,plan,directory)
+                self._progress.emit('deploy','ok',detail=f"Lab '{topo.name}' deployed with native VMs")
+                return self._state
+        except Exception as error:
+            # Original children, fences and state remain recoverable through
+            # this deployment or normal Destroy; no legacy rollback or force.
+            self._progress.emit('deploy','error',detail='Native deployment incomplete; original state retained')
+            raise DeployError(str(error)) from error
+        finally:
+            if store is not None:store.close()
+            for client in self._clients.values():client.close()
 
     def _phase(self, phase: str, detail: str, fn, *args, **kwargs):
         """Emit start/ok/error progress events around a phase call."""

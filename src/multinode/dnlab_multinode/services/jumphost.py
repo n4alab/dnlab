@@ -245,7 +245,7 @@ def allocate_jumphost_ssh_port(
     )
 
 
-def allocate_jumphost_ip(client: SSHClient, net: JumphostNet) -> str:
+def allocate_jumphost_ip(client: SSHClient, net: JumphostNet, *, exclude=()) -> str:
     """Pick a free IP from the shared jumphost network.
 
     Returns the IP as a CIDR string (``<ip>/<prefix>``) so callers can
@@ -268,7 +268,7 @@ def allocate_jumphost_ip(client: SSHClient, net: JumphostNet) -> str:
         )
 
     # Output is space-separated list of "<ip>/<prefix>"; strip prefix.
-    used: set[str] = set()
+    used: set[str] = {str(ipaddress.IPv4Address(value)) for value in exclude}
     for tok in (out or "").split():
         tok = tok.strip()
         if not tok:

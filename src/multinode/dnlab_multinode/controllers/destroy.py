@@ -85,11 +85,8 @@ class DestroyController:
         from dnlab_multinode.services.ssh import create_clients
         hosts=topo.all_hosts
         if native:
-            from dnlab_multinode.services.lab_cleanup import expected_artifacts_from_state
-            required=set(self._state.scheduling)|{r.host for r in {**self._state.retired_native_nodes,**self._state.node_runtime}.values()}
-            required.update(a.host for a in expected_artifacts_from_state(self._state) if a.host)
-            if self._state.mgmt:required.update(self._state.mgmt.infrastructure.get('plans',{}))
-            required.add('master')
+            from dnlab_multinode.services.native_public import required_hosts
+            required=required_hosts(self._state)
             if required-set(hosts):raise DestroyError('Native retirement owner host unavailable')
             hosts={name:hosts[name] for name in required}
         self._clients = create_clients(hosts)

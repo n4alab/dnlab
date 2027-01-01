@@ -157,7 +157,7 @@ def test_vm_batch_retires_completed_children_using_original_stop_and_remove(batc
     assert all(v['committed_state']=='removed' for v in client.states.values())
 
 
-def test_public_deploy_refuses_vm_before_containerlab_pipeline(monkeypatch,topo_factory):
+def test_public_deploy_dispatches_vm_without_containerlab_pipeline(monkeypatch,topo_factory):
     from types import SimpleNamespace
     from dnlab_multinode.controllers import deploy as module
     from dnlab_multinode.models.topology import VDNode
@@ -165,5 +165,7 @@ def test_public_deploy_refuses_vm_before_containerlab_pipeline(monkeypatch,topo_
     planner=SimpleNamespace(topo=topo,run=lambda:object())
     monkeypatch.setattr(module,'PlanController',lambda *a,**k:planner)
     monkeypatch.setattr(module,'create_clients',lambda *a:(_ for _ in ()).throw(AssertionError('legacy SSH mutation')))
-    with pytest.raises(module.DeployError,match='Containerlab fallback refused'):
-        module.DeployController('/synthetic/lab.yml').run()
+    calls=[];expected=object()
+    controller=module.DeployController('/synthetic/lab.yml')
+    monkeypatch.setattr(controller,'_deploy_vms',lambda p,s:(calls.append(p),expected)[1])
+    assert controller.run() is expected and calls==[planner]

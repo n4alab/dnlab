@@ -220,12 +220,18 @@ class StatusController:
                     kind=vd.kind,
                     image=vd.image,
                     mgmt_ipv4=vd.mgmt_ipv4,
-                    container=f"clab-{topo.name}-{name}",
+                    container='' if vd.kind=='vm' else f"clab-{topo.name}-{name}",
                     state="missing",
                 )
             return report
 
-        clients = create_clients(topo.all_hosts)
+        hosts=topo.all_hosts
+        if state.runtime_mode=='custom' and all(r.kind=='vm' for r in state.node_runtime.values()):
+            from ..services.native_public import required_hosts
+            selected=required_hosts(state)
+            if selected-set(hosts):raise RuntimeError('Original native status host is unavailable')
+            hosts={h:hosts[h] for h in selected}
+        clients = create_clients(hosts)
         try:
             for host_name, client in clients.items():
                 try:
@@ -334,7 +340,7 @@ class StatusController:
             return host_name, parsed
 
         reachable_hosts = [h for h, hs in report.hosts.items() if hs.reachable]
-        if reachable_hosts:
+        if reachable_hosts and native_nodes is None:
             with ThreadPoolExecutor(max_workers=len(reachable_hosts)) as pool:
                 futures = [pool.submit(_probe, h) for h in reachable_hosts]
                 for f in as_completed(futures):
@@ -344,7 +350,7 @@ class StatusController:
         for name, vd in topo.nodes.items():
             runtime_key = _resolve_runtime_node_key(state, name) or name
             runtime = state.node_runtime.get(runtime_key)
-            container = runtime.container if runtime else f"clab-{topo.name}-{name}"
+            container = runtime.container if runtime else '' if vd.kind=='vm' else f"clab-{topo.name}-{name}"
             scheduled_host = runtime.host if runtime else vd_host.get(name, "")
             live_hits = [
                 (host, per_host[host][container])
@@ -418,9 +424,12 @@ class StatusController:
                 ns.last_error=actual.last_error if actual else 'Native identity or status unavailable; recovery required'
                 ns.started_at=actual.started_at if actual else ''
                 ns.operation_active=bool(op)
+                vm=actual is not None and actual.kind=='vm'
+                stopped=status.get('observed_state')=='stopped' if vm else status.get('container_state')=='absent'
+                running=status.get('observed_state')=='running' if vm else status.get('container_state')=='running'
                 ns.can_start=bool(qualified and not op and status.get('committed_state')=='stopped'
-                                  and status.get('container_state')=='absent' and not state.teardown_requested)
-                ns.can_stop=bool(qualified and status.get('container_state')=='running' and not state.teardown_requested)
+                                  and stopped and not state.teardown_requested)
+                ns.can_stop=bool(qualified and running and not state.teardown_requested)
                 ns.webui_ports=[{'container_port':a.container_port,'host_port':a.host_port,
                                  'bind_ip':a.bind_ip,'proto':a.proto} for a in state.webui_allocations.get(runtime_key,[])]
                 report.nodes[name]=ns

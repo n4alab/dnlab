@@ -20,6 +20,22 @@ def lab(tmp_path):
     return ResolvedLab(uuid4(), 'Lab', 'lab', 'br-lab', path, None)
 
 
+def test_native_local_deploy_does_not_hold_legacy_global_lock(lab,monkeypatch):
+    import dnlab_multinode
+    from dnlab_multinode.services import config
+    from app.services import multinode_service as module
+    service=MultinodeService();service._api_url=''
+    monkeypatch.setattr(module,'_materialize_topology_metadata',lambda *a:None)
+    monkeypatch.setattr(config,'parse_topology',lambda *a,**k:SimpleNamespace(nodes={'a':SimpleNamespace(kind='vm')}))
+    class Controller:
+        def __init__(self,*a,**k):pass
+        def run(self):return SimpleNamespace(to_dict=lambda:dict(lab_name='lab'))
+    monkeypatch.setattr(dnlab_multinode,'DeployController',Controller)
+    async def exercise():
+        async with module._deploy_lock:return await asyncio.wait_for(service.deploy(lab),timeout=3)
+    assert asyncio.run(exercise())==dict(lab_name='lab')
+
+
 @pytest.mark.parametrize('action', ['stop', 'remove'])
 @pytest.mark.parametrize('force', [False, True])
 @pytest.mark.parametrize('remote', [False, True])

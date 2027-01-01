@@ -342,8 +342,10 @@ async def lab_status(req: LabRequest) -> dict[str, Any]:
 
 @app.post("/labs/deploy")
 async def lab_deploy(req: LabRequest) -> dict[str, Any]:
-    async with _mutating_lock:
-        try:
+    try:
+        topo=await asyncio.to_thread(lambda:parse_topology(req.topology_file,hosts_file=req.hosts_file))
+        native_vm=bool(topo.nodes) and all(n.kind=='vm' for n in topo.nodes.values())
+        async with nullcontext() if native_vm else _mutating_lock:
             state = await asyncio.to_thread(
                 lambda: DeployController(
                     req.topology_file,
@@ -352,8 +354,8 @@ async def lab_deploy(req: LabRequest) -> dict[str, Any]:
                 ).run()
             )
             return state.to_dict() if hasattr(state, "to_dict") else {}
-        except Exception as exc:
-            raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/labs/destroy")

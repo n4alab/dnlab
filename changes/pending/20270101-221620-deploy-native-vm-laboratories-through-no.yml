@@ -1,0 +1,16 @@
+id: 20270101-221620-deploy-native-vm-laboratories-through-no
+type: feature
+title: Deploy native VM laboratories through normal application controllers
+description: Connect selected placement, original management services, VM batch provisioning,
+  authenticated interface links and public state in DeployController. Preserve original
+  pending operations for resume or destroy and keep native API/GUI deployment outside
+  legacy global lifecycle locks. Scope status to original workload and infrastructure
+  hosts.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

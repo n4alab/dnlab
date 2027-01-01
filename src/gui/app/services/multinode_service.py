@@ -556,8 +556,11 @@ class MultinodeService:
             )
         cb = self._make_progress_cb(_bus_tag(lab))
 
-        async with _deploy_lock:
-            log.info("deploy %s (%s): acquired lock", lab.display_name, lab.netname)
+        from dnlab_multinode.services.config import parse_topology
+        topo=await asyncio.to_thread(lambda:parse_topology(str(topo_path),hosts_file=self._hosts_file))
+        native_vm=bool(topo.nodes) and all(n.kind=='vm' for n in topo.nodes.values())
+        async with nullcontext() if native_vm else _deploy_lock:
+            log.info("deploy %s (%s): starting", lab.display_name, lab.netname)
 
             def _deploy() -> dict:
                 from dnlab_multinode import DeployController
@@ -572,7 +575,7 @@ class MultinodeService:
             try:
                 return await asyncio.to_thread(_deploy)
             finally:
-                log.info("deploy %s: released lock", lab.netname)
+                log.info("deploy %s: finished", lab.netname)
 
     async def clean_persist_dirs(self, lab: ResolvedLab) -> dict:
         """Remove the lab's persist directory on every host.

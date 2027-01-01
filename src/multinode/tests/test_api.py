@@ -124,6 +124,8 @@ def test_plan_endpoint_uses_controller(monkeypatch):
 
 
 def test_deploy_endpoint_returns_state_and_records_event(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(api,'parse_topology',lambda *a,**k:SimpleNamespace(nodes={'r1':SimpleNamespace(kind='vm')}))
     monkeypatch.setattr(api, "DeployController", _FakeDeployController)
     monkeypatch.setattr(api.asyncio, "to_thread", _to_thread_sync)
     api._events.clear()
@@ -134,6 +136,16 @@ def test_deploy_endpoint_returns_state_and_records_event(monkeypatch):
 
     assert res["lab_name"] == "demo"
     assert list(api._events["lab-1"])[0]["phase"] == "deploy"
+
+
+def test_native_lab_deploy_does_not_wait_for_legacy_global_lifecycle_lock(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(api,'parse_topology',lambda *a,**k:SimpleNamespace(nodes={'r1':SimpleNamespace(kind='vm')}))
+    monkeypatch.setattr(api,'DeployController',_FakeDeployController)
+    async def exercise():
+        async with api._mutating_lock:
+            return await asyncio.wait_for(api.lab_deploy(api.LabRequest(topology_file='synthetic.yml')),timeout=3)
+    assert asyncio.run(exercise())['lab_name']=='demo'
 
 
 def test_status_endpoint_does_not_record_progress_events(monkeypatch):

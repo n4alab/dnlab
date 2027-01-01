@@ -22,6 +22,15 @@ class NativeOwnershipError(RuntimeOperationError):pass
 def owners(state):return {**state.retired_native_nodes,**state.node_runtime}
 
 
+def required_hosts(state):
+    """Original workload and infrastructure hosts, not the configured fleet."""
+    from .lab_cleanup import expected_artifacts_from_state
+    result=set(state.scheduling)|{r.host for r in owners(state).values()}|{'master'}
+    result.update(a.host for a in expected_artifacts_from_state(state) if a.host)
+    if state.mgmt:result.update(state.mgmt.infrastructure.get('plans',{}))
+    return result
+
+
 def runtime_for(state,node):return owners(state)[node]
 
 

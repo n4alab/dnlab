@@ -87,6 +87,37 @@ def test_status_when_not_deployed(tmp_path):
         assert ns.state == "missing"
 
 
+def test_native_vm_status_uses_only_original_placement_without_docker_vd_probes(tmp_path,monkeypatch):
+    from dnlab_multinode.controllers import status as module
+    from dnlab_multinode.models.topology import VDNode
+    from dnlab_multinode.services import native_public
+    topo=make_topology(nodes={'R1':VDNode(name='R1',kind='vm',image='sha256:'+'b'*64)},links=[],num_workers=2)
+    state=DeploymentState(lab_name=topo.name,topology_file='fixture.yml',runtime_mode='custom')
+    state.node_runtime={'R1':NodeRuntimeState(node='R1',host='master',kind='vm',image='sha256:'+'b'*64,state='running')}
+    state.node_runtime['R1'].runtime_binding=dict(workload_type='vm',journal_id='a'*32,birth_request_id='original-start',revision=1,
+        vm_binding=dict(workload_type='vm',journal_id='a'*32,creator_operation_id='b'*32,
+            domain_uuid='12345678-1234-4234-8234-123456789abc',generation=1,template_sha256='b'*64,
+            process_record_sha256='c'*64,console_endpoint_sha256='d'*64))
+    state.node_runtime['R1'].runtime_status=dict(qualified=True,committed_state='running',observed_state='running',operation=None)
+    state.scheduling={'master':HostScheduleState(host=topo.master.host,topology_file='fixture.yml',vd=['R1'])}
+    monkeypatch.setattr(module,'load_owned_topology',lambda *a,**k:(topo,state))
+    class SSH:
+        def connect(self):pass
+        def close(self):pass
+        def run_no_check(self,*a,**k):pytest.fail('Docker VD observation is forbidden for native status')
+    def clients(selected):assert set(selected)=={'master'};return {'master':SSH()}
+    monkeypatch.setattr(module,'create_clients',clients)
+    monkeypatch.setattr(native_public,'project',lambda *a:state.node_runtime)
+    ctrl=StatusController('fixture.yml');monkeypatch.setattr(ctrl,'_collect_infra_status',lambda *a:None)
+    report=ctrl.run()
+    assert report.nodes['R1'].state=='running' and report.nodes['R1'].container==''
+    assert report.nodes['R1'].can_stop and not report.nodes['R1'].can_start
+    state.node_runtime['R1'].state='stopped'
+    state.node_runtime['R1'].runtime_status.update(committed_state='stopped',observed_state='stopped')
+    report=ctrl.run()
+    assert report.nodes['R1'].can_start and not report.nodes['R1'].can_stop
+
+
 def test_status_unreachable_hosts_marked(tmp_path, monkeypatch):
     topo = _write_inputs(tmp_path)
 
