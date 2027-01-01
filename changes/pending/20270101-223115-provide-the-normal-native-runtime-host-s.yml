@@ -1,0 +1,15 @@
+id: 20270101-223115-provide-the-normal-native-runtime-host-s
+type: change
+title: Provide the normal native runtime host service unit
+description: Ship a systemd unit for the isolated native application entry with explicit
+  dedicated-backend prerequisites and no forced termination. Make the same entry executable
+  for existing SSH clients; backend activation and readiness remain distinct from
+  systemd active state.
+components:
+- runtime
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

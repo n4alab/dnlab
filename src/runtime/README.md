@@ -38,13 +38,20 @@ The package and image sources include the twenty existing host providers needed
 by that entry, excluding standalone qualification runners. Package-layout tests
 do not establish an installed, supervised service or an operational runtime image.
 
+The host service unit uses the same isolated entry and existing systemd
+supervision, with explicit prerequisites on the three dedicated backend roles.
+It does not activate missing libvirt services or force termination on timeout.
+Install the package under `/opt/dnlab-runtime` and expose `dnlab_runtime/host_main.py`
+as `dnlab-runtime` on the host PATH for the existing SSH client boundary.
+An active systemd unit is not proof of API readiness; verify the bound runtime
+socket and capabilities before allowing application deployment.
+
 The native API has exercised initial start, status, ordinary stop and complete
-removal. The template catalog, VM topology compiler, existing FFD placement,
-GUI palette and console integration are implemented; their complete normal GUI
-laboratory workflow still requires operational qualification. In particular,
-management attachment and public deployment/state integration remain incomplete.
-The public deploy controller rejects VM execution before the historical pipeline
-until those connections are available. No Containerlab fallback is provided.
+removal. Normal deployment now connects management, VM batches, authenticated
+links and public state; retained start/restart/wipe and batch retirement are
+implemented. Their complete normal GUI workflow still requires operational
+qualification. No Containerlab fallback is provided. Final installation and
+automatic backend availability after reboot remain separate delivery work.
 
 `GET /v1/templates` exposes immutable template references, hardware, ordered
 guest ports and eligible management ports. It omits bundle paths, asset contents

@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -B
 """Isolated service entry for the installed runtime source, without site hooks."""
 from pathlib import Path
 import sys
