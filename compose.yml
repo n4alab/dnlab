@@ -32,7 +32,7 @@ services:
 
   gui:
     image: ${DNLAB_IMAGE_PREFIX:?set DNLAB_IMAGE_PREFIX in .env}dnlab-gui:${DNLAB_VERSION:?set DNLAB_VERSION in .env}
-    command: ["sh", "-c", "alembic upgrade head && python run.py"]
+    command: ["sh", "-c", "alembic upgrade head && exec python run.py"]
     depends_on:
       auth-db:
         condition: service_healthy

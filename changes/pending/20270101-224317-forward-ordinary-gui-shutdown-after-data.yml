@@ -1,0 +1,13 @@
+id: 20270101-224317-forward-ordinary-gui-shutdown-after-data
+type: bugfix
+title: Forward ordinary GUI shutdown after database migration
+description: Replace the GUI migration shell with the server process so container
+  TERM reaches the existing graceful shutdown handler.
+components:
+- gui
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
