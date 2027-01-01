@@ -17,6 +17,27 @@ def stop(e):
     assert e.app.execute(op['id'])['phase']=='completed'
 
 
+def test_native_empty_closure_after_prebirth_cancellation_still_rejects_orphan_claims(tmp_path,template):
+    from dnlab_runtime.journal import Journal
+    from dnlab_runtime.vm_application import VMApplication
+    from test_vm_application import request
+    journal=Journal(tmp_path/'empty-cancel-journal')
+    try:
+        app=VMApplication(journal,resolve_template=lambda sha:deepcopy(template),
+            prepare_start=lambda *a:pytest.fail('cancelled birth must not allocate'),observe=lambda *a:None)
+        local=Engine(journal,Backend(FakeDocker(),FakeLinux()),vm_application=app)
+        operation=journal.submit(request(template));journal.cancel(operation['id'])
+        assert app.execute(operation['id'])['phase']=='cancelled'
+        journal.db.execute('INSERT INTO resources VALUES(?,?,?,?)',('orphan','lab','foreign','f'*32))
+        raw=dict(closure_id='a'*32,generation=1,stops=[])
+        with pytest.raises(Conflict,match='orphan'):lab_closure.control(local,'lab','close',raw)
+        assert lab_closure.get(journal,'lab') is None
+        journal.db.execute("DELETE FROM resources WHERE key='orphan'")
+        assert lab_closure.control(local,'lab','close',raw)['phase']=='closing'
+        assert lab_closure.control(local,'lab','finish',{k:v for k,v in raw.items() if k!='stops'})['phase']=='closed'
+    finally:journal.close()
+
+
 def test_offline_barrier_preserves_stopped_vm_resources_and_rejects_complete_cleanup(application):
     e=application;local=engine(e);lab=e.birth['lab_id']
     with pytest.raises(Conflict,match='verified stopped'):e.app.offline(lab)

@@ -10,6 +10,34 @@ from ..services.runtime_operations import RuntimeOperationError, encoded, digest
 from ..services.runtime_lab_closure import check
 
 
+def cancelled_candidate(batch,lab,key,state):
+    """Publish only authenticated removed births of an unpublished VM batch."""
+    from ..services import native_public
+    result=deepcopy(state)
+    if (state.lab_name!=lab or state.runtime_mode!='custom' or not state.teardown_requested
+            or state.node_runtime or state.runtime_links or batch.get(lab,key)['phase']!='cancelled'):
+        raise RuntimeOperationError('original unpublished cancelled VM deployment required')
+    for member in batch.members(lab,key):
+        request=member['request']
+        if request.get('schema_version')!=2 or request['action']!='start' or request['expected_revision']!=0:
+            raise RuntimeOperationError('original initial VM cancellation member required')
+        if member['phase']=='cancelled':continue
+        if member['phase']!='completed':raise RuntimeOperationError('uncertain initial VM cancellation remains pending')
+        node=member['node'];binding=member['receipt']['vm_binding']
+        runtime=NodeRuntimeState(node=node,host=member['target']['host'],kind='vm',
+            image='sha256:'+request['spec']['template_sha256'],state='removed',runtime_binding=dict(
+                workload_type='vm',journal_id=member['journal_id'],birth_request_id=member['request_id'],
+                revision=3,vm_binding=deepcopy(binding)))
+        prior=result.retired_native_nodes.get(node)
+        if prior is not None and prior!=runtime:raise RuntimeOperationError('original cancelled VM publication differs')
+        result.retired_native_nodes[node]=runtime
+        view,_=native_public.inspect_owned(batch.store,result,node,batch.client(member))
+        if (view.get('operation') or view['revision']!=3 or view['committed_state']!='removed'
+                or view['observed_state']!='absent'):
+            raise RuntimeOperationError('original cancelled VM removal is not verified')
+    return result
+
+
 def candidate(batch, lab, key, state):
     """Observe every original generation before constructing any public update."""
     if state.lab_name != lab or state.runtime_mode != 'custom' or state.teardown_requested:

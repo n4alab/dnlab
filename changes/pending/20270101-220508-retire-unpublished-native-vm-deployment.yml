@@ -1,0 +1,15 @@
+id: 20270101-220508-retire-unpublished-native-vm-deployment
+type: bugfix
+title: Retire unpublished native VM deployment batches through normal destroy
+description: Continue original VM batch cancellation from the application destroy
+  workflow, authenticate removed births before publishing tombstones, and require
+  native closure verification for requests cancelled before allocation. Preserve pending
+  outcomes and original infrastructure targets.
+components:
+- multinode
+audience:
+- developer
+visibility: internal
+breaking: false
+upgrade_notes: []
+references: []

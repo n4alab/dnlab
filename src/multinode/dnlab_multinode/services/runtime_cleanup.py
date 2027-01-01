@@ -117,6 +117,7 @@ class Delegate:
         bindings={name:r for name,r in {**state.retired_native_nodes,**state.node_runtime}.items() if r.runtime_binding}
         if bindings and all(r.kind=='vm' for r in bindings.values()):return self._vm_preflight(bindings)
         if not bindings and self.store.db.execute('SELECT 1 FROM operations WHERE lab=?',(state.lab_name,)).fetchone():
+            if state.runtime_mode=='custom':return self._cancelled_vm_preflight()
             raise CleanupBlocked('runtime intents exist without qualified VD bindings')
         for node,runtime in bindings.items():
             b=runtime.runtime_binding
@@ -261,7 +262,7 @@ class Delegate:
             for node in self.entries:
                 view=self.handler.refresh(node)
                 if view.get('operation') or view['committed_state']!='removed' or view['observed_state']!='absent':return False
-            return bool(self.entries)
+            return bool(self.entries or getattr(self,'empty_vm_targets',{}))
         if not self.entries or not all(e['done'] for e in self.entries.values()):return False
         for entry in self.entries.values():
             inventory=entry['view'].get('cleanup_inventory')
@@ -270,6 +271,28 @@ class Delegate:
                     or any(node not in self.entries for node in inventory['nodes'])):
                 raise CleanupBlocked('runtime journal contains unresolved or unqualified lab resources')
         return True
+
+    def _cancelled_vm_preflight(self):
+        """No birth is adopted: native closure must still verify empty resources."""
+        from .runtime_lab_closure import get
+        lab=self.state.lab_name;epoch=(get(self.store,lab) or {}).get('generation',1)
+        targets={}
+        for row in self.store.db.execute('SELECT request_id FROM operations WHERE lab=?',(lab,)):
+            original=self.store.get(lab,row[0],private=True);request=original['request']
+            if request.get('lab_generation',1)!=epoch:continue
+            if (request.get('schema_version')!=2 or request.get('action')!='start' or request.get('expected_revision')!=0
+                    or original['phase']!='cancelled' or original['receipt'].get('phase')!='cancelled'
+                    or not original['operation_id'] or original['receipt'].get('id')!=original['operation_id']
+                    or original['target']['host'] not in self.clients):
+                raise CleanupBlocked('unpublished VM intent requires original cancellation recovery')
+            target=original['target'];journal=original['journal_id']
+            key=digest(dict(target=target,journal_id=journal))
+            targets[key]=dict(target=target,binding=dict(journal_id=journal),
+                client=RuntimeClient(self.clients[target['host']],socket_path=target['socket_path'],
+                    container_name=target['container_name']).bound_to(journal))
+        if not targets:raise CleanupBlocked('original cancelled VM targets missing')
+        self.empty_vm_targets=targets
+        return self._vm_preflight({})
 
     def _vm_preflight(self,bindings):
         from .native_public import PublicLifecycle,source,client_for,inspect_owned
@@ -378,6 +401,17 @@ class Delegate:
         for entry in self.entries.values():
             key=digest(dict(target=entry['target'],journal_id=entry['binding']['journal_id']))
             self.targets.setdefault(key,dict(entry=entry,stops=[]))
+        for key,entry in getattr(self,'empty_vm_targets',{}).items():
+            self.targets.setdefault(key,dict(entry=entry,stops=[]))
+        parent=management_cleanup_check(self.store,lab)
+        if parent:
+            for original in parent['targets'].values():
+                target=original['target'];journal=original['journal_id']
+                if target['host'] not in self.clients:raise CleanupBlocked('management closure host unavailable')
+                key=digest(dict(target=target,journal_id=journal))
+                entry=dict(target=target,binding=dict(journal_id=journal),client=RuntimeClient(self.clients[target['host']],
+                    socket_path=target['socket_path'],container_name=target['container_name']).bound_to(journal))
+                self.targets.setdefault(key,dict(entry=entry,stops=[]))
         for key in keys:
             intent=closure.teardown_intent(self.store,lab,key)
             target=digest(dict(target=intent['target'],journal_id=intent['journal_id']))

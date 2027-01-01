@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -179,6 +180,7 @@ class DestroyController:
     def _destroy_native_vms(self,state_dir: Path) -> None:
         from dnlab_multinode.services.runtime_cleanup import Delegate,management_cleanup_guard
         assert self._state is not None
+        self._cancel_unpublished_vm_batches(state_dir)
         with management_cleanup_guard(self._state.lab_name,self._state,state_dir):
             delegate=Delegate(self._state,self._clients,state_dir)
             try:
@@ -189,6 +191,34 @@ class DestroyController:
         latest=state_svc.load_state(self._state.lab_name,state_dir)
         if latest is None:raise DestroyError('Original VM retirement state missing')
         self._state=latest
+
+    def _cancel_unpublished_vm_batches(self,state_dir):
+        """Continue original batch cancellation before the normal lab fence."""
+        from .runtime_deploy import RuntimeInitialDeployment
+        from .runtime_publication import cancelled_candidate
+        from ..services import native_public,runtime_lab_closure
+        if self._state.node_runtime or self._state.retired_native_nodes:return
+        store=native_public.store_for(state_dir)
+        try:
+            epoch=(runtime_lab_closure.get(store,self._state.lab_name) or {}).get('generation',1)
+            def client(target):
+                from ..services.custom_runtime import RuntimeClient
+                return RuntimeClient(self._clients[target['host']],socket_path=target['socket_path'],container_name=target['container_name'])
+            batch=RuntimeInitialDeployment(store,client,management_clients=self._clients)
+            for row in store.db.execute('SELECT request_id FROM initial_batches WHERE lab=?',(self._state.lab_name,)).fetchall():
+                key=row[0];members=batch.members(self._state.lab_name,key)
+                if all(m['request'].get('lab_generation',1)!=epoch for m in members):continue
+                if any(m['request'].get('schema_version')!=2 or m['request'].get('lab_generation',1)!=epoch for m in members):
+                    raise DestroyError('original VM batch generation differs')
+                batch.cancel(self._state.lab_name,key);deadline=time.monotonic()+60
+                with store.executing(self._state.lab_name,'initial-deployment:all'):
+                    while batch.get(self._state.lab_name,key)['phase']!='cancelled':
+                        if time.monotonic()>=deadline:raise DestroyError('Original VM batch cancellation remains pending')
+                        batch.cancel_advance(self._state.lab_name,key)
+                        if batch.get(self._state.lab_name,key)['phase']!='cancelled':time.sleep(.1)
+                    self._state=cancelled_candidate(batch,self._state.lab_name,key,self._state)
+                    state_svc.save_state(self._state,state_dir)
+        finally:store.close()
 
     def _finalize_state(self, lab_name: str, state_dir: Path) -> None:
         assert self._state is not None

@@ -96,9 +96,18 @@ def begin(store,lab,keys):
         if not keys:
             latest={}
             for row in store.db.execute('SELECT node,request_id FROM operations WHERE lab=? ORDER BY rowid DESC',(lab,)):
-                if row['node'] not in latest:latest[row['node']]=store.get(lab,row['request_id'],private=True)
-            if not latest or any(v['phase']!='completed' or v['request'].get('schema_version')!=2
-                                 or v['request'].get('action')!='remove' for v in latest.values()):
+                original=store.get(lab,row['request_id'],private=True)
+                if original['request'].get('lab_generation',1)==epoch and row['node'] not in latest:latest[row['node']]=original
+            def retired(value):
+                request=value['request']
+                if request.get('schema_version')!=2:return False
+                if value['phase']=='completed' and request.get('action')=='remove':return True
+                # Cancellation authenticates no VM birth. The original target
+                # must still perform native close/finish and verify no resources.
+                return (value['phase']=='cancelled' and request.get('action')=='start' and request.get('expected_revision')==0
+                    and bool(value['operation_id']) and value['receipt'].get('id')==value['operation_id']
+                    and value['receipt'].get('phase')=='cancelled')
+            if not latest or not all(retired(v) for v in latest.values()):
                 raise RuntimeOperationError('complete distinct teardown intents required')
             vm=True
         if previous and previous['phase']!='open':
