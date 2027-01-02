@@ -492,9 +492,11 @@ class PersistentVMTaps(VMTaps):
             with self.journal.transaction():put(self.journal,lab,node,{**owner,'phase':phase})
             target=(None,) if detach else (bridge['ifname'],bridge['ifindex'])
             actual=self.kernel._link(item['spec']['tap'],value['context'])
-            if actual.get('master') not in target:
+            if actual.get('master') not in target or not detach and 'UP' not in actual.get('flags',[]):
                 self.kernel.set_master(item['spec']['tap'],value['context'],item['proof'],0 if detach else bridge['ifindex'])
             self.kernel.observe(item['spec']['tap'],value['context'],item['proof'],masters=target)
+            require(detach or 'UP' in self.kernel._link(item['spec']['tap'],value['context']).get('flags',[]),
+                    'original management TAP is not administratively up')
             self._local(value)
             with self.journal.transaction():put(self.journal,lab,node,{**owner,'phase':'detached' if detach else 'stable'})
         return assignment(self.journal,lab,node)

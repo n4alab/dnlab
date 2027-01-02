@@ -1,0 +1,15 @@
+id: 20270102-010639-enable-original-vm-management-taps-on-at
+type: bugfix
+title: Enable original VM management TAPs on attachment
+description: Bring the authenticated persistent TAP administratively up when attaching
+  it to its original management bridge, and verify that state before publishing the
+  attachment. Preserve its identity, all other interface flags and idempotent retry
+  handling.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

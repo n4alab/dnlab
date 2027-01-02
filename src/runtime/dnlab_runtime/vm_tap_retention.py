@@ -182,14 +182,18 @@ class PersistentTapKernel:
         return deepcopy(proof)
 
     def set_master(self, spec, scope, proof, index):
-        """Change only the master of the original retained, index-bound TAP."""
+        """Attach and enable the original TAP; detach preserves its flags."""
         require(type(index) is int and index>=0,'qualified bridge index required')
         with self.pin(spec,scope,proof['kernel_identity']):
             link=self._link(spec,scope)
             require(link['ifindex']==proof['link']['ifindex'],'original TAP index changed before attachment')
             def packet(sequence,port):
                 attr=struct.pack('=HHI',8,10,index)  # IFLA_MASTER
-                body=struct.pack('=BBHiII',socket.AF_UNSPEC,0,0,link['ifindex'],0,0)+attr
+                # Persistent TAPs are born administratively down. Unlike the
+                # data-bridge path, management has no later source_up step.
+                # Change IFF_UP only, leaving all other flags untouched.
+                up=1 if index else 0
+                body=struct.pack('=BBHiII',socket.AF_UNSPEC,0,0,link['ifindex'],up,up)+attr
                 return struct.pack('=IHHII',16+len(body),16,5,sequence,port)+body
             self._netlink(scope,packet)
 

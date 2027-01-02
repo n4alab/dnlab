@@ -33,14 +33,19 @@ def managed(persistent,tmp_path,monkeypatch):
     observe=e.kernel.observe;writes=[]
     def current(spec,scope,proof,*,masters=None):
         actual=e.state['links'][spec['name']];master=actual['link'].pop('master',None)
+        # Match the real kernel projection: administrative flags are mutable
+        # attachment state, not part of the immutable TAP birth receipt.
+        flags=actual['link'].pop('flags',None)
         try:
             if masters is None and master is not None or masters is not None and master not in masters:
                 raise Conflict('foreign TAP master')
             return observe(spec,scope,proof)
         finally:
             if master is not None:actual['link']['master']=master
+            if flags is not None:actual['link']['flags']=flags
     def set_master(spec,scope,proof,index):
-        writes.append(index);e.state['links'][spec['name']]['link']['master']=index or None
+        writes.append(index);link=e.state['links'][spec['name']]['link'];link['master']=index or None
+        if index:link['flags']=list(set(link.get('flags',[]))|{'UP'})
     monkeypatch.setattr(e.kernel,'observe',current)
     monkeypatch.setattr(e.kernel,'inventory',lambda:deepcopy(rows),raising=False)
     monkeypatch.setattr(e.kernel,'_link',lambda spec,scope:deepcopy(e.state['links'][spec['name']]['link']),raising=False)
@@ -59,6 +64,40 @@ def test_original_management_attachment_survives_observation_and_detaches_withou
     assert e.taps.detach_management(e.operation)['phase']=='detached'
     assert e.taps.observe(e.operation)['phase']=='retained' and m.writes==[101,0]
     assert e.state['creates']==len(e.requests)
+
+
+def test_original_attached_but_down_port_is_enabled_without_recreating_it(managed):
+    m=managed;e=m.e
+    original=e.taps.management(e.operation,m.name,m.binding)
+    e.state['links'][m.name]['link']['flags']=[]
+    assert e.taps.management(e.operation,m.name,m.binding)==original
+    assert m.writes==[101,101] and e.state['creates']==len(e.requests)
+    assert 'UP' in e.state['links'][m.name]['link']['flags']
+
+
+def test_attachment_ack_without_enabled_port_does_not_publish_stable(managed,monkeypatch):
+    m=managed;e=m.e
+    def incomplete(spec,scope,proof,index):
+        m.writes.append(index);e.state['links'][spec['name']]['link']['master']=index
+    monkeypatch.setattr(e.kernel,'set_master',incomplete)
+    with pytest.raises(RuntimeErrorBase,match='not administratively up'):
+        e.taps.management(e.operation,m.name,m.binding)
+    assert assignment(e.taps.journal,m.record['plan']['lab'],e.taps.read(e.operation)['birth']['node_id'])['phase']=='pending'
+
+
+@pytest.mark.parametrize('index,flags,change',[(101,1,1),(0,0,0)])
+def test_native_management_packet_changes_only_up_flag_when_attaching(monkeypatch,index,flags,change):
+    from contextlib import nullcontext
+    import struct
+    from dnlab_runtime.vm_tap_retention import PersistentTapKernel
+    kernel=PersistentTapKernel(inventory=lambda:[],read_context=lambda:{})
+    packets=[]
+    monkeypatch.setattr(kernel,'pin',lambda *args,**kwargs:nullcontext())
+    monkeypatch.setattr(kernel,'_link',lambda *args:{'ifindex':50})
+    monkeypatch.setattr(kernel,'_netlink',lambda scope,packet:packets.append(packet(7,8)))
+    kernel.set_master({}, {}, {'kernel_identity':{},'link':{'ifindex':50}},index)
+    assert struct.unpack_from('=BBHiII',packets[0],16)[3:]==(50,flags,change)
+    assert struct.unpack_from('=HHI',packets[0],32)==(8,10,index)
 
 
 @pytest.mark.parametrize('fault',['generation','context','alias','index','inactive','foreign-master','other-lab'])
