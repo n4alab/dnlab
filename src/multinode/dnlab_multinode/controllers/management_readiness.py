@@ -34,7 +34,10 @@ def _observe(controller,key,lab,state,clients,original):
     saved=progress['observation']
     if current!=saved['infrastructure'] or set(current)!=set(original['targets']):
         raise RuntimeOperationError('original all-host management resources differ')
-    observed=services.invoke(clients['master'],bundle,'observe')
+    # packet_profiles already returns the authoritative service observation.
+    # Do not observe the same service generation in a separate SSH invocation.
+    profile=services.invoke(clients['master'],bundle,'packet_profiles')
+    observed=profile['observation']['observation']
     if observed!=saved['services'] or observed.get('mutations_performed') is not False:
         raise RuntimeOperationError('original management service generations differ')
     partial=progress['probes']
@@ -42,7 +45,6 @@ def _observe(controller,key,lab,state,clients,original):
             or partial['dhcp']['level'] not in ('disabled','dhcp-listeners')
             or partial.get('service_mutations_performed') is not False):
         raise RuntimeOperationError('original central service probe evidence differs')
-    profile=services.invoke(clients['master'],bundle,'packet_profiles')
     if (profile['observation']['observation']!=observed
             or profile.get('service_mutations_performed') is not False
             or set(profile['servers'])!=set(bundle['management_plan']['networks'])):
@@ -72,10 +74,7 @@ def _observe(controller,key,lab,state,clients,original):
             if packets:
                 probes.validate_execution(request,entry['birth'],entry['execution'])
                 probes.validate_packets(request,entry['packets'])
-            receipt=probes.invoke(clients[request['host']],request,'verify-cleaned',
-                expected_birth=entry['birth'],expected_execution=entry.get('execution'))
-            if receipt!=entry['receipt']:
-                raise RuntimeOperationError('original management probe cleanup receipt differs')
+            probes.validate_cleanup(request,entry['birth'],entry['receipt'],entry.get('execution'))
             attempts[request['host']][request['request_id']]=digest({'field':field,'request':request,'entry':entry})
     routing=services.invoke(clients['master'],bundle,'routing_snapshot')
     if (routing['observation']!=observed or routing['validation']['status']!='accepted'

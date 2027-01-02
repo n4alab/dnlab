@@ -1,0 +1,13 @@
+id: 20270102-132806-reuse-completed-management-probe-cleanup
+type: bugfix
+title: Reuse completed management probe cleanup receipts
+description: Management admission consumes original authenticated cleanup results
+  instead of repeating remote inventories of retired probe resources.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

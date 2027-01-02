@@ -16,7 +16,8 @@ def qualified(setup,monkeypatch):
     topo,state,ips,clients,runtimes,targets,store,controller,schedule,registry,events,save=setup
     previous=services.invoke;fault={'mode':None,'profiles':0}
     def service(client,intent,action):
-        observed=previous(client,intent,'observe')
+        observed=deepcopy(previous(client,intent,'observe'))
+        if fault['mode']=='service-replaced':observed['dns']['container_id']='f'*64
         if action=='probe':return {'observation':observed,'dns':{'level':'dns-packets'},'dhcp':{'level':'dhcp-listeners'},'functional_readiness_verified':False,'service_mutations_performed':False}
         if action=='packet_profiles':
             fault['profiles']+=1
@@ -26,7 +27,6 @@ def qualified(setup,monkeypatch):
             return value
         if action=='routing_snapshot':return {'observation':observed,'validation':{'status':'accepted'},'service_mutations_performed':False}
         value=previous(client,intent,action)
-        if action=='observe' and fault['mode']=='service-replaced':value['dns']['container_id']='f'*64
         return value
     monkeypatch.setattr(services,'invoke',service)
     def packet(client,request,action,**kw):
@@ -34,7 +34,6 @@ def qualified(setup,monkeypatch):
         if action=='packets':
             p=request['packet_profile'];mode=p.get('mode')
             value['packet_result']=({'level':'dns-client-packets','answers':{k:dict(row,sent=1,checksum_status=['verified']) for k,row in dns_expected(p).items()}} if mode=='dns-client' else routed_result(p) if mode=='routed-pair' else receipt(p))
-        if action=='verify-cleaned' and fault['mode']=='cleanup-conflict':raise RuntimeOperationError('original cleanup no longer verified')
         return value
     monkeypatch.setattr(probes,'invoke',packet)
     controller.probe_services('probe','demo',state,clients,save)
@@ -55,7 +54,7 @@ def test_complete_original_network_qualifications_release_without_new_packet_exe
     assert result['phase']=='released' and result['readiness_fingerprint']==barrier.digest(result['readiness'])
     assert set(result['readiness']['hosts'])==set(targets)
     assert all(proof['scope']=='management-network-services-v1' for proof in result['readiness']['hosts'].values())
-    assert calls and all(action=='verify-cleaned' for host,action,request in calls)
+    assert calls==[]  # Original terminal receipts belong to the probe owner.
     assert all(runtime.calls==['release'] for runtime in runtimes.values())
     for field in ('packet_probes','dns_client_probes','routing_probes','probe_lifecycle'):
         assert before[field]==result[field]
@@ -63,7 +62,7 @@ def test_complete_original_network_qualifications_release_without_new_packet_exe
     assert calls==[]
 
 
-@pytest.mark.parametrize('fault_name',['missing-stage','missing-dns-host','missing-dhcp','missing-pair','orphan-entry','pending-cleanup','bad-packet','wrong-network','wrong-birth','wrong-exec','service-replaced','profile-drift','cleanup-conflict','state-model'])
+@pytest.mark.parametrize('fault_name',['missing-stage','missing-dns-host','missing-dhcp','missing-pair','orphan-entry','pending-cleanup','bad-packet','wrong-network','wrong-birth','wrong-exec','service-replaced','profile-drift','cleanup-receipt','cleanup-request','cleanup-birth','cleanup-execution','state-model'])
 def test_missing_or_changed_qualification_keeps_every_runtime_fenced(qualified,fault_name):
     setup,calls,fault=qualified
     topo,state,ips,clients,runtimes,targets,store,controller,schedule,registry,events,save=setup
@@ -78,10 +77,14 @@ def test_missing_or_changed_qualification_keeps_every_runtime_fenced(qualified,f
     elif fault_name=='wrong-network':stage['requests'][0]['network_id']='f'*64
     elif fault_name=='wrong-birth':entry['birth']['peer']['address']='02:00:00:00:00:ff'
     elif fault_name=='wrong-exec':entry['execution']['container_id']='f'*64
+    elif fault_name=='cleanup-receipt':entry['receipt']['cleanup_verified']=False
+    elif fault_name=='cleanup-request':entry['receipt']['request_fingerprint']='f'*64
+    elif fault_name=='cleanup-birth':entry['receipt']['resource_proof']=dict(entry['birth'],nonce='f'*32)
+    elif fault_name=='cleanup-execution':entry['receipt']['execution']=dict(entry['execution'],id='f'*64)
     elif fault_name=='state-model':state.management_plan['networks']['blue']['dhcp']=True
     else:fault['mode']=fault_name
     with store.transaction():barrier.put(store,'demo',row)
     with pytest.raises(RuntimeError):controller.release_network_services('probe','demo',state,clients)
     assert barrier.get(store,'demo')['phase']=='provisioning'
     assert all(runtime.calls==[] and runtime.value['phase']=='applying' for runtime in runtimes.values())
-    assert all(action=='verify-cleaned' for host,action,request in calls)
+    assert calls==[]

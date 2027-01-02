@@ -35,6 +35,23 @@ def validate_execution(request,birth,proof):
         raise RuntimeOperationError('complete original packet exec proof required')
 
 
+def validate_cleanup(request,birth,receipt,execution=None):
+    """Consume the original worker's terminal cleanup, without re-running it.
+
+    The resource owner verifies absence before returning this receipt. Later
+    admission validates its binding to the same attempt, not a new inventory
+    of resources which have already been retired.
+    """
+    validate_birth(request,birth)
+    if (not isinstance(receipt,dict) or receipt.get('phase')!='cleaned'
+            or receipt.get('request_fingerprint')!=digest(request)
+            or receipt.get('cleanup_verified') is not True
+            or receipt.get('resource_proof')!=birth
+            or execution is not None and receipt.get('execution')!=execution):
+        raise RuntimeOperationError('original probe cleanup receipt differs')
+    if execution is not None:validate_execution(request,birth,execution)
+
+
 def validate_packets(request,result):
     from .management_packet_receipt import validate
     try:validate(request['packet_profile'],result)
@@ -85,6 +102,8 @@ def invoke(client,request,action,*,expected_birth=None,expected_execution=None):
     if expected_birth is not None and value.get('resource_proof')!=expected_birth:
         raise RuntimeOperationError('expected original probe birth differs')
     if expected_execution is not None and value.get('execution')!=expected_execution:raise RuntimeOperationError('expected original packet exec differs')
+    if action in ('cleanup','verify-cleaned') and expected_birth is not None:
+        validate_cleanup(request,expected_birth,value,expected_execution)
     if action=='prepare-packets':validate_execution(request,value.get('resource_proof'),value.get('execution'))
     if action=='packets':
         if value.get('execution_status',{}).get('exit_verified') is not True or value['execution_status'].get('exit_code')!=0:
