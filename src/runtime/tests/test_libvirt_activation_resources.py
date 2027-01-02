@@ -1,18 +1,37 @@
 """Repeated source/resource contracts with synthetic current-boot proof leaves."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from dnlab_runtime.libvirt_activation import steps
 from dnlab_runtime.libvirt_activation_lineage import ActivationLineage
-from dnlab_runtime.libvirt_activation_resources import ActivationResources
+from dnlab_runtime.libvirt_activation_resources import ActivationResources,observe_activation_targets
 from dnlab_runtime.libvirt_activation_services import ActivationServices
 from dnlab_runtime.libvirt_configuration import ConfigurationRevision,UNIT
-from dnlab_runtime.libvirt_current_session import CurrentAccountObserver
+from dnlab_runtime.libvirt_current_session import CurrentAccountObserver,CurrentFileObserver
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
 from dnlab_runtime.manifest import Conflict,fingerprint
 from test_libvirt_configuration import Replacement
 from test_libvirt_current_session import current,recovery,postboot,install,session,snapshot,fixture,request_profile
+
+
+def test_postboot_targets_use_current_owner_for_persistent_directories_too(monkeypatch):
+    items=[dict(spec=dict(key=kind+':'+path,kind=kind,path=path),phase='created',
+                proof=dict(intent_id='install',identity=dict(device=8,inode=index+1)))
+           for index,(kind,path) in enumerate((('file','/etc/dnlab/session.conf'),
+                                               ('directory','/var/lib/dnlab-session')))]
+    source=dict(id='install',items=items,postboot=dict(filesystems={'qualified':'original'},
+        creators={item['spec']['key']:'install' for item in items}))
+    def forbidden(*args):pytest.fail('postboot target bypassed current filesystem owner')
+    view=SimpleNamespace(read=lambda:deepcopy(source),files=SimpleNamespace(observe=forbidden))
+    lineage=SimpleNamespace(view=view,read=lambda:deepcopy(source));seen=[]
+    def observe(self,item,creator):
+        assert self.view is view and creator=='install'
+        seen.append(item['spec']['kind']);return deepcopy(item['proof'])
+    monkeypatch.setattr(CurrentFileObserver,'observe',observe)
+    proofs=observe_activation_targets(lineage,None,forbidden)
+    assert seen==['file','directory'] and len(proofs)==2
 
 
 @pytest.fixture

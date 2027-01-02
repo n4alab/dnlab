@@ -1,0 +1,13 @@
+id: 20270102-140228-complete-postboot-filesystem-observation
+type: bugfix
+title: Complete postboot filesystem observations during activation
+description: Dedicated backend activation uses the current authenticated filesystem
+  authority for retained directories as well as configuration files.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
