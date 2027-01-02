@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from dnlab_runtime.libvirt_activation import steps
-from dnlab_runtime.libvirt_activation_exchange import CompletedExchangeObserver
+from dnlab_runtime.libvirt_activation_exchange import CompletedExchangeObserver,CompletedExchangeFiles
 from dnlab_runtime.libvirt_activation_lineage import ActivationFiles
 from dnlab_runtime.libvirt_activation_services import ActivationServices
 from dnlab_runtime.libvirt_service_observer import ServiceGenerationObserver
@@ -12,6 +12,31 @@ from dnlab_runtime.manifest import Conflict,fingerprint
 from tools.libvirt_service_units import observe_service_files
 from test_libvirt_activation_lineage import activation_files,successor,configured,install,request_profile
 from test_libvirt_service_observer import service
+
+
+def test_postboot_exchange_qualifies_original_inodes_without_rewriting_receipts(active_exchange,monkeypatch):
+    from dnlab_runtime.libvirt_install_files import InstallationFiles
+    from dnlab_runtime.libvirt_postboot import current_filesystem_proof
+    from dnlab_runtime import vm_overlay_files
+    _,observer,_,_,_,adapter,_,_=active_exchange
+    original=deepcopy(observer.reference)
+    device=original['proof']['replacement']['identity']['device']
+    current=deepcopy(original['installation']['context']);current['boot_id']='postboot-new-device'
+    binding=dict(context=current,mounts=[dict(path='/',previous_device=device,device=device+100,
+        uuid='11111111-2222-4333-8444-555555555555',type='ext4')])
+    kernel=InstallationFiles._kernel_id;observe=InstallationFiles._observe
+    def kernel_now(fd):return dict(kernel(fd),device=device+100)
+    def observe_now(self,*args):
+        proof=observe(self,*args);proof['identity']['device']=device+100;return proof
+    monkeypatch.setattr(InstallationFiles,'_kernel_id',staticmethod(kernel_now))
+    monkeypatch.setattr(InstallationFiles,'_observe',observe_now)
+    monkeypatch.setattr(vm_overlay_files,'local_filesystem_identity',lambda fd:{
+        k:binding['mounts'][0][k] for k in ('uuid','device','type')})
+    reader=CompletedExchangeFiles(adapter.swap,original)
+    before=adapter.files.journal.db.total_changes
+    assert reader.observe(filesystems=binding)==current_filesystem_proof(original['proof'],binding)
+    assert reader.reference==original and adapter.files.journal.db.total_changes==before
+    with pytest.raises(Conflict):reader.observe()
 
 
 @pytest.fixture

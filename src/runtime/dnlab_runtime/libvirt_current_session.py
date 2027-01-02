@@ -41,12 +41,15 @@ class CurrentSessionView:
                     item=deepcopy(replacements[key]);result['items'][index]=item
                     creators[key]=recovered['id']
                 elif item['phase']=='created':creators[key]=item['proof']['intent_id']
+                if key in qualified['receipt']['observation']['persistent']:
+                    item['proof']=deepcopy(qualified['receipt']['observation']['persistent'][key])
             result['postboot']=dict(kind='postboot-session-view-v1',source_sha256=fingerprint(original),
                 qualification_id=qualified['id'],qualification_sha256=fingerprint(qualified),
                 recovery_id=recovered['id'],recovery_sha256=fingerprint(recovered),creators=creators,
                 observation_required=True)
             if 'package_policy' in qualified:result['postboot']['package_policy']=qualified['package_policy']
             if 'run_parent' in qualified:result['postboot']['run_parent_sha256']=fingerprint(qualified['run_parent'])
+            if 'filesystems' in qualified:result['postboot']['filesystems']=deepcopy(qualified['filesystems'])
             qualifier._source(qualified)
             return result
 
@@ -80,6 +83,20 @@ class CurrentFileObserver:
         creator=view['postboot']['creators'].get(item['spec']['key'])
         if creator is None or item['proof']['intent_id']!=creator:
             raise Conflict('explicit current filesystem creator required')
+        filesystems=view['postboot'].get('filesystems')
+        if filesystems is not None and not item['spec']['path'].startswith('/run/'):
+            from .libvirt_install_files import InstallationFiles
+            from .vm_overlay_files import local_filesystem_identity
+            files=InstallationFiles(self.view.files.root,journal=self.view.journal,readonly=True)
+            birth=files._birth(item,creator)
+            if birth is None:raise Conflict('original current file birth missing')
+            matches=[m for m in filesystems['mounts'] if m['previous_device']==birth['file']['device']]
+            if len(matches)!=1:raise Conflict('original current filesystem binding missing')
+            original=self.view.recovery.qualification.read(view['postboot']['qualification_id'])['installation']
+            return files.requalify_postboot(deepcopy(item),creator,
+                previous_context=original['context'],current_context=view['context'],
+                filesystem={k:v for k,v in matches[0].items() if k!='path'},
+                observe_filesystem=local_filesystem_identity)
         return self.view.files.observe(deepcopy(item),creator)
 
 

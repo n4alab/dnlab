@@ -13,6 +13,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import uuid
 
 from .libvirt_account_commands import reference_proof
 from .libvirt_account_runner import open_resource
@@ -40,6 +41,38 @@ def local_filesystem(fd):
             if line.split(' ', 1)[0] == ids[0]]
     require(len(rows) == 1 and len(rows[0]) == 2 and rows[0][1].split()[0] == 'ext4',
             'only the explicit local ext4 overlay profile is enabled')
+
+
+def local_filesystem_identity(fd):
+    """Read the mounted ext4 UUID, rather than persisting a loop device number.
+
+    Used at explicit postboot qualification, not ordinary per-file admission.
+    The native block device must belong to this already opened filesystem.
+    No mount, discovery scan, filesystem repair or persistent cache is used.
+    """
+    local_filesystem(fd)
+    original=os.fstat(fd)
+    uevent=Path(f'/sys/dev/block/{os.major(original.st_dev)}:{os.minor(original.st_dev)}/uevent')
+    names=[line.removeprefix('DEVNAME=') for line in uevent.read_text().splitlines() if line.startswith('DEVNAME=')]
+    require(len(names)==1 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./-]{0,127}',names[0])
+            and '..' not in names[0].split('/'), 'original ext4 block device required')
+    path='/dev/'+names[0]
+    block=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    try:
+        info=os.fstat(block)
+        require(stat.S_ISBLK(info.st_mode) and info.st_rdev==original.st_dev,
+                'mounted ext4 block device differs')
+        # Linux ext4_super_block: magic at 0x38, s_uuid at 0x68.
+        raw=os.pread(block,1024,1024)
+        require(len(raw)==1024 and raw[56:58]==b'\x53\xef' and any(raw[104:120]),
+                'complete native ext4 superblock UUID required')
+        identity=str(uuid.UUID(bytes=raw[104:120]))
+        after=os.stat(path,follow_symlinks=False)
+        require(os.fstat(block).st_rdev==info.st_rdev and os.fstat(fd).st_dev==original.st_dev
+                and (after.st_dev,after.st_ino,after.st_rdev)==(info.st_dev,info.st_ino,info.st_rdev),
+                'mounted ext4 device changed during qualification')
+    finally:os.close(block)
+    return dict(uuid=identity,device=original.st_dev,type='ext4')
 
 
 class OverlayFiles:

@@ -9,6 +9,44 @@ from test_libvirt_activation import activation
 from test_libvirt_install import request_profile
 
 
+def test_successor_accepts_only_the_qualified_device_projection(tmp_path,request_profile):
+    from dnlab_runtime.journal import Journal
+    from dnlab_runtime.libvirt_install import SessionInstaller
+    from dnlab_runtime.libvirt_postboot import current_filesystem_proof
+    from test_libvirt_install import Adapter
+    from test_libvirt_activation import Services
+    request=deepcopy(request_profile);request['activation_policy']='requisite-after-v1'
+    old_context=dict(host_id='master',boot_id='old-boot',namespaces={k:dict(device=4,inode=i+1)
+        for i,k in enumerate(('pid','mnt','net','user'))})
+    journal=Journal(tmp_path/'journal')
+    try:
+        installer=SessionInstaller(journal,Adapter())
+        original=installer.apply(installer.prepare('install',request,context=old_context,
+            prerequisites={'qualified':'synthetic'})['id'])
+        for index,item in enumerate(original['items']):
+            spec=item['spec']
+            if spec['kind'] in ('file','directory'):
+                item['proof']['identity']=dict(device=7,inode=index+100,uid=spec['uid'],gid=spec['gid'],
+                    mode=spec['mode'],kind=spec['kind'])
+        installer._save(original)
+        services=Services();driver=SessionActivation(journal,services)
+        previous=driver.apply(driver.prepare('activation',original)['id'])
+        current=successor(driver,original)
+        current['context']=dict(deepcopy(old_context),boot_id='new-boot')
+        binding=dict(source_sha256=fingerprint(original),context=deepcopy(current['context']),mounts=[dict(
+            path='/',uuid='11111111-2222-4333-8444-555555555555',type='ext4',previous_device=7,device=8)])
+        current['postboot']['filesystems']=binding
+        for item in current['items']:item['proof']=current_filesystem_proof(item['proof'],binding)
+        before=deepcopy(previous)
+        SessionActivation._successor_source(previous,current)
+        item=next(i for i in current['items'] if i['spec']['kind']=='file')
+        item['proof']['identity']['inode']+=1
+        with pytest.raises(Conflict,match='persistent installation proof'):
+            SessionActivation._successor_source(previous,current)
+        assert previous==before and installer.read(original['id'])==original
+    finally:journal.close()
+
+
 def successor(driver, installed, boot='next-boot'):
     current = deepcopy(installed)
     current['context'] = dict(boot_id=boot)

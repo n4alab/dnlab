@@ -37,9 +37,9 @@ class PostBootRevision:
     def binding(self, installation, current):
         return self.source_and_binding(installation, current)[1]
 
-    def observe(self, installation, current):
+    def observe(self, installation, current, *, filesystems=None):
         source = self.source(installation, current)
-        receipt = self.exchange.observe()
+        receipt = self.exchange.observe(**({'filesystems':filesystems} if filesystems is not None else {}))
         if self.source(installation, current) != source:
             raise Conflict('completed revision changed during post-boot observation')
         return receipt

@@ -6,7 +6,7 @@ import pytest
 
 from dnlab_runtime.libvirt_account_commands import command_plan
 from dnlab_runtime.libvirt_account_history import HistoricalAccountCreation
-from dnlab_runtime.libvirt_postboot import PostBootQualification,plan
+from dnlab_runtime.libvirt_postboot import PostBootQualification,plan,current_filesystem_proof
 from dnlab_runtime.libvirt_provisioning import account_request
 from dnlab_runtime.manifest import Conflict,canonical,fingerprint
 from test_libvirt_install import install,request_profile
@@ -14,7 +14,16 @@ from test_libvirt_install import install,request_profile
 
 @pytest.fixture
 def postboot(install):
-    installer,_,prepared,_=install;original=installer.apply(prepared['id']);journal=installer.journal
+    installer,adapter,prepared,_=install;original=installer.apply(prepared['id']);journal=installer.journal
+    # Persistent filesystem receipts have physical identities in real records;
+    # retain that shape even though this fixture performs no host file IO.
+    for index,item in enumerate(original['items']):
+        spec=item['spec']
+        if spec['kind'] not in ('file','directory'):continue
+        item['proof']['identity']=dict(device=1,inode=100+index,uid=spec['uid'],gid=spec['gid'],
+            mode=spec['mode'],kind=spec['kind'])
+        if spec['kind']=='file':item['proof']['identity']['sha256']=spec['sha256']
+        adapter.resources[spec['key']]=deepcopy(item['proof'])
     namespaces={name:dict(device=1,inode=index+10) for index,name in enumerate(('pid','mnt','net','user'))}
     original['context']=dict(host_id='master',boot_id='old-synthetic-boot',namespaces=namespaces)
     profile=original['profile']
@@ -63,6 +72,37 @@ def postboot(install):
     driver=PostBootQualification(journal,source_reader=installer.read,observer=lambda value:deepcopy(observed),account_history=history)
     value=driver.prepare('postboot-check',original,current)
     return driver,value,installer,history,observed,seeded
+
+
+@pytest.mark.parametrize('fault',[None,'source','boot','duplicate','inode','unbound-device'])
+def test_device_requalification_binds_current_proofs_without_rewriting_history(postboot,fault):
+    driver,prepared,installer,_,observed,_=postboot
+    original=deepcopy(installer.read(prepared['installation']['id']))
+    current=deepcopy(prepared['context']);current['boot_id']='filesystem-requalification-boot'
+    item=next(i for i in original['items'] if i['spec']['kind']=='file')
+    old_device=item['proof']['identity']['device']
+    binding=dict(source_sha256=fingerprint(original),context=deepcopy(current),mounts=[dict(
+        path='/',uuid='11111111-2222-4333-8444-555555555555',type='ext4',
+        previous_device=old_device,device=old_device+100)])
+    projected=current_filesystem_proof(observed,binding)
+    projected['context']=deepcopy(current)
+    observed.clear();observed.update(projected)
+    if fault=='source':binding['source_sha256']='f'*64
+    elif fault=='boot':binding['context']['boot_id']='foreign'
+    elif fault=='duplicate':binding['mounts'].append(deepcopy(binding['mounts'][0]))
+    elif fault=='inode':observed['persistent'][item['spec']['key']]['identity']['inode']+=1
+    elif fault=='unbound-device':observed['persistent'][item['spec']['key']]['identity']['device']=old_device
+    def qualify():
+        value=driver.prepare('postboot-filesystem-check',original,current,filesystems=binding)
+        return driver.qualify_persistent(value['id'])
+    if fault:
+        with pytest.raises(Conflict):qualify()
+    else:
+        receipt=qualify()
+        assert receipt['filesystems_sha256']==fingerprint(binding)
+        assert receipt['observation']==observed
+        assert driver.read('postboot-filesystem-check')['filesystems']==binding
+    assert installer.read(original['id'])==original
 
 
 def test_separate_persistent_qualification_preserves_source_and_blocks_revision(postboot):

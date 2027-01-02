@@ -190,9 +190,23 @@ class SessionActivation:
         volatile={'directory:'+current['profile']['session']['runtime_root'],
             'directory:'+current['profile']['session']['runtime_root']+'/libvirt'}
         if len(current['items'])!=len(old['items']):raise Conflict('post-boot installation inventory differs')
+        filesystems=metadata.get('filesystems')
+        historical_filesystems=historical.get('filesystems')
+        if filesystems is not None:
+            from .libvirt_postboot import filesystem_requalification,current_filesystem_proof
+            filesystem_requalification(filesystems,old,current['context'],source_sha256=root)
         for before,after in zip(old['items'],current['items']):
+            expected=before
+            if filesystems is not None and before['spec']['key'] not in volatile:
+                expected=deepcopy(before)
+                original=expected['proof']
+                if historical_filesystems is not None:
+                    inverse=dict(mounts=[dict(previous_device=m['device'],device=m['previous_device'])
+                                        for m in historical_filesystems['mounts']])
+                    original=current_filesystem_proof(original,inverse)
+                expected['proof']=current_filesystem_proof(original,filesystems)
             if (before['spec']!=after['spec'] or after['phase'] not in ('created','dependency')
-                    or (before['spec']['key'] not in volatile and before!=after)):
+                    or (before['spec']['key'] not in volatile and expected!=after)):
                 raise Conflict('post-boot persistent installation proof differs')
 
     @staticmethod

@@ -149,6 +149,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
                         stderr=response.stderr.decode('utf-8'))
 
         options = {}
+        if 'filesystems' in source.get('postboot',{}):options['filesystems']=source['postboot']['filesystems']
         if 'completed-revision.json' in inputs:
             from tools.libvirt_postboot_revision_input import completed_revision_input
             options['completed_revision'] = completed_revision_input(journal, inputs['completed-revision.json'], installed, expected)
@@ -158,7 +159,7 @@ def activate(inputs, sources_sha256, *, verify, persist, prestart_reference=None
             run_parent=postboot['run_parent'], window=ProvisioningWindow(postboot['window'], lambda: None),
             expected_packages=inputs['expected-packages.json'], approved_account_inputs=inputs['approved-account-inputs.json'],
             worker_profile=inputs['worker-profile.json'], query=query, nss_query=host_query, **options)
-        if options:
+        if 'completed_revision' in options:
             from dnlab_runtime.libvirt_current_session import CurrentSessionView
             qualified = options['completed_revision']
             view = CurrentSessionView(directories.session.recovery, postboot['recovery_id'])

@@ -28,6 +28,55 @@ def context(value):
     return deepcopy(value)
 
 
+def filesystem_requalification(value,installation,current,*,source_sha256=None):
+    """Explicit current-boot ext4 identities for existing persistent resources.
+
+    Device ordinals are boot-local. UUID/inode/marker observations remain the
+    responsibility of the original filesystem owner; this only binds their
+    selected observations to the existing postboot intent.
+    """
+    current=context(current)
+    if (installation['context']['host_id']!=current['host_id']
+            or installation['context']['boot_id']==current['boot_id']
+            or not isinstance(value,dict) or set(value)!={'source_sha256','context','mounts'}
+            or value['source_sha256']!=(fingerprint(installation) if source_sha256 is None else source_sha256)
+            or value['context']!=current
+            or not isinstance(value['mounts'],list) or not value['mounts']):
+        raise Conflict('explicit original postboot filesystem binding required')
+    old=set();new=set();uuids=set();paths=set()
+    for mount in value['mounts']:
+        if (not isinstance(mount,dict) or set(mount)!={'path','uuid','type','previous_device','device'}
+                or not isinstance(mount['path'],str) or not mount['path'].startswith('/')
+                or str(PurePosixPath(mount['path']))!=mount['path'] or '..' in PurePosixPath(mount['path']).parts
+                or PurePosixPath(mount['path']).is_relative_to('/run') or mount['type']!='ext4'
+                or any(type(mount[k]) is not int or mount[k]<=0 for k in ('previous_device','device'))
+                or mount['previous_device']==mount['device'] or mount['previous_device'] in old
+                or not isinstance(mount['uuid'],str)
+                or mount['device'] in new or mount['uuid'] in uuids or mount['path'] in paths):
+            raise Conflict('distinct explicit ext4 filesystem identities required')
+        try:
+            if str(uuid.UUID(mount['uuid']))!=mount['uuid']:raise ValueError
+        except (ValueError,TypeError,AttributeError) as error:raise Conflict('original ext4 filesystem UUID required') from error
+        old.add(mount['previous_device']);new.add(mount['device']);uuids.add(mount['uuid']);paths.add(mount['path'])
+    return deepcopy(value)
+
+
+def current_filesystem_proof(original,filesystems):
+    """Project only physical device fields; never alter historical records."""
+    devices={m['previous_device']:m['device'] for m in filesystems['mounts']}
+    def project(value):
+        if isinstance(value,dict):
+            result={k:project(v) for k,v in value.items()}
+            if type(value.get('device')) is int:result['device']=devices.get(value['device'],value['device'])
+            metadata=value.get('metadata')
+            if isinstance(metadata,list) and len(metadata)==8 and type(metadata[0]) is int:
+                result['metadata']=[devices.get(metadata[0],metadata[0]),*deepcopy(metadata[1:])]
+            return result
+        if isinstance(value,list):return [project(v) for v in value]
+        return deepcopy(value)
+    return project(original)
+
+
 def plan(installation,current):
     current=context(current);old=context(installation['context'])
     if current['host_id']!=old['host_id'] or current['boot_id']==old['boot_id']:
@@ -98,6 +147,7 @@ class PostBootQualification:
             raise Conflict('original installed package policy differs')
         prerequisites_for_policy(value['installation']['prerequisites'],value.get('package_policy'))
         if 'run_parent' in value:validate_run_parent(value['run_parent'],value['installation'],value['context'])
+        if 'filesystems' in value:filesystem_requalification(value['filesystems'],value['installation'],value['context'])
         self._revision(value)
         if value['phase']=='persistent_qualified':self._receipt(value,value['receipt'])
         return value
@@ -106,6 +156,7 @@ class PostBootQualification:
         fields={'qualification_id','nonce','source_sha256','context','observation','account_history','qualified','pending_volatile'}
         if 'package_policy' in value:fields.add('package_policy')
         if 'run_parent' in value:fields.add('run_parent_sha256')
+        if 'filesystems' in value:fields.add('filesystems_sha256')
         if (not isinstance(receipt,dict) or set(receipt)!=fields
                 or receipt['qualification_id']!=value['id'] or receipt['nonce']!=value['nonce']
                 or receipt['source_sha256']!=value['source_sha256'] or receipt['context']!=value['context']
@@ -115,14 +166,17 @@ class PostBootQualification:
             raise Conflict('original installed package receipt differs')
         if 'run_parent' in value and receipt['run_parent_sha256']!=fingerprint(value['run_parent']):
             raise Conflict('original current-boot /run parent receipt differs')
+        if 'filesystems' in value and receipt['filesystems_sha256']!=fingerprint(value['filesystems']):
+            raise Conflict('original postboot filesystem receipt differs')
         self._validate_observation(value,receipt['observation'])
         self._histories(value,receipt['account_history'])
         return deepcopy(receipt)
 
-    def prepare(self,operation,installation,current,*,package_policy=None,run_parent=None):
+    def prepare(self,operation,installation,current,*,package_policy=None,run_parent=None,filesystems=None):
         identifier(operation,'post-boot operation_id');layout=plan(installation,current)
         prerequisites_for_policy(installation['prerequisites'],package_policy)
         if run_parent is not None:run_parent=validate_run_parent(run_parent,installation,current)
+        if filesystems is not None:filesystems=filesystem_requalification(filesystems,installation,current)
         with self.journal.execution_lock:
             if self.source_reader(installation['id'])!=installation:raise Conflict('original installation reference differs')
             revision=(self.completed_revision.binding(installation,current) if self.completed_revision is not None else None)
@@ -133,6 +187,7 @@ class PostBootQualification:
                 value=self.read(prior['id'])
                 if (value['id']!=operation or value['installation']!=installation or value['context']!=current
                         or value.get('package_policy')!=package_policy or value.get('run_parent')!=run_parent
+                        or value.get('filesystems')!=filesystems
                         or value.get('completed_revision')!=revision):
                     raise Conflict('original post-boot request differs')
                 return value
@@ -140,6 +195,7 @@ class PostBootQualification:
                 context=deepcopy(current),plan=layout,phase='prepared',receipt=None)
             if package_policy is not None:value['package_policy']=package_policy
             if run_parent is not None:value['run_parent']=deepcopy(run_parent)
+            if filesystems is not None:value['filesystems']=deepcopy(filesystems)
             if revision is not None:value['completed_revision']=revision
             with self.journal.transaction():
                 self.journal.db.execute('INSERT INTO libvirt_postboot_qualifications VALUES(?,?,?,?)',
@@ -150,6 +206,7 @@ class PostBootQualification:
         original=value['installation']
         policy=value.get('package_policy')
         baseline=prerequisites_for_policy(original['prerequisites'],policy);baseline.pop('provisioning_window_sha256',None)
+        if 'filesystems' in value:baseline=current_filesystem_proof(baseline,value['filesystems'])
         revision=self._revision(value)
         if revision is not None:
             baseline['profile_sha256']=revision['profile']['profile_sha256']
@@ -161,6 +218,7 @@ class PostBootQualification:
             observed['prerequisites']=prerequisites_for_policy(observed['prerequisites'],policy)
         persistent_source=original if revision is None else revision
         expected={item['spec']['key']:item['proof'] for item in persistent_source['items'] if item['spec']['key'] in value['plan']['persistent']}
+        if 'filesystems' in value:expected=current_filesystem_proof(expected,value['filesystems'])
         if (not isinstance(observed,dict) or set(observed)!={'context','prerequisites','persistent','volatile'}
                 or observed['context']!=value['context'] or observed['prerequisites']!=baseline
                 or observed['persistent']!=expected or not isinstance(observed['volatile'],dict)
@@ -183,7 +241,8 @@ class PostBootQualification:
     def _observation(self,value):
         result=self._validate_observation(value,self.observer(deepcopy(value)))
         if self.completed_revision is not None:
-            self.completed_revision.observe(value['installation'],value['context'])
+            self.completed_revision.observe(value['installation'],value['context'],
+                **({'filesystems':value['filesystems']} if 'filesystems' in value else {}))
         return result
 
     @staticmethod
@@ -214,6 +273,7 @@ class PostBootQualification:
                 context=value['context'],observation=observed,account_history=histories,qualified=False,pending_volatile=value['plan']['volatile'])
             if 'package_policy' in value:candidate['package_policy']=value['package_policy']
             if 'run_parent' in value:candidate['run_parent_sha256']=fingerprint(value['run_parent'])
+            if 'filesystems' in value:candidate['filesystems_sha256']=fingerprint(value['filesystems'])
             receipt=self._receipt(value,candidate)
             if value['phase']=='persistent_qualified':
                 if receipt!=value['receipt']:raise Conflict('original post-boot observation changed; no implicit requalification')

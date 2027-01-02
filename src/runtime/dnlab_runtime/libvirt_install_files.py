@@ -5,6 +5,7 @@ qualified context/prerequisite checks and the account adapter before enabling
 installation. Interrupted births without their nonce remain conflicts.
 """
 from contextlib import contextmanager
+from copy import deepcopy
 import errno
 import hashlib
 import json
@@ -161,6 +162,62 @@ class InstallationFiles:
                 return None
             except OSError as error:
                 raise Conflict('installation filesystem observation is not qualified') from error
+
+    def requalify_postboot(self, item, operation_id, *, previous_context, current_context,
+                          filesystem, observe_filesystem, destination=None):
+        """Reobserve one original birth after a block-device renumbering.
+
+        This readonly entry is for the existing postboot qualification, never
+        an alternative birth or ordinary observation. The caller supplies the
+        explicitly selected filesystem UUID and current-boot observation.
+        Inodes, marker, ownership, permissions, contents and durability remain
+        mandatory. Return the actual current identity; retain the old receipt
+        and birth unchanged in their original journal.
+        """
+        from .libvirt_postboot import context
+        previous=context(previous_context);current=context(current_context)
+        path=item['spec']['path'] if destination is None else destination
+        if (not isinstance(path,str) or str(PurePosixPath(path))!=path
+                or PurePosixPath(path).parent!=PurePosixPath(item['spec']['path']).parent
+                or '..' in PurePosixPath(path).parts):
+            raise Conflict('original file or explicit sibling postboot location required')
+        if (not self.readonly or previous['host_id']!=current['host_id']
+                or previous['boot_id']==current['boot_id'] or not callable(observe_filesystem)
+                or not isinstance(filesystem,dict)
+                or set(filesystem)!={'uuid','previous_device','device','type'}
+                or filesystem['type']!='ext4'
+                or not isinstance(filesystem['uuid'],str)
+                or any(type(filesystem[k]) is not int or filesystem[k]<=0 for k in ('previous_device','device'))
+                or filesystem['previous_device']==filesystem['device']
+                or item['spec']['kind'] not in ('file','directory')
+                or PurePosixPath(item['spec']['path']).is_relative_to('/run')):
+            raise Conflict('explicit readonly persistent postboot filesystem qualification required')
+        import uuid
+        try:
+            if str(uuid.UUID(filesystem['uuid']))!=filesystem['uuid']:raise ValueError
+        except ValueError as error:raise Conflict('explicit filesystem UUID required') from error
+        with self.journal.execution_lock:
+            birth=self._birth(item,operation_id)
+            if (birth is None or birth['phase']!='durability_confirmed'
+                    or birth['parent']['device']!=filesystem['previous_device']
+                    or birth['file']['device']!=filesystem['previous_device']):
+                raise Conflict('original durable persistent file birth required')
+            expected=deepcopy(birth['proof']);expected['identity']['device']=filesystem['device']
+            if item.get('proof') not in (birth['proof'],expected):
+                raise Conflict('original or qualified current postboot file proof required')
+            parent_identity=dict(birth['parent'],device=filesystem['device'])
+            wanted={k:filesystem[k] for k in ('uuid','device','type')}
+            with self._parent(path) as (parent,name):
+                if self._kernel_id(parent)!=parent_identity or observe_filesystem(parent)!=wanted:
+                    raise Conflict('original postboot parent or filesystem UUID differs')
+                observed=self._observe(item,operation_id,parent,name)
+                if observed!=expected:raise Conflict('original postboot file identity or contents differ')
+                with self._parent(path) as (visible,_):
+                    if self._kernel_id(visible)!=parent_identity or observe_filesystem(visible)!=wanted:
+                        raise Conflict('postboot filesystem or parent changed during qualification')
+                if self._birth(item,operation_id)!=birth:
+                    raise Conflict('original postboot file birth changed')
+                return observed
 
     def directory_requested(self, item, operation_id):
         """Whether the original pre-mkdir intent was persisted; no filesystem IO.

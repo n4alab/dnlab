@@ -1,0 +1,13 @@
+id: 20270102-134056-requalify-persistent-installation-files
+type: bugfix
+title: Requalify persistent installation files after loop renumbering
+description: Postboot filesystem observations retain original inode and birth markers
+  while qualifying current ext4 device identity by UUID.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

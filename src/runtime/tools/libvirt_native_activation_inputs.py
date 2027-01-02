@@ -24,10 +24,14 @@ class ActivationHostInputs:
         self.root = lineage.view.files.root
         if swap.journal is not lineage.view.journal:
             raise Conflict('one original activation and exchange journal required')
-        self.exchange = CompletedExchangeFiles(swap, lineage.reference)
+        filesystems=self.source.get('postboot',{}).get('filesystems')
+        self.exchange = CompletedExchangeFiles(swap, lineage.reference,filesystems=filesystems)
         self.files = ActivationFiles(lineage, swap.files, revision_window=swap.window,
                                      completed_exchange=self.exchange)
         self.inventory = InstallationActivity(self.source['profile'], query=query)
+        if filesystems is not None:
+            from dnlab_runtime.libvirt_postboot import current_filesystem_proof
+            approved_account_inputs=current_filesystem_proof(approved_account_inputs,filesystems)
         self.snapshot = InstallationSnapshot(
             self.root, self.source['request'], expected_packages, approved_account_inputs,
             namespaces=self.inventory.namespaces, services=self.inventory)

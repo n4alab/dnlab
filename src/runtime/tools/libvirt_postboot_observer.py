@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import stat
 
-from dnlab_runtime.libvirt_postboot import context,plan
+from dnlab_runtime.libvirt_postboot import context,plan,filesystem_requalification,current_filesystem_proof
 from dnlab_runtime.libvirt_configuration import UNIT
 from dnlab_runtime.libvirt_provisioning import account_request
 from dnlab_runtime.manifest import Conflict,fingerprint
@@ -60,6 +60,8 @@ class PostBootObserver:
         if binding!=value.get('completed_revision'):
             raise Conflict('original post-boot revision observation binding differs')
         self.diagnostics=dict(stage='source',status='requested',targets=[])
+        filesystems=value.get('filesystems')
+        if filesystems is not None:filesystem_requalification(filesystems,self.installation,self.context)
         try:
             self._source();before=self._snapshot();persistent={};volatile={}
             self.diagnostics['stage']='targets'
@@ -77,13 +79,25 @@ class PostBootObserver:
                             raise Conflict('current account identity differs: '+key)
                         current=deepcopy(item['proof'])
                     elif binding is not None and spec.get('path')==UNIT:
-                        current=self.completed_revision.observe(self.installation,self.context)['replacement']
+                        current=self.completed_revision.observe(self.installation,self.context,
+                            **({'filesystems':filesystems} if filesystems is not None else {}))['replacement']
                         persistent[key]=current
                         entry.update(proof=deepcopy(current),status='observed')
                         continue
+                    elif filesystems is not None:
+                        from dnlab_runtime.vm_overlay_files import local_filesystem_identity
+                        matches=[mount for mount in filesystems['mounts']
+                            if mount['previous_device']==item['proof']['identity']['device']
+                            and Path(spec['path']).is_relative_to(mount['path'])]
+                        if len(matches)!=1:raise Conflict('original persistent filesystem binding missing')
+                        selected={k:v for k,v in matches[0].items() if k!='path'}
+                        current=self.files.requalify_postboot(deepcopy(item),self.installation['id'],
+                            previous_context=self.installation['context'],current_context=self.context,
+                            filesystem=selected,observe_filesystem=local_filesystem_identity)
                     else:current=self.files.observe(deepcopy(item),self.installation['id'])
                     entry['proof']=deepcopy(current)
-                    if current!=item['proof']:raise Conflict('original persistent post-boot resource differs: '+key)
+                    expected=(current_filesystem_proof(item['proof'],filesystems) if filesystems is not None else item['proof'])
+                    if current!=expected:raise Conflict('original persistent post-boot resource differs: '+key)
                     persistent[key]=current
                 entry['status']='observed'
             self._source()

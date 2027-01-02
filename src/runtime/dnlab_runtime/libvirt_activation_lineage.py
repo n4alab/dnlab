@@ -81,6 +81,9 @@ class ActivationFiles:
                 proof=self.completed_exchange.observe()['replacement']
         else:
             if creator!=source['id']:raise Conflict('original persistent activation file creator required')
-            proof=self.lineage.view.files.observe(deepcopy(item),creator)
+            if 'filesystems' in source.get('postboot',{}):
+                from .libvirt_current_session import CurrentFileObserver
+                proof=CurrentFileObserver(self.lineage.view).observe(deepcopy(item),creator)
+            else:proof=self.lineage.view.files.observe(deepcopy(item),creator)
         if proof!=item['proof']:raise Conflict('original activation file birth differs')
         return deepcopy(proof)

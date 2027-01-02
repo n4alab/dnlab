@@ -8,7 +8,52 @@ import pytest
 
 from dnlab_runtime.libvirt_install_files import InstallationFiles, MARKER
 from dnlab_runtime.journal import Journal
-from dnlab_runtime.manifest import Conflict
+from dnlab_runtime.manifest import Conflict,canonical,fingerprint
+
+
+@pytest.mark.parametrize('fault',[None,'same-boot','host','uuid','device','inode','marker','contents','mode','durability'])
+def test_postboot_device_requalification_preserves_original_birth(files,fault):
+    """Synthetic previous boot: same filesystem/inodes, different loop number."""
+    adapter,item,root=files
+    current=adapter.create(item,'install')
+    birth=adapter._birth(item,'install')
+    historical=deepcopy(birth)
+    old_device=current['identity']['device']+100
+    historical['parent']['device']=old_device
+    historical['file']['device']=old_device
+    historical['proof']['identity']['device']=old_device
+    if fault=='durability':historical['phase']='durability_pending'
+    adapter.journal.db.execute('UPDATE libvirt_install_file_births SET payload=?,fingerprint=? WHERE operation_id=? AND nonce=?',
+        (canonical(historical),fingerprint(historical),'install',item['nonce']))
+    item=deepcopy(item);item.update(phase='created',proof=deepcopy(historical['proof']))
+    previous=dict(host_id='master',boot_id='old',namespaces={k:dict(device=4,inode=i+1)
+        for i,k in enumerate(('pid','mnt','net','user'))})
+    context=deepcopy(previous);context['boot_id']='current'
+    filesystem=dict(uuid='11111111-2222-4333-8444-555555555555',previous_device=old_device,
+                    device=current['identity']['device'],type='ext4')
+    observed={k:filesystem[k] for k in ('uuid','device','type')}
+    if fault=='same-boot':context=deepcopy(previous)
+    elif fault=='host':context['host_id']='foreign'
+    elif fault=='uuid':observed['uuid']='66666666-7777-4888-8999-aaaaaaaaaaaa'
+    elif fault=='device':observed['device']+=1
+    elif fault=='inode':
+        path=root/'config/session.conf';marker=os.getxattr(path,MARKER)
+        path.rename(path.with_suffix('.original'));path.write_text(item['spec']['content'])
+        os.chmod(path,0o644);os.setxattr(path,MARKER,marker)
+    elif fault=='marker':os.setxattr(root/'config/session.conf',MARKER,b'foreign')
+    elif fault=='contents':(root/'config/session.conf').write_text('foreign\n')
+    elif fault=='mode':os.chmod(root/'config/session.conf',0o600)
+    reader=InstallationFiles(root,journal=adapter.journal,readonly=True)
+    before=adapter._birth(item,'install')
+    arguments=dict(previous_context=previous,current_context=context,filesystem=filesystem,
+                   observe_filesystem=lambda fd:deepcopy(observed))
+    if fault:
+        with pytest.raises((Conflict,OSError)):reader.requalify_postboot(item,'install',**arguments)
+    else:
+        assert reader.requalify_postboot(item,'install',**arguments)==current
+        with pytest.raises(Conflict):reader.observe(item,'install')
+        with pytest.raises(Conflict):adapter.requalify_postboot(item,'install',**arguments)
+    assert adapter._birth(item,'install')==before
 
 
 @pytest.fixture
