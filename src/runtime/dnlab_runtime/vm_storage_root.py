@@ -48,7 +48,7 @@ class LocalStorageParent:
 
 class VMStorageRoot:
     def __init__(self, journal, *, files, parent_reader, context, read_context,
-                 window=None, readonly=False):
+                 window=None, readonly=False,filesystems=None,observe_filesystem=None):
         validate_context(context)
         require(type(readonly) is bool and files.journal is journal
                 and getattr(parent_reader, 'root', None) == files.root
@@ -61,6 +61,15 @@ class VMStorageRoot:
         self.context, self.read_context = deepcopy(context), read_context
         self.context_sha256, self.files_root = fingerprint(context), files.root
         self.window, self.readonly = window, readonly
+        require(filesystems is None or readonly, 'filesystem requalification is readonly and postboot only')
+        require(filesystems is None or callable(getattr(files,'requalify_postboot',None)),
+                'original readonly filesystem requalification capability required')
+        require(observe_filesystem is None or callable(observe_filesystem),'explicit filesystem observer required')
+        self.filesystems=deepcopy(filesystems)
+        if observe_filesystem is None:
+            from .vm_overlay_files import local_filesystem_identity
+            observe_filesystem=local_filesystem_identity
+        self.observe_filesystem=observe_filesystem
         if readonly:
             require(journal.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                 "AND name='vm_storage_roots'").fetchone() is not None,
@@ -136,7 +145,14 @@ class VMStorageRoot:
                 and value['context']['host_id'] == self.context['host_id'],
                 'original storage-root host/current context differs')
         parent = parent_spec(value['spec']['path'])
-        require(self.parent_reader(parent) == value['parent'], 'original storage parent replaced or changed')
+        expected_parent=value['parent'];expected_proof=value['proof']
+        if self.filesystems is not None:
+            from .libvirt_postboot import filesystem_requalification,current_filesystem_proof
+            require(not mutating and value['phase']=='ready','original completed readonly storage root required')
+            filesystem_requalification(self.filesystems,value,self.context)
+            expected_parent=current_filesystem_proof(expected_parent,self.filesystems)
+            expected_proof=current_filesystem_proof(expected_proof,self.filesystems)
+        require(self.parent_reader(parent) == expected_parent, 'original storage parent replaced or changed')
         if mutating:
             require(not self.readonly and self.window is not None
                     and value['context'] == self.context
@@ -145,9 +161,18 @@ class VMStorageRoot:
                     'original storage-root creator context and window required')
             self.window.verify(self._item(value), value['id'], value['window_sha256'])
         if value['phase'] != 'creating':
-            actual = self.files.observe(self._item(value), value['id'])
-            require(actual == value['proof'], 'storage-root target occupied, missing or replaced')
-        require(self.parent_reader(parent) == value['parent'] and self.read_context() == self.context,
+            if self.filesystems is None:actual = self.files.observe(self._item(value), value['id'])
+            else:
+                matches=[m for m in self.filesystems['mounts']
+                    if m['previous_device']==value['proof']['identity']['device']
+                    and PurePosixPath(value['spec']['path']).is_relative_to(m['path'])]
+                require(len(matches)==1,'original storage filesystem binding required')
+                actual=self.files.requalify_postboot(dict(self._item(value),proof=value['proof']),value['id'],
+                    previous_context=value['context'],current_context=self.context,
+                    filesystem={k:v for k,v in matches[0].items() if k!='path'},
+                    observe_filesystem=self.observe_filesystem)
+            require(actual == expected_proof, 'storage-root target occupied, missing or replaced')
+        require(self.parent_reader(parent) == expected_parent and self.read_context() == self.context,
                 'storage-root parent or context changed during observation')
 
     def prepare(self, operation, path, parent):
@@ -182,7 +207,11 @@ class VMStorageRoot:
             return value
 
     def identity(self, operation):
-        return {key:item for key,item in self.observe(operation)['proof']['identity'].items() if key != 'kind'}
+        proof=self.observe(operation)['proof']
+        if self.filesystems is not None:
+            from .libvirt_postboot import current_filesystem_proof
+            proof=current_filesystem_proof(proof,self.filesystems)
+        return {key:item for key,item in proof['identity'].items() if key != 'kind'}
 
     def _file_window(self, operation):
         def current():

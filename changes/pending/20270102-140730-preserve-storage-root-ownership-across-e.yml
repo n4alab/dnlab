@@ -1,0 +1,13 @@
+id: 20270102-140730-preserve-storage-root-ownership-across-e
+type: bugfix
+title: Preserve storage root ownership across ext4 device renumbering
+description: Readonly postboot storage admission preserves the original resource receipt
+  while qualifying current filesystem identity and unchanged directory ownership.
+components:
+- runtime
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

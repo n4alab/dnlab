@@ -8,7 +8,7 @@ import pytest
 from dnlab_runtime.journal import Journal
 from dnlab_runtime.libvirt_install_files import InstallationFiles
 from dnlab_runtime.libvirt_provisioning import ProvisioningWindow
-from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint
+from dnlab_runtime.manifest import Conflict, RuntimeErrorBase, fingerprint,canonical
 from dnlab_runtime.vm_storage_root import VMStorageRoot, LocalStorageParent, parent_spec
 
 
@@ -205,6 +205,46 @@ def test_actual_temporary_root_birth_and_existing_adapter_are_reused(temporary_r
     assert (e.path.stat().st_uid, e.path.stat().st_gid, e.path.stat().st_mode&0o777) == (0, 0, 0o755)
     assert e.driver.observe(e.operation) == ready
     assert e.files._birth(e.driver._item(ready), e.operation)['phase'] == 'durability_confirmed'
+
+
+@pytest.mark.parametrize('fault',[None,'uuid','inode','same-boot'])
+def test_postboot_root_requalification_keeps_history_and_returns_current_identity(temporary_root,fault):
+    from dnlab_runtime.libvirt_postboot import current_filesystem_proof
+    from dnlab_runtime.libvirt_install_files import MARKER
+    e=temporary_root;e.driver.prepare(e.operation,'/storage/instances',e.parent)
+    actual=e.driver.apply(e.operation);device=actual['proof']['identity']['device']
+    old_device=device+100
+    historical=current_filesystem_proof(actual,dict(mounts=[dict(previous_device=device,device=old_device)]))
+    birth=e.files._birth(e.driver._item(actual),e.operation)
+    historical_birth=current_filesystem_proof(birth,dict(mounts=[dict(previous_device=device,device=old_device)]))
+    e.journal.db.execute('UPDATE vm_storage_roots SET payload=?,fingerprint=? WHERE id=?',
+        (canonical(historical),fingerprint(historical),e.operation))
+    e.journal.db.execute('UPDATE libvirt_install_file_births SET payload=?,fingerprint=? WHERE operation_id=? AND nonce=?',
+        (canonical(historical_birth),fingerprint(historical_birth),e.operation,historical['nonce']))
+    current=scope('boot-b' if fault!='same-boot' else 'boot-a')
+    mount=dict(path='/',previous_device=old_device,device=device,type='ext4',
+        uuid='11111111-2222-4333-8444-555555555555')
+    binding=dict(source_sha256=fingerprint(historical),context=current,mounts=[mount])
+    observed={k:mount[k] for k in ('uuid','device','type')}
+    if fault=='uuid':observed['uuid']='66666666-7777-4888-8999-aaaaaaaaaaaa'
+    elif fault=='inode':
+        marker=os.getxattr(e.path,MARKER);e.path.rename(e.path.with_name('preserved'))
+        e.path.mkdir(mode=0o755);os.setxattr(e.path,MARKER,marker)
+    files=InstallationFiles(e.files.root,journal=e.journal,readonly=True)
+    reader=VMStorageRoot(e.journal,files=files,parent_reader=LocalStorageParent(files),context=current,
+        read_context=lambda:deepcopy(current),readonly=True,filesystems=binding,
+        observe_filesystem=lambda fd:deepcopy(observed))
+    changes=e.journal.db.total_changes
+    if fault:
+        with pytest.raises(RuntimeErrorBase):reader.observe(e.operation)
+    else:
+        assert reader.observe(e.operation)==historical
+        assert reader.identity(e.operation)=={k:v for k,v in actual['proof']['identity'].items() if k!='kind'}
+        with pytest.raises(RuntimeErrorBase):e.driver.observe(e.operation)
+        with pytest.raises(RuntimeErrorBase):reader.apply(e.operation)
+    assert reader.read(e.operation)==historical
+    assert e.files._birth(e.driver._item(historical),e.operation)==historical_birth
+    assert e.journal.db.total_changes==changes
 
 
 def test_fsync_failure_keeps_original_inode_pending_until_explicit_recovery(temporary_root, monkeypatch):
