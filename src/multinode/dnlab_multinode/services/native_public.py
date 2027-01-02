@@ -674,8 +674,12 @@ class PublicLifecycle:
         deadline=time.monotonic()+60
         while True:
             current=self.driver.advance(lab,key)
-            self.refresh(node);self.save_vm_node(node)
-            if current['phase']=='completed':return current
+            if current['phase']=='completed':
+                # The native worker can finish after an applying snapshot.
+                # Authenticate/store its completed receipt before reading the
+                # new node revision; those observations are not atomic.
+                self.refresh(node);self.save_vm_node(node)
+                return current
             if current['phase'] in FINAL or current['phase']=='recovery_required':
                 raise NativeOwnershipError('original VM operation requires recovery; no force or replay sent')
             if time.monotonic()>=deadline:

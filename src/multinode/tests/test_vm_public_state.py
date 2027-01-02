@@ -105,6 +105,23 @@ def test_public_vm_lost_acceptance_recovers_same_stop_without_resubmission(publi
     assert len([r for r in client.requests.values() if r['action']=='stop'])==1
 
 
+def test_native_stop_completed_after_applying_ack_is_published_without_resubmission(published,tmp_path,monkeypatch):
+    controller,client=controller_for(published,tmp_path,monkeypatch)
+    submit=client.submit_node
+    def completion_after_snapshot(request):
+        receipt=deepcopy(submit(request))
+        client.complete()
+        return receipt
+    monkeypatch.setattr(client,'submit_node',completion_after_snapshot)
+    handler=public.PublicLifecycle(controller,{'master':object()},published[1])
+    other=deepcopy(controller.state.node_runtime['R2'])
+    result=handler.execute('R1','stop',request_id='app-stop-racing-ack')
+    assert result.node_runtime['R1'].state=='stopped'
+    assert result.node_runtime['R2']==other
+    assert len([r for r in client.requests.values() if r['action']=='stop'])==1
+    assert not published[1].pending()
+
+
 def restart_client(client,monkeypatch):
     submit=client.submit_node
     def completed(request):

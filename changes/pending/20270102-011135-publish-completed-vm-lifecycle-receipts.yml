@@ -1,0 +1,14 @@
+id: 20270102-011135-publish-completed-vm-lifecycle-receipts
+type: bugfix
+title: Publish completed VM lifecycle receipts before observing their new revision
+description: Handle a native operation completing after an applying acknowledgement
+  by saving its original completed receipt before publishing the new application state,
+  without resubmitting the operation.
+components:
+- multinode
+audience:
+- user
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
