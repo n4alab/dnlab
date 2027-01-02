@@ -1,0 +1,14 @@
+id: 20270102-000552-allow-normal-gui-continuation-of-partial
+type: bugfix
+title: Allow normal GUI continuation of partial VM deployments
+description: Keep the original partial deployment reachable through Start and its
+  normal plan confirmation, allowing the existing durable controller to reconcile
+  it without requiring lab destruction.
+components:
+- gui
+audience:
+- user
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []

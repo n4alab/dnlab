@@ -82,3 +82,38 @@ assert.equal(DeviceCatalog.nodeMgmtIface({kind: 'vm', image, extra: {management_
 '''
     result=subprocess.run(['node','-'],input=script,text=True,capture_output=True,timeout=10)
     assert result.returncode==0,result.stderr
+
+
+def test_partial_deployment_reaches_the_normal_plan_and_confirmed_continuation():
+    source=(Path(__file__).parents[1]/'app/views/static/js/app.js').read_text()
+    start=source.index("  Toolbar.on('deploy', async () => {")
+    end=source.index('\n  // ── Aggregated VD consoles',start)
+    handler=source[start:end]
+    script='''
+const assert = require('node:assert/strict');
+let callback, currentLabId='original-lab', currentLabName='original-name';
+let labStatus='partial', plans=[], warnings=[], continuations=0;
+const Toolbar={on:(event,fn)=>{assert.equal(event,'deploy');callback=fn;}};
+const PlanModal={show:(id,name,options)=>plans.push({id,name,options})};
+const showToast=(message)=>warnings.push(message);
+const _executeDeploy=()=>{continuations++;};
+'''+handler+'''
+(async()=>{
+  await callback();
+  assert.equal(plans.length,1);
+  assert.equal(plans[0].id,'original-lab');
+  assert.equal(continuations,0);
+  plans[0].options.onConfirm();
+  assert.equal(continuations,1);
+  labStatus='running';await callback();
+  assert.equal(plans.length,1);
+  assert.equal(warnings.length,1);
+  labStatus='stopped';await callback();
+  assert.equal(plans.length,2);
+  currentLabId=null;await callback();
+  assert.equal(plans.length,2);
+  assert.equal(warnings.length,2);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+    result=subprocess.run(['node','-'],input=script,text=True,capture_output=True,timeout=10)
+    assert result.returncode==0,result.stderr

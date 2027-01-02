@@ -546,10 +546,13 @@
 
   Toolbar.on('deploy', async () => {
     if (!currentLabId) { showToast('No topology open', 'warn'); return; }
-    if (labStatus === 'running' || labStatus === 'partial') {
+    if (labStatus === 'running') {
       showToast('Lab already running — destroy it before redeploying', 'warn');
       return;
     }
+    // A partial initial deployment retains its original durable intent.
+    // Let the normal planner/controller reconcile it rather than requiring
+    // destruction before the existing recovery path can be reached.
     PlanModal.show(currentLabId, currentLabName, {
       onConfirm: () => _executeDeploy(),
       onCancel:  () => {},
