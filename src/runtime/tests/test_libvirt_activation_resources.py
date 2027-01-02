@@ -20,9 +20,12 @@ def test_postboot_targets_use_current_owner_for_persistent_directories_too(monke
     items=[dict(spec=dict(key=kind+':'+path,kind=kind,path=path),phase='created',
                 proof=dict(intent_id='install',identity=dict(device=8,inode=index+1)))
            for index,(kind,path) in enumerate((('file','/etc/dnlab/session.conf'),
-                                               ('directory','/var/lib/dnlab-session')))]
+                                               ('directory','/var/lib/dnlab-session'),
+                                               ('directory','/run/dnlab-session')))]
     source=dict(id='install',items=items,postboot=dict(filesystems={'qualified':'original'},
         creators={item['spec']['key']:'install' for item in items}))
+    source['postboot']['creators'][items[-1]['spec']['key']]='current-boot-recovery'
+    items[-1]['proof']['intent_id']='current-boot-recovery'
     def forbidden(*args):pytest.fail('postboot target bypassed current filesystem owner')
     view=SimpleNamespace(read=lambda:deepcopy(source),files=SimpleNamespace(observe=forbidden))
     lineage=SimpleNamespace(view=view,read=lambda:deepcopy(source));seen=[]
@@ -31,7 +34,7 @@ def test_postboot_targets_use_current_owner_for_persistent_directories_too(monke
         seen.append(item['spec']['kind']);return deepcopy(item['proof'])
     monkeypatch.setattr(CurrentFileObserver,'observe',observe)
     proofs=observe_activation_targets(lineage,None,forbidden)
-    assert seen==['file','directory'] and len(proofs)==2
+    assert seen==['file','directory','directory'] and len(proofs)==3
 
 
 @pytest.fixture

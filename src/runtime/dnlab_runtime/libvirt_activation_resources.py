@@ -27,7 +27,7 @@ def observe_activation_targets(lineage, accounts, directory_dependency):
                 raise Conflict('original activation resource creator differs')
             if 'filesystems' in source.get('postboot',{}):
                 from .libvirt_current_session import CurrentFileObserver
-                current=CurrentFileObserver(lineage.view).observe(deepcopy(item),creator)
+                current=CurrentFileObserver(lineage.view).observe(deepcopy(item),source['id'])
             else:current=lineage.view.files.observe(deepcopy(item),creator)
         else:raise Conflict('unknown activation resource kind')
         if current!=item['proof']:raise Conflict('original activation resource differs: '+key)
