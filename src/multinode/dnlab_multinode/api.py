@@ -628,15 +628,29 @@ async def events_ws(ws: WebSocket, topic: str) -> None:
     loop = asyncio.get_running_loop()
     subscriber = (loop, q)
     _subscribers[topic].add(subscriber)
-    for event in list(_events[topic]):
-        await ws.send_json(event)
+    async def disconnected():
+        while (await ws.receive())["type"] != "websocket.disconnect":
+            pass
+    receiver = asyncio.create_task(disconnected())
+    pending = None
     try:
+        for event in list(_events[topic]):
+            await ws.send_json(event)
         while True:
-            await ws.send_json(await q.get())
+            pending = asyncio.create_task(q.get())
+            done, _ = await asyncio.wait((receiver, pending), return_when=asyncio.FIRST_COMPLETED)
+            if receiver in done:
+                receiver.result()
+                return
+            await ws.send_json(pending.result())
     except (WebSocketDisconnect, asyncio.CancelledError):
         return
     finally:
         _subscribers[topic].discard(subscriber)
+        tasks = [task for task in (receiver, pending) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _node_mutation(

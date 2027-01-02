@@ -1,0 +1,13 @@
+id: 20270102-011649-release-idle-event-subscribers-on-websoc
+type: bugfix
+title: Release idle event subscribers on WebSocket disconnection
+description: Observe event WebSocket disconnects while waiting for progress, releasing
+  idle subscribers and their pending queue readers so ordinary API shutdown can complete.
+components:
+- multinode
+audience:
+- operator
+visibility: public
+breaking: false
+upgrade_notes: []
+references: []
